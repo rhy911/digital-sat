@@ -1,4 +1,5 @@
 @php
+    $mathReferenceUrl = asset('images/sat-math-reference.png');
     $testData->section_directions ??= "
         <div class='math-directions-content'>
             <p>The question in this section address a number of important math skills.</p>
@@ -25,6 +26,12 @@
                     <li>Don't enter <strong>symbols</strong> such as a percent sign, comma, or dollar sign.</li>
                 </ul>
             </span>
+
+            <hr class='my-6 border-slate-200'>
+            <h4 class='font-bold text-lg mb-3'>Reference</h4>
+            <div class='mt-2'>
+                <img src='{$mathReferenceUrl}' alt='Math Reference Sheet' class='w-full h-auto max-w-full' loading='lazy'>
+            </div>
         </div>
         ";
 
@@ -34,8 +41,8 @@
 @endphp
 
 <x-layouts.test :pageTitle="$testData->page_title" :sectionTitle="$testData->section_title" :sectionNumber="$sectionNumber" :moduleNumber="$moduleNumber" :sectionName="$sectionName"
-    :sectionType="$sectionType" :sectionDirections="$testData->section_directions" :username="$testData->username" :currentQuestion="$currentQuestion" :totalQuestions="$totalQuestions"
-    :isTeacherPreview="$isTeacherPreview ?? false" :testModules="$testModules ?? []" :testData="$testData">
+    :sectionType="$sectionType" :sectionDirections="$testData->section_directions" :username="$testData->username" :currentQuestion="$currentQuestion" :totalQuestions="$totalQuestions" :isTeacherPreview="$isTeacherPreview ?? false"
+    :testModules="$testModules ?? []" :testData="$testData">
 
     <div class="overlay" id="dropdownOverlay"></div>
     <div class="resizable-container">
@@ -65,6 +72,12 @@
                                     <li>Don't enter <strong>symbols</strong> such as a percent sign, comma, or dollar
                                         sign.</li>
                                 </ul>
+                                <hr class="my-5">
+                                <h5 class="font-bold mb-3 text-lg">Reference</h5>
+                                <div class="mt-2">
+                                    <img src="{{ asset('images/sat-math-reference.png') }}" alt="Math Reference Sheet"
+                                        class="max-w-full h-auto" loading="lazy">
+                                </div>
                             </div>
                         @else
                             <p class="text-slate-500 italic">Reference formulas or notes for this math question can be
@@ -124,11 +137,8 @@
                                     <input type="text"
                                         class="w-full px-4 py-2 border border-slate-300 rounded focus:outline-hidden focus:ring-2 focus:ring-indigo-500 spr-input"
                                         name="q{{ $loop->iteration }}" placeholder="______" maxlength="6"
-                                        value="{{ $savedAnswer ?? '' }}"
-                                        autocomplete="off"
-                                        autocorrect="off"
-                                        autocapitalize="off"
-                                        spellcheck="false">
+                                        value="{{ $savedAnswer ?? '' }}" autocomplete="off" autocorrect="off"
+                                        autocapitalize="off" spellcheck="false">
                                     @if ($q->spr_hint)
                                         <div class="mt-1 italic text-slate-500 text-sm">{{ $q->spr_hint }}
                                         </div>
@@ -175,7 +185,7 @@
         window.isPreview = @json($testData->is_preview ?? false);
         window.isPublicTrialDemo = @json($testData->is_public_trial_demo ?? false);
         window.previewNextUrl = @json($testData->preview_next_url ?? null);
-        window.previewExitUrl = @json($testData->preview_exit_url ?? $testData->exit_url ?? null);
+        window.previewExitUrl = @json($testData->preview_exit_url ?? ($testData->exit_url ?? null));
         window.isTeacherPreview = @json($isTeacherPreview ?? false);
         window.isAssignmentAttempt = @json($isAssignmentAttempt ?? false);
         window.isPracticeClockPaused = @json($isPracticeClockPaused ?? false);
