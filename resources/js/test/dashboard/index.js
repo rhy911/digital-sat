@@ -8,7 +8,7 @@ import { initModulesSearch } from './components/modules.js';
 import { initRemoteQuestionPicker } from './components/questions.js';
 import {
     addBuilderBlock, clearBuilderWorkspace, fetchModuleQuestions, submitBuilderQuestions,
-    handleClearBuilder, restoreBuilderDraft, clearUnchangedQuestions
+    handleClearBuilder, restoreBuilderDraft, clearUnchangedQuestions, hasUnsavedChanges
 } from './components/builder.js';
 import { initQuickAuthorWizard } from './components/wizard.js';
 import * as BulkImport from './components/bulk-import.js';
@@ -149,12 +149,52 @@ document.addEventListener('DOMContentLoaded', async function () {
         }
     });
 
-    // Module ID select change handler
+    // Module ID select change handler with unsaved changes guard
+    let previousBuilderModuleId = document.getElementById('builderModuleId')?.value || '';
+    let builderModuleChangeGeneration = 0;
+
+    function syncCachedBuilderModuleId(id = null) {
+        previousBuilderModuleId = String(id ?? document.getElementById('builderModuleId')?.value ?? '');
+    }
+
+    window.addEventListener('builder-module-synced', (e) => {
+        if (e.detail?.moduleId) {
+            syncCachedBuilderModuleId(e.detail.moduleId);
+        }
+    });
+
     document.getElementById('builderModuleId')?.addEventListener('change', async (e) => {
-        const moduleId = e.target.value;
+        const newModuleId = e.target.value;
+        const currentGen = ++builderModuleChangeGeneration;
+        if (hasUnsavedChanges()) {
+            const confirmed = await showCustomConfirm(
+                'You have unsaved changes in the builder workspace. Switching modules will discard them. Continue?',
+                'warning',
+                'Discard Unsaved Changes'
+            );
+            if (! confirmed) {
+                const sel = document.getElementById('builderModuleId');
+                if (sel?.tomselect) {
+                    sel.tomselect.setValue(previousBuilderModuleId, true);
+                } else if (sel) {
+                    sel.value = previousBuilderModuleId;
+                }
+                return;
+            }
+        }
+        if (currentGen !== builderModuleChangeGeneration || document.getElementById('builderModuleId')?.value !== newModuleId) {
+            return;
+        }
+        previousBuilderModuleId = newModuleId;
         clearBuilderWorkspace();
-        if (moduleId) {
-            await fetchModuleQuestions(moduleId);
+        if (newModuleId) {
+            const restored = await restoreBuilderDraft(newModuleId);
+            if (currentGen !== builderModuleChangeGeneration || document.getElementById('builderModuleId')?.value !== newModuleId) {
+                return;
+            }
+            if (!restored) {
+                await fetchModuleQuestions(newModuleId);
+            }
         }
     });
 
@@ -178,6 +218,7 @@ document.addEventListener('DOMContentLoaded', async function () {
             } else if (moduleSelect) {
                 moduleSelect.value = String(firstModule.id);
             }
+            syncCachedBuilderModuleId(firstModule.id);
 
             clearBuilderWorkspace();
             await fetchModuleQuestions(firstModule.id);
@@ -317,8 +358,9 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     // Start data fetch
     refreshTestDashboardData(captureTomSelectPreservation(null))
-        .then(() => {
-            restoreBuilderDraft();
+        .then(async () => {
+            await restoreBuilderDraft();
+            syncCachedBuilderModuleId();
 
             // Check if builderModuleId has a value and load questions if empty
             const modSelect = document.getElementById('builderModuleId');

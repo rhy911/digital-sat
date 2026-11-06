@@ -61,9 +61,29 @@ class NormalizeStoredLatex extends Command
         $samples = [];
 
         foreach (self::TARGETS as $table => $columns) {
-            DB::table($table)
-                ->select(array_merge(['id'], $columns))
-                ->orderBy('id')
+            $query = DB::table($table)
+                ->select(array_merge(['id'], $columns));
+
+            // Maintenance normalization must never rewrite published version snapshots
+            if ($table === 'questions') {
+                $query->where('is_snapshot', false);
+            } elseif ($table === 'answer_choices' || $table === 'question_explanations') {
+                $query->whereNotExists(function ($sub) use ($table) {
+                    $sub->select(DB::raw(1))
+                        ->from('questions')
+                        ->whereColumn('questions.id', "{$table}.question_id")
+                        ->where('questions.is_snapshot', true);
+                });
+            } elseif ($table === 'passages') {
+                $query->whereNotExists(function ($sub) {
+                    $sub->select(DB::raw(1))
+                        ->from('questions')
+                        ->whereColumn('questions.passage_id', 'passages.id')
+                        ->where('questions.is_snapshot', true);
+                });
+            }
+
+            $query->orderBy('id')
                 ->chunk(500, function ($rows) use ($table, $columns, &$changes, &$rowsScanned, &$samples, $sampleBudget) {
                     foreach ($rows as $row) {
                         $rowsScanned++;

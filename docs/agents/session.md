@@ -1,4 +1,4 @@
-# Live Session Board (main — updated 2026-10-30 by Codex)
+# Live Session Board (main — updated 2026-11-07 by Codex)
 
 ## Active Streams
 
@@ -81,6 +81,49 @@
 - **State**: Root-relative URLs in `completionDestination` (`route(..., false)`) and client-side URL normalization in `navigation.js` prevent host drift to `.env` `APP_URL` (`digital-sat.test`) when testing on localhost/127.0.0.1. Deduplicated report buttons to a single top-bar pair (`Sign Up` and `Sign In`) with inline links in the notice banner; styled `.sd-guest-btn-primary` in brand gold (`#f6b93b` on `#10234a`) and `.sd-guest-btn-secondary` in bordered white, eliminating invisible white-on-white text.
 - **Verification**: `ExamSessionTest` passed 49/49 tests (218 assertions); Unit testsuite passed 129/129; Node JS suite passed 35/35; scoped PHPStan reported 0 errors; Vite built 71 modules cleanly; `git diff --check` passed.
 - **Next**: Await review; keep uncommitted.
+
+### 11. test-builder-remediation-and-published-versions [ready-for-review]
+- **Touched scope**:
+  - Models & Migrations: `TestFamily`, `Test`, `Question`, `Section`, `Module`, `ScoreConversionSet`, `Assignment`, `ExamSession`, `2026_11_05_000001_add_test_families_and_published_versioning.php`.
+  - Services: `TestManagementService`, `RecycleBinService`, `FormScoringAuditService`, `AssignmentService`, `ExamSessionService`, `BulkQuestionImportService`, `TestStructureService`.
+  - Controllers: `Admin\TestController`, `Admin\QuestionController`, `Admin\SectionController`, `Admin\ModuleController`, `Admin\TestBuilderController`, `Admin\ReusableContentController`, `Admin\ScoreConversionController`, `Engine\AttemptController`, `Public\PublicTrialController`, `Teacher\AssignmentController`, `Teacher\ExamSessionController`.
+  - Console Commands: `BackfillTestFamiliesAndVersions`, `PurgeRecycleBin`, `NormalizeStoredLatex`, `ClassifyFullTests`.
+  - Frontend & Views: `resources/js/test/dashboard/components/bulk-import.js`, `resources/js/test/dashboard/components/builder.js`, `resources/js/test/dashboard/components/sections.js`, `resources/js/test/dashboard/dashboard-data.js`, `resources/js/test/dashboard/index.js`, `resources/views/teacher/assignments/show.blade.php`, `resources/views/teacher/exam-sessions/show.blade.php`, `routes/web.php`.
+  - Tests: `tests/Feature/PublishedVersionWorkflowTest.php`, `tests/Feature/TestBuilderAuditRemediationTest.php`, `tests/Feature/TestManagementServiceTest.php`, `tests/Feature/ScoreConversionWorkflowTest.php`, `tests/Feature/TeacherClassManagementTest.php`, `tests/JavaScript/bulk-import-roundtrip.test.mjs`.
+- **Uncommitted / Local-only**: Included in the local Test Builder commit on `main`; not pushed or deployed. Sibling worktree preserved.
+- **Env / DB Sync**: Deploy the additive versioning migration and review `tests:backfill-families-and-versions --dry-run` before bounded backfill during maintenance. No application database migration or backfill was performed here.
+- **State**:
+  - All 16 audit findings and frontend duplication resolved.
+  - Final restoration fix: shared-module detachment/rehome runs only for permanent deletion. Ordinary soft deletion retains attachments for restoration, with regression coverage for both child-deletion options. Force deletion still preserves other tests' modules and submissions.
+  - Relational publishing workflow: `TestFamily` groups mutable draft (`draft_test_id`) and immutable published versions (`version_number !== null`, `is_snapshot = true`), with monotonic version counter.
+  - Retired `content_locked_at`, `isContentLocked()`, and `syncContentLock()`.
+  - Scoring fingerprinting: `FormScoringAuditService::scoringFingerprint` normalizes form structure, item ordering, content, and IRT parameters independently of physical question IDs, enabling automatic score conversion inheritance upon republish.
+  - Assignment & Exam Session `updateVersion` endpoint and service: updates test version only when 0 attempts exist of any status; rejects with 409 conflict when any candidate attempt exists.
+  - 7-day UTC superseded retention cleanup in `RecycleBinService` (`--cleanup-superseded-versions`) preserving protected references (attempts, assignments, exam sessions, current published version).
+  - Work Package A: Lossless preview-grid roundtrip via `structuredToFlat` and `flatToStructured`, preserved `'0'` and `,;|` separators in SPR, partial explanation update semantics, rejection of subject mismatch and non-Math SPR, question-readiness checks on publication.
+  - Work Package B: Easy Builder safety: unsaved change guard on module switch, single save payload, disabled workspace during save, save only changed/new cards, single passage editor instance, reused remove-card binding, per-user/module draft recovery (`sat_builder_draft_${userId}_${moduleId}`), and AbortController request token dropping stale responses.
+  - Work Package C: Server pagination for tests/sections/modules, direct section queries (`allSections`), remote searchable authoring selectors, 147 stored vs 98 candidate questions / 144 min, fresh duration calculation.
+  - Work Package D: `deletion_batch_id` on tests, sections, modules, questions for scoped cascaded soft delete and scoped restore (legacy null batch restores parent only without guessing timestamps).
+  - Idempotent bounded backfill command: `php artisan tests:backfill-families-and-versions {--dry-run} {--limit=100}`.
+- **Verification**:
+  - Full PHP suite before the final restoration fix: 704 passed (3,254 assertions).
+  - Final affected PHP suites after the restoration fix: 43 passed (199 assertions), covering publishing, deletion/restoration, recycle bin, and audit remediation. Scoped PHPStan, Pint, and `git diff --check` passed; Standards and Spec rechecks found no blockers.
+  - `PublishedVersionWorkflowTest`: 21 passed (96 assertions).
+  - `TestBuilderAuditRemediationTest`: 5 passed (33 assertions).
+  - `TestManagementServiceTest`: 12 passed (50 assertions).
+  - `ScoreConversionWorkflowTest`: 6 passed (27 assertions).
+  - `TeacherClassManagementTest`: 44 passed (233 assertions).
+  - `ExamSessionTest`: 49 passed (218 assertions).
+  - `RecycleBinTest`: 5 passed (20 assertions).
+  - `DifficultyDistributionAdvisorTest`: 7 passed (14 assertions).
+  - `PublicTrialTest`: 22 passed (166 assertions).
+  - Unit test suite: 129 passed (412 assertions).
+  - Node JS test suite: 37 passed.
+  - Vite build: 71 modules built in 7.4s with zero errors.
+  - Scoped PHPStan: 0 errors across all 15 touched files (resolved 22 reported findings).
+  - Scoped Pint & `git diff --check`: clean (0 trailing whitespace).
+  - Ponytail review: Removed 4 write-only `__td*Meta` globals from `dashboard-data.js` (-24 lines) and deleted nonexistent `#builderQuestionsNavigator` setup/teardown (-9 lines).
+- **Next**: Await push/deployment instructions; application migration and backfill remain pending.
 
 ## Off-Limits State
 - Pre-existing edits to engine JS/layout, shared CSS/loading screen, and practice index are preserved; branding only adjusts the shared wordmark CSS and engine exit label.

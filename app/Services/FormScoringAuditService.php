@@ -96,6 +96,73 @@ class FormScoringAuditService
         return hash('sha256', json_encode($payload, JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR));
     }
 
+    public function scoringFingerprint(Test $test): string
+    {
+        $test->loadMissing([
+            'sections.modules.questions.answerChoices',
+            'sections.modules.questions.sprCorrectAnswers',
+            'sections.modules.questions.passage',
+        ]);
+
+        $payload = [
+            'test_type' => $test->test_type,
+            'break_duration_minutes' => (int) $test->break_duration_minutes,
+            'sections' => $test->sections->sortBy('order')->values()->map(function (Section $section): array {
+                return [
+                    'type' => $section->type,
+                    'order' => (int) $section->order,
+                    'modules' => $section->modules->sortBy([['module_number', 'asc'], ['difficulty_level', 'asc'], ['order', 'asc']])->values()->map(function (Module $module): array {
+                        return [
+                            'number' => (int) $module->module_number,
+                            'difficulty' => $module->difficulty_level,
+                            'duration' => (int) $module->duration_minutes,
+                            'total_questions' => (int) $module->total_questions,
+                            'questions' => $module->questions->sortBy('pivot.position')->values()->map(function (Question $question): array {
+                                $choices = $question->answerChoices
+                                    ->sortBy('label')
+                                    ->values()
+                                    ->map(fn ($c) => [
+                                        'label' => (string) $c->label,
+                                        'content' => trim((string) $c->content),
+                                        'is_correct' => (bool) $c->is_correct,
+                                    ])->all();
+
+                                $sprAnswers = $question->sprCorrectAnswers
+                                    ->pluck('answer')
+                                    ->map(fn ($a) => trim((string) $a))
+                                    ->filter(fn ($a) => $a !== '')
+                                    ->sort()
+                                    ->values()
+                                    ->all();
+
+                                return [
+                                    'position' => (int) ($question->pivot->position ?? 0),
+                                    'section_type' => (string) $question->section_type,
+                                    'question_type' => (string) $question->question_type,
+                                    'difficulty' => (string) $question->difficulty,
+                                    'is_pretest' => (bool) $question->is_pretest,
+                                    'calculator_allowed' => (bool) $question->calculator_allowed,
+                                    'stem' => trim((string) $question->stem),
+                                    'passage' => $question->passage ? trim((string) $question->passage->content) : null,
+                                    'choices' => $choices,
+                                    'spr_correct_answers' => $sprAnswers,
+                                    'spr_hint' => $question->spr_hint ? trim((string) $question->spr_hint) : null,
+                                    'irt_a' => (float) $question->irt_a,
+                                    'irt_b' => (float) $question->irt_b,
+                                    'irt_c' => (float) $question->irt_c,
+                                    'irt_calibration_status' => (string) $question->irt_calibration_status,
+                                    'irt_calibration_version' => (string) $question->irt_calibration_version,
+                                ];
+                            })->all(),
+                        ];
+                    })->all(),
+                ];
+            })->all(),
+        ];
+
+        return hash('sha256', json_encode($payload, JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR));
+    }
+
     /**
      * @return array<int, string>
      */

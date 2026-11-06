@@ -11,13 +11,14 @@ use App\Models\Question;
 use App\Models\Section;
 use App\Models\Test;
 use App\Models\User;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Collection;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Validation\ValidationException;
 
 class RecycleBinService
@@ -197,12 +198,13 @@ class RecycleBinService
 
     /**
      * @template T of Test|Section|Module|Question
+     *
      * @param  class-string<T>  $modelClass
-     * @return \Illuminate\Database\Eloquent\Builder<T>
+     * @return Builder<T>
      */
-    private function ownedOnlyTrashed(string $modelClass, User $user): \Illuminate\Database\Eloquent\Builder
+    private function ownedOnlyTrashed(string $modelClass, User $user): Builder
     {
-        /** @var \Illuminate\Database\Eloquent\Builder<T> $query */
+        /** @var Builder<T> $query */
         $query = $modelClass::onlyTrashed();
 
         if ($user->role !== 'admin') {
@@ -232,19 +234,35 @@ class RecycleBinService
 
     private function restoreTest(Test $test): Test
     {
-        $deletedAt = $test->deleted_at;
+        $batchId = $test->deletion_batch_id;
+        $test->deletion_batch_id = null;
         $test->restore();
 
-        $sectionIds = Section::withTrashed()->where('test_id', $test->id)
-            ->where('deleted_at', $deletedAt)->pluck('id');
-        $this->restoreMatching(Section::withTrashed()->whereIn('id', $sectionIds), $deletedAt);
+        if ($batchId !== null) {
+            $sectionIds = Section::withTrashed()->where('test_id', $test->id)
+                ->where('deletion_batch_id', $batchId)->pluck('id');
+            if ($sectionIds->isNotEmpty()) {
+                Section::withTrashed()->whereIn('id', $sectionIds)->restore();
+                Section::whereIn('id', $sectionIds)->update(['deletion_batch_id' => null]);
+            }
 
-        $moduleIds = Module::withTrashed()->whereIn('section_id', $sectionIds)
-            ->where('deleted_at', $deletedAt)->pluck('id');
-        $this->restoreMatching(Module::withTrashed()->whereIn('id', $moduleIds), $deletedAt);
+            $moduleIds = Module::withTrashed()->whereIn('section_id', $sectionIds)
+                ->where('deletion_batch_id', $batchId)->pluck('id');
+            if ($moduleIds->isNotEmpty()) {
+                Module::withTrashed()->whereIn('id', $moduleIds)->restore();
+                Module::whereIn('id', $moduleIds)->update(['deletion_batch_id' => null]);
+            }
 
-        $questionIds = DB::table('module_questions')->whereIn('module_id', $moduleIds)->pluck('question_id');
-        $this->restoreMatching(Question::withTrashed()->whereIn('id', $questionIds), $deletedAt);
+            $questionIds = DB::table('module_questions')->whereIn('module_id', $moduleIds)->pluck('question_id');
+            $targetQuestionIds = Question::withTrashed()->whereIn('id', $questionIds)
+                ->where('deletion_batch_id', $batchId)->pluck('id');
+            if ($targetQuestionIds->isNotEmpty()) {
+                Question::withTrashed()->whereIn('id', $targetQuestionIds)->restore();
+                Question::whereIn('id', $targetQuestionIds)->update(['deletion_batch_id' => null]);
+            }
+        }
+
+        $test->refreshTotalDuration();
 
         return $test->fresh('sections.modules.questions');
     }
@@ -256,13 +274,26 @@ class RecycleBinService
             throw ValidationException::withMessages(['item' => 'Restore the parent test before restoring this section.']);
         }
 
-        $deletedAt = $section->deleted_at;
+        $batchId = $section->deletion_batch_id;
+        $section->deletion_batch_id = null;
         $section->restore();
-        $moduleIds = Module::withTrashed()->where('section_id', $section->id)
-            ->where('deleted_at', $deletedAt)->pluck('id');
-        $this->restoreMatching(Module::withTrashed()->whereIn('id', $moduleIds), $deletedAt);
-        $questionIds = DB::table('module_questions')->whereIn('module_id', $moduleIds)->pluck('question_id');
-        $this->restoreMatching(Question::withTrashed()->whereIn('id', $questionIds), $deletedAt);
+
+        if ($batchId !== null) {
+            $moduleIds = Module::withTrashed()->where('section_id', $section->id)
+                ->where('deletion_batch_id', $batchId)->pluck('id');
+            if ($moduleIds->isNotEmpty()) {
+                Module::withTrashed()->whereIn('id', $moduleIds)->restore();
+                Module::whereIn('id', $moduleIds)->update(['deletion_batch_id' => null]);
+            }
+
+            $questionIds = DB::table('module_questions')->whereIn('module_id', $moduleIds)->pluck('question_id');
+            $targetQuestionIds = Question::withTrashed()->whereIn('id', $questionIds)
+                ->where('deletion_batch_id', $batchId)->pluck('id');
+            if ($targetQuestionIds->isNotEmpty()) {
+                Question::withTrashed()->whereIn('id', $targetQuestionIds)->restore();
+                Question::whereIn('id', $targetQuestionIds)->update(['deletion_batch_id' => null]);
+            }
+        }
 
         Test::find($test?->id)?->refreshTotalDuration();
 
@@ -277,10 +308,19 @@ class RecycleBinService
             throw ValidationException::withMessages(['item' => 'Restore the parent test before restoring this module.']);
         }
 
-        $deletedAt = $module->deleted_at;
+        $batchId = $module->deletion_batch_id;
+        $module->deletion_batch_id = null;
         $module->restore();
-        $questionIds = DB::table('module_questions')->where('module_id', $module->id)->pluck('question_id');
-        $this->restoreMatching(Question::withTrashed()->whereIn('id', $questionIds), $deletedAt);
+
+        if ($batchId !== null) {
+            $questionIds = DB::table('module_questions')->where('module_id', $module->id)->pluck('question_id');
+            $targetQuestionIds = Question::withTrashed()->whereIn('id', $questionIds)
+                ->where('deletion_batch_id', $batchId)->pluck('id');
+            if ($targetQuestionIds->isNotEmpty()) {
+                Question::withTrashed()->whereIn('id', $targetQuestionIds)->restore();
+                Question::whereIn('id', $targetQuestionIds)->update(['deletion_batch_id' => null]);
+            }
+        }
 
         Test::find($test?->id)?->refreshTotalDuration();
 
@@ -311,19 +351,7 @@ class RecycleBinService
     }
 
     /**
-     * @param mixed $query
-     */
-    private function restoreMatching($query, \DateTimeInterface|\Carbon\CarbonInterface|null $deletedAt): void
-    {
-        if (! $deletedAt) {
-            return;
-        }
-
-        $query->where('deleted_at', $deletedAt)->get()->each->restore();
-    }
-
-    /**
-     * @param array<int, array{type:string, count:int, action:string, items?:array<int, string>}> $references
+     * @param  array<int, array{type:string, count:int, action:string, items?:array<int, string>}>  $references
      */
     private function blocked(string $message, array $references): never
     {
@@ -544,12 +572,52 @@ class RecycleBinService
                     foreach ($models as $model) {
                         if ($modelClass === Question::class && $this->questionIsStillReferenced($model->id)) {
                             $skipped++;
+
                             continue;
                         }
 
                         if ($modelClass === Assignment::class && DB::table('user_tests')->where('assignment_id', $model->id)->exists()) {
                             $skipped++;
+
                             continue;
+                        }
+
+                        if ($modelClass === Test::class) {
+                            if (DB::table('user_tests')->where('test_id', $model->id)->exists()
+                                || DB::table('assignments')->where('test_id', $model->id)->whereNull('deleted_at')->exists()) {
+                                $skipped++;
+
+                                continue;
+                            }
+                            $sectionIds = Section::withTrashed()->where('test_id', $model->id)->pluck('id');
+                            if (Section::withTrashed()->whereIn('id', $sectionIds)->whereNull('deleted_at')->exists()
+                                || Module::withTrashed()->whereIn('section_id', $sectionIds)->whereNull('deleted_at')->exists()) {
+                                $skipped++;
+
+                                continue;
+                            }
+                        }
+
+                        if ($modelClass === Section::class) {
+                            if (DB::table('user_tests')->where('test_id', $model->test_id)->exists()
+                                || Module::withTrashed()->where('section_id', $model->id)->whereNull('deleted_at')->exists()) {
+                                $skipped++;
+
+                                continue;
+                            }
+                        }
+
+                        if ($modelClass === Module::class) {
+                            $hasActiveSection = ($model->section_id && Section::whereKey($model->section_id)->whereNull('deleted_at')->exists())
+                                || DB::table('section_modules')->join('sections', 'sections.id', '=', 'section_modules.section_id')
+                                    ->where('section_modules.module_id', $model->id)->whereNull('sections.deleted_at')->exists();
+                            if ($hasActiveSection
+                                || DB::table('user_test_answers')->where('module_id', $model->id)->exists()
+                                || DB::table('user_test_module_submissions')->where('module_id', $model->id)->exists()) {
+                                $skipped++;
+
+                                continue;
+                            }
                         }
 
                         try {
@@ -587,5 +655,266 @@ class RecycleBinService
     {
         return DB::table('module_questions')->where('question_id', $questionId)->exists()
             || DB::table('user_test_answers')->where('question_id', $questionId)->exists();
+    }
+
+    /**
+     * Clean up superseded versions older than 7 days that have no protected references.
+     *
+     * @return array{purged: int, skipped: int, skipped_reasons: array<int, array{test_id: int, title: string, version: mixed, reason: string}>}
+     */
+    public function cleanupSupersededVersions(bool $dryRun = false, int $limit = 50): array
+    {
+        $cutoff = now()->subDays(7);
+        $protectedTrialUlids = array_values(array_filter([
+            config('public_trial.source_test_ulid'),
+            config('public_trial.tests.reading_writing'),
+            config('public_trial.tests.math'),
+            config('public_trial.tests.full'),
+        ]));
+
+        $candidatesQuery = Test::whereNotNull('version_number')
+            ->whereNotNull('superseded_at')
+            ->where('superseded_at', '<=', $cutoff)
+            ->whereNotExists(function ($query) {
+                $query->select(DB::raw(1))
+                    ->from('user_tests')
+                    ->whereColumn('user_tests.test_id', 'tests.id');
+            })
+            ->whereNotExists(function ($query) {
+                $query->select(DB::raw(1))
+                    ->from('assignments')
+                    ->whereColumn('assignments.test_id', 'tests.id');
+            })
+            ->whereNotExists(function ($query) {
+                $query->select(DB::raw(1))
+                    ->from('exam_sessions')
+                    ->whereColumn('exam_sessions.test_id', 'tests.id');
+            })
+            ->whereNotExists(function ($query) {
+                $query->select(DB::raw(1))
+                    ->from('classroom_tests')
+                    ->whereColumn('classroom_tests.test_id', 'tests.id');
+            })
+            ->where(function ($q) {
+                $q->whereNull('test_family_id')
+                    ->orWhereDoesntHave('family', function ($f) {
+                        $f->whereColumn('test_families.current_published_test_id', 'tests.id')
+                            ->orWhereColumn('test_families.draft_test_id', 'tests.id');
+                    });
+            });
+
+        if (! empty($protectedTrialUlids)) {
+            $candidatesQuery->whereNotIn('ulid', $protectedTrialUlids);
+        }
+
+        $candidates = $candidatesQuery->with('family')
+            ->orderBy('superseded_at')
+            ->limit($limit)
+            ->get();
+
+        $purged = 0;
+        $skipped = 0;
+        $skippedReasons = [];
+
+        foreach ($candidates as $test) {
+            if (in_array($test->ulid, $protectedTrialUlids, true)) {
+                $skipped++;
+                $skippedReasons[] = [
+                    'test_id' => $test->id,
+                    'title' => $test->title,
+                    'version' => $test->version_number,
+                    'reason' => 'Test is configured as a public trial entrypoint.',
+                ];
+
+                continue;
+            }
+
+            if ($test->family && $test->family->current_published_test_id === $test->id) {
+                $skipped++;
+                $skippedReasons[] = [
+                    'test_id' => $test->id,
+                    'title' => $test->title,
+                    'version' => $test->version_number,
+                    'reason' => 'Test is currently the active published version for its family.',
+                ];
+
+                continue;
+            }
+
+            if ($test->family && $test->family->draft_test_id === $test->id) {
+                $skipped++;
+                $skippedReasons[] = [
+                    'test_id' => $test->id,
+                    'title' => $test->title,
+                    'version' => $test->version_number,
+                    'reason' => 'Test is marked as family draft.',
+                ];
+
+                continue;
+            }
+
+            $attemptCount = DB::table('user_tests')->where('test_id', $test->id)->count();
+            if ($attemptCount > 0) {
+                $skipped++;
+                $skippedReasons[] = [
+                    'test_id' => $test->id,
+                    'title' => $test->title,
+                    'version' => $test->version_number,
+                    'reason' => "Referenced by {$attemptCount} student attempt(s).",
+                ];
+
+                continue;
+            }
+
+            $assignmentCount = DB::table('assignments')->where('test_id', $test->id)->count();
+            if ($assignmentCount > 0) {
+                $skipped++;
+                $skippedReasons[] = [
+                    'test_id' => $test->id,
+                    'title' => $test->title,
+                    'version' => $test->version_number,
+                    'reason' => "Referenced by {$assignmentCount} assignment(s).",
+                ];
+
+                continue;
+            }
+
+            $sessionCount = DB::table('exam_sessions')->where('test_id', $test->id)->count();
+            if ($sessionCount > 0) {
+                $skipped++;
+                $skippedReasons[] = [
+                    'test_id' => $test->id,
+                    'title' => $test->title,
+                    'version' => $test->version_number,
+                    'reason' => "Referenced by {$sessionCount} exam session(s).",
+                ];
+
+                continue;
+            }
+
+            if (! $dryRun) {
+                $deleted = false;
+                DB::transaction(function () use ($test, &$deleted, &$skipped, $protectedTrialUlids) {
+                    $lockedTest = Test::where('id', $test->id)->lockForUpdate()->first();
+                    if (! $lockedTest || ! $lockedTest->superseded_at) {
+                        return;
+                    }
+
+                    if (in_array($lockedTest->ulid, $protectedTrialUlids, true)) {
+                        $skipped++;
+
+                        return;
+                    }
+
+                    if ($lockedTest->family && (
+                        $lockedTest->family->current_published_test_id === $lockedTest->id ||
+                        $lockedTest->family->draft_test_id === $lockedTest->id
+                    )) {
+                        $skipped++;
+
+                        return;
+                    }
+
+                    if (DB::table('user_tests')->where('test_id', $lockedTest->id)->lockForUpdate()->exists() ||
+                        DB::table('assignments')->where('test_id', $lockedTest->id)->lockForUpdate()->exists() ||
+                        DB::table('exam_sessions')->where('test_id', $lockedTest->id)->lockForUpdate()->exists() ||
+                        DB::table('classroom_tests')->where('test_id', $lockedTest->id)->lockForUpdate()->exists()) {
+                        $skipped++;
+
+                        return;
+                    }
+
+                    $conversionSetIds = DB::table('score_conversion_sets')->where('test_id', $lockedTest->id)->pluck('id');
+                    if ($conversionSetIds->isNotEmpty()) {
+                        DB::table('score_conversions')->whereIn('score_conversion_set_id', $conversionSetIds)->delete();
+                        DB::table('score_conversion_sets')->whereIn('id', $conversionSetIds)->delete();
+                    }
+
+                    $sectionIds = DB::table('sections')->where('test_id', $lockedTest->id)->pluck('id');
+                    $attachedModuleIds = DB::table('section_modules')
+                        ->whereIn('section_id', $sectionIds)
+                        ->pluck('module_id')
+                        ->concat(DB::table('modules')->whereIn('section_id', $sectionIds)->pluck('id'))
+                        ->unique();
+
+                    if ($attachedModuleIds->isNotEmpty()) {
+                        DB::table('section_modules')->whereIn('section_id', $sectionIds)->delete();
+
+                        foreach ($attachedModuleIds as $modId) {
+                            $otherSectionId = DB::table('section_modules')
+                                ->where('module_id', $modId)
+                                ->value('section_id');
+
+                            $mod = Module::withTrashed()->find($modId);
+                            if (! $mod) {
+                                continue;
+                            }
+
+                            $isAttachedElsewhere = $otherSectionId !== null
+                                || (! in_array($mod->section_id, $sectionIds->all()) && Section::where('id', $mod->section_id)->exists());
+
+                            if ($isAttachedElsewhere) {
+                                if (in_array($mod->section_id, $sectionIds->all()) && $otherSectionId !== null) {
+                                    $mod->update(['section_id' => $otherSectionId]);
+                                }
+
+                                continue;
+                            }
+
+                            if (DB::table('user_test_module_submissions')->where('module_id', $modId)->exists()
+                                || DB::table('user_test_answers')->where('module_id', $modId)->exists()) {
+                                continue;
+                            }
+
+                            $snapshotQuestionIds = DB::table('module_questions')
+                                ->where('module_id', $modId)
+                                ->pluck('question_id');
+
+                            DB::table('module_questions')->where('module_id', $modId)->delete();
+
+                            foreach ($snapshotQuestionIds as $qId) {
+                                // Preserve shared snapshot rows if still referenced by another module or student attempt
+                                if ($this->questionIsStillReferenced($qId)) {
+                                    continue;
+                                }
+
+                                $q = Question::withTrashed()->find($qId);
+                                if ($q && $q->is_snapshot) {
+                                    DB::table('answer_choices')->where('question_id', $qId)->delete();
+                                    DB::table('spr_correct_answers')->where('question_id', $qId)->delete();
+                                    DB::table('question_explanations')->where('question_id', $qId)->delete();
+                                    if ($q->passage_id) {
+                                        $passageId = $q->passage_id;
+                                        $q->forceDelete();
+                                        if (! Question::where('passage_id', $passageId)->exists()) {
+                                            DB::table('passages')->where('id', $passageId)->delete();
+                                        }
+                                    } else {
+                                        $q->forceDelete();
+                                    }
+                                }
+                            }
+
+                            $mod->forceDelete();
+                        }
+                    }
+                    DB::table('sections')->whereIn('id', $sectionIds)->delete();
+                    $lockedTest->forceDelete();
+                    $deleted = true;
+                });
+
+                if ($deleted) {
+                    $purged++;
+                }
+            } else {
+                $purged++;
+            }
+        }
+
+        return [
+            'purged' => $purged,
+            'skipped' => $skipped,
+            'skipped_reasons' => $skippedReasons,
+        ];
     }
 }

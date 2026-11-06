@@ -19,7 +19,8 @@ class UpdateQuestionRequest extends FormRequest
         if ($this->has('spr_answers')) {
             $val = $this->input('spr_answers');
             if (is_array($val)) {
-                $this->merge(['spr_answers' => implode(', ', array_filter($val))]);
+                $filtered = array_values(array_filter($val, fn ($v) => $v !== null && trim((string) $v) !== ''));
+                $this->merge(['spr_answers' => implode(', ', $filtered)]);
             } elseif ($val === null) {
                 $this->merge(['spr_answers' => '']);
             }
@@ -57,6 +58,8 @@ class UpdateQuestionRequest extends FormRequest
             'rationale_b' => 'nullable|string',
             'rationale_c' => 'nullable|string',
             'rationale_d' => 'nullable|string',
+            'strategy_tip' => 'nullable|string',
+            'common_mistakes' => 'nullable|string',
         ];
     }
 
@@ -66,7 +69,8 @@ class UpdateQuestionRequest extends FormRequest
     public function withValidator(\Illuminate\Validation\Validator $validator): void
     {
         $validator->after(function ($validator) {
-            if ($this->input('question_type') === \App\Models\Question::TYPE_SPR && empty($this->input('spr_answers'))) {
+            $sprAnswers = $this->input('spr_answers');
+            if ($this->input('question_type') === \App\Models\Question::TYPE_SPR && ($sprAnswers === null || trim((string) $sprAnswers) === '')) {
                 $validator->errors()->add('spr_answers', 'The spr answers field is required.');
             }
 

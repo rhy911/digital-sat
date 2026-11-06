@@ -92,6 +92,28 @@
                             <div class="dh-desc">
                                 {{ $assignment->test->title }}{{ $assignment->sectionSuffix() }} &middot; Classroom: <strong>{{ $assignment->classroom->name }}</strong>
                             </div>
+                            @php
+                                $assignmentAttemptCount = $assignment->attempts()->count();
+                                $versionMeta = $assignment->test->versionMetadata($assignmentAttemptCount);
+                            @endphp
+                            @if ($versionMeta['has_newer_version'])
+                                <div class="mt-3 p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between gap-3 text-sm">
+                                    <div class="flex items-center gap-2 text-amber-800">
+                                        <x-ui.icon name="info-circle" class="w-4 h-4 text-amber-600 shrink-0" />
+                                        <span>A newer version of this test is available (v{{ $versionMeta['latest_version_number'] }}). Currently using v{{ $versionMeta['version_number'] ?? 1 }}.</span>
+                                    </div>
+                                    @if ($versionMeta['can_switch_version'])
+                                        <form method="POST" action="{{ route('teacher.assignments.update-version', $assignment) }}" onsubmit="return confirm('This assignment will use version {{ $versionMeta['latest_version_number'] }}. No students have started yet. Continue?');">
+                                            @csrf
+                                            <input type="hidden" name="expected_version" value="{{ $versionMeta['version_number'] ?? 1 }}">
+                                            <input type="hidden" name="requested_version" value="{{ $versionMeta['latest_version_number'] }}">
+                                            <button type="submit" class="btn-sm-primary bg-amber-600 hover:bg-amber-700 text-white font-semibold px-3 py-1.5 rounded-lg text-sm">
+                                                Update to latest version
+                                            </button>
+                                        </form>
+                                    @endif
+                                </div>
+                            @endif
                         </div>
                         <div class="flex items-center gap-2 flex-wrap">
                             @if ($assignment->classroom->status === 'active')

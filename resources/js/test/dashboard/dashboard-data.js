@@ -74,8 +74,11 @@ export async function renderActiveTab(targetId = null) {
 
     if (targetId === '#tests' && window.__tdLatestTests) {
         renderTestsTable(window.__tdLatestTests);
-    } else if (targetId === '#sections' && window.__tdLatestTests) {
-        renderSectionsTable(window.__tdLatestTests);
+    } else if (targetId === '#sections') {
+        const secs = window.__tdLatestPayload?.allSections?.data
+            || window.__tdLatestPayload?.allSections
+            || window.__tdLatestTests;
+        if (secs) renderSectionsTable(secs);
     } else if (targetId === '#modules' && window.__tdLatestPayload?.allModules) {
         const mods = window.__tdLatestPayload.allModules.data || window.__tdLatestPayload.allModules;
         renderModulesTable(mods);
@@ -137,8 +140,16 @@ export function rebuildAllTomSelects(payload, preserve) {
 }
 
 export async function refreshTestDashboardData(preserveTomSelects) {
+    let snapUrl;
+    try {
+        snapUrl = new URL(SNAPSHOT_URL);
+    } catch (e) {
+        snapUrl = new URL(SNAPSHOT_URL, window.location.origin);
+    }
+    snapUrl.searchParams.set('all', '1');
+
     const [snapRes, listRes] = await Promise.all([
-        fetch(SNAPSHOT_URL, { headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' }),
+        fetch(snapUrl.toString(), { headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' }),
         fetch(questionsListFetchUrl(), { headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' })
     ]);
     if (!snapRes.ok) throw new Error('Snapshot request failed (' + snapRes.status + ')');

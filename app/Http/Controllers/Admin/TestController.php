@@ -19,7 +19,7 @@ class TestController extends Controller
 {
     protected TestManagementService $testManagement;
 
-    public function __construct(TestManagementService $testManagement, private TestStructureService $structures, private DifficultyDistributionAdvisor $difficultyAdvisor)
+    public function __construct(TestManagementService $testManagement, private DifficultyDistributionAdvisor $difficultyAdvisor)
     {
         $this->testManagement = $testManagement;
     }
@@ -34,6 +34,13 @@ class TestController extends Controller
         $validated['created_by'] = auth()->id();
         $validated['is_public'] = $request->boolean('is_public', false);
         $test = Test::create($validated);
+        $family = \App\Models\TestFamily::create([
+            'draft_test_id' => $test->id,
+            'current_published_test_id' => null,
+            'version_counter' => 0,
+            'is_published' => false,
+        ]);
+        $test->update(['test_family_id' => $family->id]);
 
         return response()->json([
             'status' => 'success',
@@ -47,6 +54,12 @@ class TestController extends Controller
         $test = Test::findOrFail($id);
         $this->authorize('update', $test);
 
+        if ($test->version_number !== null) {
+            abort(409, 'Published versions are immutable. Edit the family draft instead.');
+        }
+
+        $family = $this->testManagement->ensureFamilyForTest($test);
+
         $validated = $request->validated();
         if (isset($validated['test_type']) && $validated['test_type'] !== $test->test_type && $test->userTests()->exists()) {
             throw \Illuminate\Validation\ValidationException::withMessages(['test_type' => 'Test type cannot change after student attempts exist. Clone the test into a new draft.']);
@@ -54,25 +67,102 @@ class TestController extends Controller
         if (isset($validated['is_public'])) {
             $validated['is_public'] = filter_var($validated['is_public'], FILTER_VALIDATE_BOOLEAN);
         }
-        DB::transaction(function () use ($test, $validated) {
+
+        $requestingPublish = isset($validated['status']) && $validated['status'] === 'active' && ! $family->is_published;
+        $requestingUnpublish = isset($validated['status']) && $validated['status'] === 'draft' && $family->is_published;
+
+        if ($family->is_published && ! $requestingUnpublish && ! $requestingPublish) {
+            abort(409, 'Unpublish the test before editing its content.');
+        }
+
+        $publishedTest = null;
+        $warnings = [];
+
+        DB::transaction(function () use ($test, $validated, $requestingPublish, $requestingUnpublish, $request, &$publishedTest, &$warnings) {
             $test->update($validated);
-            if ($test->status === 'active') {
-                $this->structures->validateForPublication($test->fresh());
+
+            if ($requestingPublish) {
+                $publishedTest = $this->testManagement->publishTest($test, $request->user());
+                $warnings = $this->difficultyAdvisor->warnings($publishedTest);
+            } elseif ($requestingUnpublish) {
+                $this->testManagement->unpublishTest($test, $request->user());
             }
         });
-
-        // Advisory only, computed at publish: never blocks (validateForPublication
-        // above already threw on any hard error). Warns e.g. an all-hard "standard"
-        // module that would distort IRT scores.
-        $warnings = $test->status === 'active'
-            ? $this->difficultyAdvisor->warnings($test->fresh())
-            : [];
 
         return response()->json([
             'status' => 'success',
             'message' => 'Test updated successfully',
-            'data' => $test,
+            'data' => $publishedTest ?: $test->fresh(),
             'warnings' => $warnings,
+        ]);
+    }
+
+    public function versions(Request $request, int|string $id): JsonResponse
+    {
+        $test = Test::findOrFail($id);
+        $this->authorize('view', $test);
+
+        $family = $this->testManagement->ensureFamilyForTest($test);
+        $versions = Test::where('test_family_id', $family->id)
+            ->whereNotNull('version_number')
+            ->withCount('userTests')
+            ->orderBy('version_number', 'desc')
+            ->get();
+
+        return response()->json([
+            'status' => 'success',
+            'data' => [
+                'family_id' => $family->id,
+                'is_published' => (bool) $family->is_published,
+                'version_counter' => $family->version_counter,
+                'current_published_test_id' => $family->current_published_test_id,
+                'draft_test_id' => $family->draft_test_id,
+                'draft' => $family->draftTest ? [
+                    'id' => $family->draftTest->id,
+                    'title' => $family->draftTest->title,
+                    'has_unpublished_changes' => (bool) $family->draftTest->has_unpublished_changes,
+                ] : null,
+                'versions' => $versions->map(fn (Test $v) => [
+                    'id' => $v->id,
+                    'version_number' => $v->version_number,
+                    'published_at' => $v->published_at?->toIso8601String(),
+                    'superseded_at' => $v->superseded_at?->toIso8601String(),
+                    'attempts_count' => $v->user_tests_count,
+                    'is_current' => $family->current_published_test_id === $v->id,
+                ]),
+            ],
+        ]);
+    }
+
+    public function search(Request $request): JsonResponse
+    {
+        $q = trim((string) $request->input('q', ''));
+        $perPage = min(50, max(5, (int) $request->input('limit', 20)));
+        $page = max(1, (int) $request->input('page', 1));
+
+        $query = Test::visibleTo($request->user())
+            ->where('title', '!=', 'Test Preview')
+            ->whereNull('version_number')
+            ->select(['id', 'title', 'test_type', 'status'])
+            ->latest('id');
+
+        if ($q !== '') {
+            if (ctype_digit($q)) {
+                $query->where('id', (int) $q);
+            } else {
+                $like = '%'.str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $q).'%';
+                $query->where('title', 'like', $like);
+            }
+        }
+
+        $paginator = $query->paginate($perPage, ['*'], 'page', $page);
+
+        return response()->json([
+            'status' => 'success',
+            'data' => $paginator->items(),
+            'total' => $paginator->total(),
+            'current_page' => $paginator->currentPage(),
+            'last_page' => $paginator->lastPage(),
         ]);
     }
 

@@ -54,6 +54,9 @@ class Question extends Model
         'difficulty',
         'is_pretest',
         'is_complete',
+        'is_snapshot',
+        'canonical_question_id',
+        'deletion_batch_id',
         'section_type',
         'skill_domain',
         'skill_subdomain',
@@ -73,6 +76,8 @@ class Question extends Model
         'calculator_allowed' => 'boolean',
         'is_pretest' => 'boolean',
         'is_complete' => 'boolean',
+        'is_snapshot' => 'boolean',
+        'canonical_question_id' => 'integer',
         'expected_time' => 'integer',
         'irt_a' => 'float',
         'irt_b' => 'float',
@@ -92,6 +97,8 @@ class Question extends Model
      */
     public function scopeVisibleTo(Builder $query, ?User $user): Builder
     {
+        $query->where('questions.is_snapshot', false);
+
         if (! $user) {
             return $query->whereHas('modules', function ($m) {
                 $m->where('is_public', true);
@@ -102,12 +109,33 @@ class Question extends Model
         }
 
         return $query->where(function ($q) use ($user) {
-            $q->where('created_by', $user->id)
+            $q->where('questions.created_by', $user->id)
                 ->orWhereHas('modules', function (Builder $m) use ($user) {
                     /** @var Builder<Module> $m */
                     $m->visibleTo($user);
                 });
         });
+    }
+
+    /**
+     * @param Builder<Question> $query
+     * @return Builder<Question>
+     */
+    public function scopeExcludeSnapshots(Builder $query): Builder
+    {
+        return $query->where('questions.is_snapshot', false);
+    }
+
+    /** @return BelongsTo<Question, $this> */
+    public function canonicalQuestion(): BelongsTo
+    {
+        return $this->belongsTo(Question::class, 'canonical_question_id');
+    }
+
+    /** @return HasMany<Question, $this> */
+    public function snapshots(): HasMany
+    {
+        return $this->hasMany(Question::class, 'canonical_question_id');
     }
 
     /** @return BelongsTo<Passage, $this> */

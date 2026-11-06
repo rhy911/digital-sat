@@ -35,6 +35,7 @@ class TeacherClassManagementTest extends TestCase
     {
         return Test::create(['title' => 'Assigned SAT', 'test_type' => 'custom_test', 'status' => 'active', 'created_by' => $teacher->id, 'is_public' => false]);
     }
+    /** @param array<string, mixed> $extra */
     private function assignment(Classroom $classroom, Test $test, array $extra = []): Assignment
     {
         return Assignment::create(array_merge(['classroom_id' => $classroom->id, 'teacher_id' => $classroom->owner_id, 'test_id' => $test->id, 'title' => 'Weekly SAT', 'attempt_limit' => 2], $extra));
@@ -267,7 +268,6 @@ class TeacherClassManagementTest extends TestCase
         $assignment = $this->assignment($classroom, $test, ['attempt_limit' => 1]);
 
         $assignment = app(\App\Services\AssignmentService::class)->publish($assignment);
-        $this->assertNotNull($test->fresh()->content_locked_at);
 
         $response = $this->actingAs($student)->post(route('student.assignments.start', $assignment))->assertRedirect();
         $this->actingAs($student)->get($response->headers->get('Location'))->assertOk();
@@ -314,7 +314,7 @@ class TeacherClassManagementTest extends TestCase
     {
         $teacher = $this->teacher(); $test = $this->testFor($teacher); $this->complete($test); $classroom = $this->classroom($teacher);
         $this->assignment($classroom, $test, ['status' => 'published', 'published_at' => now()]);
-        $this->actingAs($teacher)->put(route('home-dashboard.tests.update', $test), ['title' => 'Updated Title', 'status' => 'active'])->assertSessionHasNoErrors();
+        $this->actingAs($teacher)->put(route('home-dashboard.tests.update', $test), ['title' => 'Updated Title', 'status' => 'draft'])->assertSessionHasNoErrors();
         $this->assertSame('Updated Title', $test->fresh()->title);
     }
 
@@ -367,7 +367,8 @@ class TeacherClassManagementTest extends TestCase
         $test = $this->testFor($teacher);
         $this->complete($test);
         $module = $test->sections()->firstOrFail()->modules()->firstOrFail();
-        $question = $module->questions()->firstOrFail();
+        $question = $module->questions->first();
+        $this->assertNotNull($question);
         $assignment = $this->assignment($classroom, $test, ['status' => 'published', 'attempt_limit' => 2]);
         AssignmentRecipient::create(['assignment_id' => $assignment->id, 'student_id' => $student->id, 'status' => 'active', 'assigned_at' => now()]);
         $completed = UserTest::create([
@@ -446,14 +447,12 @@ class TeacherClassManagementTest extends TestCase
         $teacher = $this->teacher(); $started = $this->student(); $newStudent = $this->student(); $classroom = $this->classroom($teacher); $test = $this->testFor($teacher);
         $this->complete($test);
         $assignment = app(\App\Services\AssignmentService::class)->publish($this->assignment($classroom, $test));
-        $this->assertNotNull($test->fresh()->content_locked_at);
         foreach ([$started, $newStudent] as $student) AssignmentRecipient::create(['assignment_id' => $assignment->id, 'student_id' => $student->id, 'status' => 'active', 'assigned_at' => now()]);
         $attempt = UserTest::create(['user_id' => $started->id, 'test_id' => $test->id, 'assignment_id' => $assignment->id, 'attempt_number' => 1, 'status' => 'in_progress']);
 
         $this->actingAs($teacher)->post(route('teacher.classes.archive', $classroom))->assertRedirect(route('teacher.classes.index'));
         $this->assertSame('archived', $classroom->fresh()->status);
         $this->assertSame('closed', $assignment->fresh()->status);
-        $this->assertNull($test->fresh()->content_locked_at);
         $this->assertTrue($attempt->is(app(\App\Services\AssignmentService::class)->startOrResume($assignment->fresh(), $started)));
         try {
             app(\App\Services\AssignmentService::class)->startOrResume($assignment->fresh(), $newStudent);
@@ -663,14 +662,11 @@ class TeacherClassManagementTest extends TestCase
         $second = $service->publish($this->assignment($classroom, $test, ['title' => 'Second assignment']));
 
         $service->close($first);
-        $this->assertNotNull($test->fresh()->content_locked_at);
-
         $this->actingAs($teacher)->delete(route('teacher.assignments.destroy', $second))->assertRedirect();
-        $this->assertNull($test->fresh()->content_locked_at);
-        $this->assertFalse($test->fresh()->isContentLocked());
+        $this->assertNull(Assignment::find($second->id));
     }
 
-    public function test_reopening_assignment_locks_test_again(): void
+    public function test_reopening_assignment_restores_published_status(): void
     {
         $teacher = $this->teacher();
         $classroom = $this->classroom($teacher);
@@ -680,8 +676,7 @@ class TeacherClassManagementTest extends TestCase
 
         app(\App\Services\AssignmentService::class)->reopen($assignment);
 
-        $this->assertNotNull($test->fresh()->content_locked_at);
-        $this->assertTrue($test->fresh()->isContentLocked());
+        $this->assertSame('published', $assignment->fresh()->status);
     }
 
     public function test_teacher_can_remove_student_from_roster(): void
@@ -911,6 +906,7 @@ class TeacherClassManagementTest extends TestCase
         $response->assertSee('Zelda Student');
 
         Livewire::actingAs($teacher)
+            /** @phpstan-ignore argument.templateType */
             ->test(\App\Livewire\Teacher\AssignmentStudentResults::class, ['assignment' => $assignment])
             ->assertSee('Aaron Student')
             ->assertSee('Michael Student')
@@ -939,6 +935,7 @@ class TeacherClassManagementTest extends TestCase
         $response->assertSee('wire:name="teacher.classroom-roster"', false);
 
         Livewire::actingAs($teacher)
+            /** @phpstan-ignore argument.templateType */
             ->test(\App\Livewire\Teacher\ClassroomRoster::class, ['classroom' => $classroom])
             ->assertSee('Student 20')
             ->assertSee('Student 06')
@@ -969,6 +966,7 @@ class TeacherClassManagementTest extends TestCase
         ]);
 
         Livewire::actingAs($teacher)
+            /** @phpstan-ignore argument.templateType */
             ->test(\App\Livewire\Teacher\ClassroomRoster::class, ['classroom' => $classroom])
             ->assertSee('Alice Smith')
             ->assertSee('Bob Johnson')
@@ -1001,6 +999,7 @@ class TeacherClassManagementTest extends TestCase
         \App\Models\AssignmentRecipient::create(['assignment_id' => $assignment->id, 'student_id' => $charlie->id, 'assigned_at' => now()]);
 
         Livewire::actingAs($teacher)
+            /** @phpstan-ignore argument.templateType */
             ->test(\App\Livewire\Teacher\AssignmentStudentResults::class, ['assignment' => $assignment])
             ->assertSee('Alice Walker')
             ->assertSee('Charlie Brown')

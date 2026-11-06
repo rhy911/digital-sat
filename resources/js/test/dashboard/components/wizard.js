@@ -165,7 +165,7 @@ export function initQuickAuthorWizard({ onCreated } = {}) {
         reuseSkeleton.classList.remove('hidden');
         reuseSubmit.disabled = true;
         try {
-            const response = await fetch(`${BASE_URL}/tests/reusable-content`, { headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' });
+            const response = await fetch(`${BASE_URL}/tests/reusable-content?all=1`, { headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' });
             if (!response.ok) throw new Error('Could not load reusable content.');
             reuseCatalog = (await response.json()).tests || [];
             const available = reuseCatalog.filter(test => (test.sections || []).some(section => reuseKind === 'section' || (section.modules || []).length));
@@ -251,15 +251,23 @@ export function initQuickAuthorWizard({ onCreated } = {}) {
             : `${BASE_URL}/${isModule ? 'modules' : 'sections'}/${source.id}/reuse`;
         const payload = reuseMode === 'derive' ? { title: derivedTitle.value.trim() } : { destination_test_id: Number(destinationTest.value) };
         if (isModule) payload.source_section_id = source.sectionId;
+        let createdData = null;
         try {
             const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content, 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin', body: JSON.stringify(payload) });
             const result = await response.json();
             if (!response.ok) throw new Error(result.message || (result.errors ? Object.values(result.errors).flat().join(' ') : 'Copy failed.'));
-            const handoffTarget = typeof onCreated === 'function' ? await onCreated(result.data) : null;
+            createdData = result.data;
+
             window.dispatchEvent(new CustomEvent('close-modal', { detail: modalId }));
-            showAlert('success', reuseMode === 'derive' ? `Draft created: ${result.data.title}.` : `Content copied into ${result.data.title}.`);
+            showAlert('success', reuseMode === 'derive' ? `Draft created: ${createdData.title}.` : `Content copied into ${createdData.title}.`);
             resetWizard();
-            window.setTimeout(() => handoffTarget?.focus({ preventScroll: true }), 100);
+
+            try {
+                const handoffTarget = typeof onCreated === 'function' ? await onCreated(createdData) : null;
+                window.setTimeout(() => handoffTarget?.focus({ preventScroll: true }), 100);
+            } catch (refreshErr) {
+                console.warn('Post-creation refresh warning:', refreshErr);
+            }
         } catch (error) {
             showReuseError(error.message || 'Copy failed. Please try again.');
         } finally {
@@ -491,8 +499,35 @@ export function initQuickAuthorWizard({ onCreated } = {}) {
         const sections = new Set(rows.map(row => row.section_type)).size;
         const duration = rows.reduce((total, row) => total + row.duration_minutes, 0) + WORKFLOWS[currentWorkflow].breakDuration;
         const questions = rows.reduce((total, row) => total + row.total_questions, 0);
+
+        // Candidate totals vs stored totals for multi-stage adaptive structures
+        const stages = new Map();
+        rows.forEach(r => {
+            const key = `${r.section_type}_${r.module_number}`;
+            if (!stages.has(key)) {
+                stages.set(key, { duration: r.duration_minutes, questions: r.total_questions });
+            } else {
+                const prev = stages.get(key);
+                stages.set(key, {
+                    duration: Math.max(prev.duration, r.duration_minutes),
+                    questions: Math.max(prev.questions, r.total_questions)
+                });
+            }
+        });
+
+        let candidateDuration = WORKFLOWS[currentWorkflow].breakDuration || 0;
+        let candidateQuestions = 0;
+        stages.forEach(st => {
+            candidateDuration += st.duration;
+            candidateQuestions += st.questions;
+        });
+
+        const isAdaptive = rows.length > stages.size;
+        const qLabel = isAdaptive ? `${candidateQuestions} candidate Q (${questions} stored)` : `${questions} questions`;
+        const dLabel = isAdaptive ? `${candidateDuration} candidate min (${duration} stored)` : `${duration} min`;
+
         totals.innerHTML = '';
-        [`${sections} ${sections === 1 ? 'section' : 'sections'}`, `${rows.length} ${rows.length === 1 ? 'module' : 'modules'}`, `${questions} questions`, `${duration} min`].forEach(value => {
+        [`${sections} ${sections === 1 ? 'section' : 'sections'}`, `${rows.length} ${rows.length === 1 ? 'module' : 'modules'}`, qLabel, dLabel].forEach(value => {
             const chip = document.createElement('span');
             chip.className = 'rounded-full bg-slate-100 px-2.5 py-1';
             chip.textContent = value;

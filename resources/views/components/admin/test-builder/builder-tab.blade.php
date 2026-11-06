@@ -41,6 +41,11 @@
                 </button>
             </div>
 
+            <div id="builderUnpublishedChangesAlert" class="hidden bg-amber-50 border border-amber-200 rounded-xl p-4 flex gap-3 items-center mb-5 text-sm text-amber-900">
+                <x-ui.icon name="exclamation-triangle-fill" class="w-5 h-5 text-amber-600 shrink-0" />
+                <span>This draft contains unpublished bank question modifications. Republish the test when ready to release these updates in a new version.</span>
+            </div>
+
             <div class="grid grid-cols-1 md:grid-cols-12 gap-5 mb-5">
                 <div class="md:col-span-8">
                     <label for="builderModuleId" class="text-sm font-bold text-slate-600 mb-2 block">Module <span
@@ -72,7 +77,7 @@
                             @foreach ($test->sections as $section)
                                 @foreach ($section->modules as $module)
                                     @if (auth()->user()->role !== 'teacher' || $module->created_by === auth()->id())
-                                        <option value="{{ $module->id }}" data-section-type="{{ $section->type }}" data-section-id="{{ $section->id }}">
+                                        <option value="{{ $module->id }}" data-section-type="{{ $section->type }}" data-section-id="{{ $section->id }}" data-test-id="{{ $test->id }}" data-has-unpublished-changes="{{ $test->has_unpublished_changes ? 'true' : 'false' }}">
                                             {{ $test->title }} |
                                             {{ $section->type === 'reading_writing' ? 'R&W' : 'Math' }} - Mod
                                             {{ $module->module_number }} ({{ ucfirst($module->difficulty_level) }})

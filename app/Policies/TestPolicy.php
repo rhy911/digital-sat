@@ -7,6 +7,28 @@ use App\Models\User;
 
 class TestPolicy
 {
+    public function view(User $user, Test $test): bool
+    {
+        if ($user->role === 'admin') {
+            return true;
+        }
+
+        if ($user->role === 'teacher') {
+            if ($user->id === $test->created_by || $test->shares()->where('user_id', $user->id)->exists()) {
+                return true;
+            }
+
+            if ($test->test_family_id && $test->family) {
+                $draft = $test->family->draftTest;
+                if ($draft && ($draft->created_by === $user->id || $draft->shares()->where('user_id', $user->id)->exists())) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     public function update(User $user, Test $test): bool
     {
         if ($user->role === 'admin') {

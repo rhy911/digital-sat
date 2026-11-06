@@ -63,6 +63,16 @@ class TestStructureService
     {
         $shape = $this->validate($test);
 
+        // Run readiness checks on all questions across all test types
+        foreach ($shape['sections'] as $section) {
+            foreach ($section->modules as $module) {
+                $module->loadMissing(['questions.answerChoices', 'questions.sprCorrectAnswers', 'questions.passage']);
+                foreach ($module->questions as $question) {
+                    $this->validateQuestionReadiness($question, $section);
+                }
+            }
+        }
+
         if (! in_array($test->test_type, [Test::TYPE_FULL, Test::TYPE_ADAPTIVE_FULL], true)) {
             return $shape;
         }
@@ -85,6 +95,59 @@ class TestStructureService
         }
 
         return $shape;
+    }
+
+    public function validateQuestionReadiness(\App\Models\Question $question, Section $section): void
+    {
+        $label = "Question #{$question->id}";
+
+        if (empty(trim(strip_tags((string) $question->stem)))) {
+            $this->fail("{$label} must have a non-empty stem.");
+        }
+
+        if (! $question->is_complete) {
+            $this->fail("{$label} is marked as incomplete.");
+        }
+
+        if ($question->section_type !== $section->type) {
+            $this->fail("{$label} subject ({$question->section_type}) does not match section subject ({$section->type}).");
+        }
+
+        if (! \App\Support\SatTaxonomy::isValidDomain($question->skill_domain)) {
+            $this->fail("{$label} has an invalid skill domain '{$question->skill_domain}'.");
+        }
+
+        if (! empty($question->skill_subdomain) && ! \App\Support\SatTaxonomy::isValidSubdomain($question->skill_domain, $question->skill_subdomain)) {
+            $this->fail("{$label} has an invalid skill subdomain '{$question->skill_subdomain}'.");
+        }
+
+        if ($section->type === Section::TYPE_RW) {
+            if (! $question->passage || empty(trim(strip_tags((string) $question->passage->content)))) {
+                $this->fail("{$label} is a Reading & Writing question and must include a passage with content.");
+            }
+        }
+
+        if ($question->question_type === \App\Models\Question::TYPE_SPR) {
+            if ($section->type !== Section::TYPE_MATH) {
+                $this->fail("{$label} is a Student Produced Response question, which is only allowed in Math.");
+            }
+            $answers = $question->sprCorrectAnswers;
+            if ($answers->isEmpty() || $answers->every(fn ($a) => trim((string) $a->answer) === '')) {
+                $this->fail("{$label} is a Student Produced Response question and requires at least one accepted answer.");
+            }
+        } elseif ($question->question_type === \App\Models\Question::TYPE_MCQ) {
+            $choices = $question->answerChoices;
+            if ($choices->count() !== 4) {
+                $this->fail("{$label} requires exactly 4 answer choices (A, B, C, D).");
+            }
+            if ($choices->contains(fn ($c) => trim((string) $c->content) === '')) {
+                $this->fail("{$label} has empty answer choice content.");
+            }
+            $correctCount = $choices->where('is_correct', true)->count();
+            if ($correctCount !== 1) {
+                $this->fail("{$label} must have exactly one correct answer choice, found {$correctCount}.");
+            }
+        }
     }
 
     /**

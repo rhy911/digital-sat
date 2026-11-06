@@ -325,4 +325,32 @@ class AssignmentController extends Controller
 
         return response()->json($reports->buildQuestionInspection($assignment, $question));
     }
+
+    public function updateVersion(Request $request, Assignment $assignment, AssignmentService $service): JsonResponse|RedirectResponse
+    {
+        $this->authorize('manage', $assignment);
+        $validated = $request->validate([
+            'expected_version' => 'required|integer',
+            'requested_version' => 'required|integer',
+        ]);
+
+        $updated = $service->updateVersion(
+            $assignment,
+            (int) $validated['expected_version'],
+            (int) $validated['requested_version'],
+            $request->user()
+        );
+
+        $msg = sprintf('This assignment will use version %d. No students have started yet.', $validated['requested_version']);
+
+        if ($request->wantsJson()) {
+            return response()->json([
+                'status' => 'success',
+                'message' => $msg,
+                'data' => $updated,
+            ]);
+        }
+
+        return back()->with('success', $msg);
+    }
 }

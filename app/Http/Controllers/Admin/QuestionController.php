@@ -142,6 +142,10 @@ class QuestionController extends Controller
     {
         $question = Question::with(['passage', 'answerChoices', 'explanation'])->findOrFail($id);
 
+        if ($question->is_snapshot) {
+            abort(422, 'Published question snapshots cannot be edited directly.');
+        }
+
         $validated = $request->validated();
 
         DB::transaction(function () use ($question, $validated) {
@@ -179,9 +183,9 @@ class QuestionController extends Controller
                 }
             } else {
                 DB::table('spr_correct_answers')->where('question_id', $question->id)->delete();
-                $answers = array_map('trim', explode(',', $validated['spr_answers']));
+                $answers = preg_split('/[,;|]/', (string) ($validated['spr_answers'] ?? ''));
+                $answers = array_values(array_filter(array_map('trim', $answers ?: []), fn ($a) => $a !== ''));
                 foreach ($answers as $ans) {
-                    if ($ans === '') continue;
                     DB::table('spr_correct_answers')->insert([
                         'question_id' => $question->id,
                         'answer' => $ans,
@@ -191,17 +195,28 @@ class QuestionController extends Controller
                 }
             }
 
-            if (isset($validated['explanation'])) {
-                $question->explanation()->updateOrCreate(
-                    ['question_id' => $question->id],
-                    [
-                        'explanation' => $validated['explanation'],
-                        'rationale_a' => $validated['rationale_a'] ?? null,
-                        'rationale_b' => $validated['rationale_b'] ?? null,
-                        'rationale_c' => $validated['rationale_c'] ?? null,
-                        'rationale_d' => $validated['rationale_d'] ?? null,
-                    ]
-                );
+            $explanationFields = array_intersect_key($validated, array_flip([
+                'explanation', 'rationale_a', 'rationale_b', 'rationale_c', 'rationale_d', 'strategy_tip', 'common_mistakes',
+            ]));
+            if (! empty($explanationFields)) {
+                $existingExp = $question->explanation;
+                if ($existingExp) {
+                    $existingExp->update($explanationFields);
+                } else {
+                    $question->explanation()->create($explanationFields);
+                }
+            }
+
+            // Mark affected drafts with has_unpublished_changes = true
+            $moduleIds = DB::table('module_questions')->where('question_id', $question->id)->pluck('module_id');
+            if ($moduleIds->isNotEmpty()) {
+                $sectionIds = DB::table('modules')->whereIn('id', $moduleIds)->pluck('section_id')
+                    ->merge(DB::table('section_modules')->whereIn('module_id', $moduleIds)->pluck('section_id'))
+                    ->unique();
+                $testIds = DB::table('sections')->whereIn('id', $sectionIds)->pluck('test_id')->unique();
+                if ($testIds->isNotEmpty()) {
+                    \App\Models\Test::whereIn('id', $testIds)->whereNull('version_number')->update(['has_unpublished_changes' => true]);
+                }
             }
         });
 
@@ -216,13 +231,43 @@ class QuestionController extends Controller
     {
         $validated = $request->validated();
 
-        $module = Module::findOrFail($validated['module_id']);
+        $module = Module::with('section.test')->findOrFail($validated['module_id']);
+        $section = $module->section;
+        $test = $section?->test;
+
+        if ($test && $test->version_number !== null) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Published versions are immutable.',
+            ], 422);
+        }
+
+        if ($test && $test->family && $test->family->is_published) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Unpublish the test before modifying its content.',
+            ], 422);
+        }
 
         $question = Question::visibleTo(auth()->user())->findOrFail($validated['question_id']);
 
+        if ($section && $section->type !== $question->section_type) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Question section type does not match module section type.',
+            ], 422);
+        }
+
+        if ($question->question_type === Question::TYPE_SPR && $section?->type !== Section::TYPE_MATH) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'SPR questions are only allowed in Math modules.',
+            ], 422);
+        }
+
         $position = $validated['position'] ?? null;
 
-        return DB::transaction(function () use ($module, $question, &$position) {
+        return DB::transaction(function () use ($module, $question, $test, &$position) {
             if ($module->questions()->where('question_id', $question->id)->lockForUpdate()->exists()) {
                 return response()->json([
                     'status' => 'error',
@@ -241,6 +286,10 @@ class QuestionController extends Controller
                 ->increment('position');
 
             $module->questions()->attach($question->id, ['position' => $position]);
+
+            if ($test) {
+                $test->update(['has_unpublished_changes' => true]);
+            }
 
             return response()->json([
                 'status' => 'success',

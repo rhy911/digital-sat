@@ -2,10 +2,17 @@
 
 namespace Tests\Feature;
 
+use App\Models\ExamSession;
 use App\Models\Module;
 use App\Models\Section;
+use App\Models\Test;
+use App\Models\User;
+use App\Models\UserTest;
+use App\Services\RecycleBinService;
 use App\Services\TestManagementService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
 
 class TestManagementServiceTest extends TestCase
@@ -18,10 +25,10 @@ class TestManagementServiceTest extends TestCase
     {
         parent::setUp();
         $this->service = app(TestManagementService::class);
-        \App\Models\User::factory()->create(['id' => 1]);
+        User::factory()->create(['id' => 1]);
     }
 
-    public function test_generate_full_sat_structure()
+    public function test_generate_full_sat_structure(): void
     {
         $test = $this->service->generateFullSatStructure('Digital SAT Test Alpha', 'full_length');
 
@@ -43,7 +50,7 @@ class TestManagementServiceTest extends TestCase
         $this->assertCount(2, $mathSection->modules); // Fixed Module 1 and Module 2
     }
 
-    public function test_clone_test()
+    public function test_clone_test(): void
     {
         $original = $this->service->generateFullSatStructure('Original Test', 'full_length');
         $cloned = $this->service->cloneTest($original->id);
@@ -59,7 +66,7 @@ class TestManagementServiceTest extends TestCase
         $this->assertDatabaseHas('tests', ['id' => $clonedFromModel->id]);
     }
 
-    public function test_clone_module()
+    public function test_clone_module(): void
     {
         $module = Module::create([
             'module_number' => 1,
@@ -84,7 +91,7 @@ class TestManagementServiceTest extends TestCase
         $this->assertDatabaseHas('modules', ['id' => $clonedFromModel->id]);
     }
 
-    public function test_cascade_delete_test()
+    public function test_cascade_delete_test(): void
     {
         $test = $this->service->generateFullSatStructure('Test to Delete', 'full_length');
         $sectionId = $test->sections->first()->id;
@@ -95,45 +102,129 @@ class TestManagementServiceTest extends TestCase
         $this->assertSoftDeleted('sections', ['id' => $sectionId]);
     }
 
-    public function test_cascade_delete_test_with_attempts_fails()
+    public function test_cascade_delete_test_with_attempts_fails(): void
     {
         $test = $this->service->generateFullSatStructure('Test to Delete With Attempts', 'full_length');
-        $user = \App\Models\User::factory()->create(['role' => 'student']);
-        
-        \App\Models\UserTest::create([
+        $user = User::factory()->create(['role' => 'student']);
+
+        UserTest::create([
             'user_id' => $user->id,
             'test_id' => $test->id,
             'status' => 'completed',
         ]);
 
-        $this->expectException(\Illuminate\Validation\ValidationException::class);
+        $this->expectException(ValidationException::class);
         $this->service->deleteTest($test->id, true);
     }
 
-    public function test_admin_force_cascade_delete_test_with_attempts_succeeds()
+    public function test_admin_force_cascade_delete_test_with_attempts_succeeds(): void
     {
-        $admin = \App\Models\User::factory()->create(['role' => 'admin']);
+        $admin = User::factory()->create(['role' => 'admin']);
         $this->actingAs($admin);
 
         $test = $this->service->generateFullSatStructure('Test to Force Delete', 'full_length');
         $sectionId = $test->sections->first()->id;
-        $user = \App\Models\User::factory()->create(['role' => 'student']);
-        
-        $userTest = \App\Models\UserTest::create([
+        $user = User::factory()->create(['role' => 'student']);
+
+        $userTest = UserTest::create([
             'user_id' => $user->id,
             'test_id' => $test->id,
             'status' => 'completed',
         ]);
 
+        $teacher = User::factory()->teacher()->create();
+        $session = ExamSession::create([
+            'teacher_id' => $teacher->id,
+            'test_id' => $test->id,
+            'title' => 'Session on Test to Force Delete',
+            'session_code' => 'FORCE1',
+            'status' => 'active',
+            'allow_guest' => true,
+        ]);
+
         $this->service->deleteTest($test->id, true, true);
 
-        // Verify hard deletion of test, sections, and user tests
+        // Verify hard deletion of test, sections, user tests, and exam sessions
         $this->assertDatabaseMissing('tests', ['id' => $test->id]);
         $this->assertDatabaseMissing('sections', ['id' => $sectionId]);
         $this->assertDatabaseMissing('user_tests', ['id' => $userTest->id]);
+        $this->assertDatabaseMissing('exam_sessions', ['id' => $session->id]);
     }
 
-    public function test_derive_from_section()
+    public function test_force_delete_preserves_shared_modules_and_other_test_submissions(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $this->actingAs($admin);
+
+        $testA = $this->service->generateFullSatStructure('Test A', 'full_length');
+        $testB = $this->service->generateFullSatStructure('Test B', 'full_length');
+
+        $moduleA = $testA->sections->first()->modules->first();
+        $sectionB = $testB->sections->first();
+
+        // Share moduleA with sectionB
+        $sectionB->modules()->syncWithoutDetaching([$moduleA->id]);
+
+        $student = User::factory()->create(['role' => 'student']);
+        $userTestB = UserTest::create([
+            'user_id' => $student->id,
+            'test_id' => $testB->id,
+            'status' => 'completed',
+        ]);
+
+        $submissionB = DB::table('user_test_module_submissions')->insertGetId([
+            'user_test_id' => $userTestB->id,
+            'module_id' => $moduleA->id,
+            'result' => json_encode(['score' => 10]),
+            'submitted_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        // Force-delete testA
+        $this->service->deleteTest($testA->id, true, true);
+
+        // testA is deleted
+        $this->assertDatabaseMissing('tests', ['id' => $testA->id]);
+
+        // testB retains moduleA and submissionB
+        $this->assertDatabaseHas('modules', ['id' => $moduleA->id]);
+        $this->assertDatabaseHas('user_test_module_submissions', ['id' => $submissionB]);
+        $this->assertCount(3, $sectionB->fresh()->modules);
+    }
+
+    public function test_soft_delete_and_restore_preserves_shared_module_attachments(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $testA = $this->service->generateFullSatStructure('Shared Draft A', 'full_length');
+        $testB = $this->service->generateFullSatStructure('Shared Draft B', 'full_length');
+        $sectionA = $testA->sections->first();
+        $sectionB = $testB->sections->first();
+        $this->assertNotNull($sectionA);
+        $this->assertNotNull($sectionB);
+        $sharedModule = $sectionA->modules->first();
+        $this->assertNotNull($sharedModule);
+        $sectionB->modules()->attach($sharedModule->id);
+        $originalModuleIds = $sectionA->modules->modelKeys();
+
+        foreach ([false, true] as $deleteChildren) {
+            $this->service->deleteTest($testA->id, $deleteChildren);
+
+            $this->assertDatabaseHas('section_modules', [
+                'section_id' => $sectionA->id,
+                'module_id' => $sharedModule->id,
+            ]);
+            $this->assertTrue($sectionB->fresh()->modules->contains('id', $sharedModule->id));
+            $this->assertFalse($sharedModule->fresh()->trashed());
+
+            app(RecycleBinService::class)->restoreItem('test', $testA->id, $admin);
+
+            $this->assertEqualsCanonicalizing($originalModuleIds, $sectionA->fresh()->modules->modelKeys());
+            $this->assertSame($sectionA->id, $sharedModule->fresh()->section_id);
+        }
+    }
+
+    public function test_derive_from_section(): void
     {
         $original = $this->service->generateFullSatStructure('Original Test', 'full_length');
         $section = $original->sections->first();
@@ -149,7 +240,7 @@ class TestManagementServiceTest extends TestCase
         $this->assertEquals($section->type, $derived->sections->first()->type);
     }
 
-    public function test_derive_from_module()
+    public function test_derive_from_module(): void
     {
         $original = $this->service->generateFullSatStructure('Original Test', 'full_length');
         $section = $original->sections->first();
@@ -166,12 +257,12 @@ class TestManagementServiceTest extends TestCase
         $this->assertCount(1, $derived->sections->first()->modules);
     }
 
-    public function test_copy_section()
+    public function test_copy_section(): void
     {
         $source = $this->service->generateFullSatStructure('Source Test', 'full_length');
-        $destination = \App\Models\Test::create([
+        $destination = Test::create([
             'title' => 'Empty Destination',
-            'test_type' => \App\Models\Test::TYPE_FULL,
+            'test_type' => Test::TYPE_FULL,
             'status' => 'draft',
         ]);
         $section = $source->sections->where('type', Section::TYPE_RW)->first();
@@ -185,50 +276,17 @@ class TestManagementServiceTest extends TestCase
         ]);
     }
 
-    public function test_test_model_sync_content_lock()
+    public function test_test_model_family_and_version_helpers(): void
     {
-        $test = $this->service->generateFullSatStructure('Lockable Test', 'full_length');
-        $this->assertNull($test->content_locked_at);
-        $this->assertFalse($test->isContentLocked());
+        $test = $this->service->generateFullSatStructure('Family Test', 'full_length');
+        $this->assertNotNull($test->test_family_id);
+        $this->assertTrue($test->isDraft());
+        $this->assertFalse($test->isPublishedVersion());
 
-        $classroom = \App\Models\Classroom::create([
-            'owner_id' => 1,
-            'name' => 'Lock Test Class',
-            'code' => 'LOCK'.rand(100, 999),
-            'status' => 'active',
-        ]);
-        $assignment = \App\Models\Assignment::create([
-            'classroom_id' => $classroom->id,
-            'test_id' => $test->id,
-            'status' => 'published',
-            'teacher_id' => 1,
-            'title' => 'Lock Test',
-        ]);
-
-        $test->syncContentLock();
-        $this->assertTrue($test->isContentLocked());
-        $this->assertNotNull($test->fresh()->content_locked_at);
-
-        $assignment->update(['status' => 'closed']);
-        $test->syncContentLock();
-        $this->assertFalse($test->isContentLocked());
-        $this->assertNull($test->fresh()->content_locked_at);
-
-        // Verify approved ScoreConversionSet also locks full_length tests
-        $conversionSet = \App\Models\ScoreConversionSet::create([
-            'test_id' => $test->id,
-            'version' => 1,
-            'status' => \App\Models\ScoreConversionSet::STATUS_APPROVED,
-            'source_name' => 'Official Table',
-            'checksum' => 'fake-checksum',
-        ]);
-        $test->syncContentLock();
-        $this->assertTrue($test->isContentLocked());
-        $this->assertNotNull($test->fresh()->content_locked_at);
-
-        $conversionSet->update(['status' => \App\Models\ScoreConversionSet::STATUS_RETIRED]);
-        $test->syncContentLock();
-        $this->assertFalse($test->isContentLocked());
-        $this->assertNull($test->fresh()->content_locked_at);
+        $family = $test->family;
+        $this->assertNotNull($family);
+        $this->assertSame($test->id, $family->draft_test_id);
+        $this->assertFalse($family->is_published);
+        $this->assertSame(0, $family->version_counter);
     }
 }

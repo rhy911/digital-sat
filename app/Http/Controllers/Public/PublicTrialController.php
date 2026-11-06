@@ -71,8 +71,11 @@ class PublicTrialController extends Controller
 
         $key = $data['experience'] === 'full' ? 'full' : $section;
         $ulid = config("public_trial.tests.{$key}");
-        $test = $ulid ? Test::where('ulid', $ulid)->where('status', 'active')->where('is_public', true)->first() : null;
-        if (! $test) {
+        $test = $ulid ? Test::where('ulid', $ulid)->first() : null;
+        if ($test && $test->family && $test->family->is_published && $test->family->currentPublishedTest) {
+            $test = $test->family->currentPublishedTest;
+        }
+        if (! $test || $test->status !== 'active') {
             return back()->withInput()->with('error', 'This practice option is temporarily unavailable. Explore the interface demo instead.');
         }
         try {

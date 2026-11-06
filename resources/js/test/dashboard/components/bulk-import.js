@@ -102,36 +102,51 @@ export function validateItemLocal(item, sectionType) {
 }
 
 export function flatToStructured(flat) {
-    const item = {
-        question_type: flat.question_type || 'multiple_choice',
-        difficulty: flat.difficulty || 'medium',
-        skill_domain: flat.skill_domain || '',
-        stem: flat.stem || '',
-        explanation: flat.explanation || '',
-    };
+    const item = flat._canonicalItem ? JSON.parse(JSON.stringify(flat._canonicalItem)) : {};
+    item.question_type = flat.question_type || item.question_type || 'multiple_choice';
+    item.difficulty = flat.difficulty || item.difficulty || 'medium';
+    item.skill_domain = flat.skill_domain !== undefined ? flat.skill_domain : (item.skill_domain || '');
+    item.stem = flat.stem !== undefined ? flat.stem : (item.stem || '');
+    item.explanation = flat.explanation !== undefined ? flat.explanation : (item.explanation || '');
 
-    if (flat.passage_content && flat.passage_content.trim() !== '') {
-        item.passage = {
-            content: flat.passage_content,
-            source_title: flat.passage_source_title || ''
-        };
-        item.passage_content = flat.passage_content;
+    if (flat.passage_content !== undefined) {
+        if (flat.passage_content && flat.passage_content.trim() !== '') {
+            item.passage = typeof item.passage === 'object' && item.passage !== null
+                ? { ...item.passage, content: flat.passage_content }
+                : { content: flat.passage_content, source_title: flat.passage_source_title || '' };
+            item.passage_content = flat.passage_content;
+        } else {
+            delete item.passage;
+            item.passage_content = '';
+        }
     }
 
     if (item.question_type === 'multiple_choice') {
-        item.choices = [
-            { label: 'A', content: flat.choice_a || '', is_correct: flat.correct_choice === 'A', order: 1 },
-            { label: 'B', content: flat.choice_b || '', is_correct: flat.correct_choice === 'B', order: 2 },
-            { label: 'C', content: flat.choice_c || '', is_correct: flat.correct_choice === 'C', order: 3 },
-            { label: 'D', content: flat.choice_d || '', is_correct: flat.correct_choice === 'D', order: 4 },
-        ];
+        const choiceMap = {};
+        if (Array.isArray(item.choices)) {
+            item.choices.forEach(c => {
+                if (c && c.label) choiceMap[c.label.toUpperCase()] = c;
+            });
+        }
+        item.choices = ['A', 'B', 'C', 'D'].map((label, idx) => {
+            const existing = choiceMap[label] || {};
+            const key = `choice_${label.toLowerCase()}`;
+            const content = flat[key] !== undefined ? flat[key] : (existing.content || '');
+            return {
+                ...existing,
+                label,
+                content,
+                is_correct: flat.correct_choice === label,
+                order: idx + 1,
+            };
+        });
         item.correct_choice = flat.correct_choice;
     } else {
-        let spr = flat.spr_correct_answers || '';
+        let spr = flat.spr_correct_answers !== undefined ? flat.spr_correct_answers : (item.spr_correct_answers || '');
         if (Array.isArray(spr)) {
-            item.spr_correct_answers = spr;
+            item.spr_correct_answers = spr.map(a => String(a).trim()).filter(a => a !== '');
         } else {
-            item.spr_correct_answers = spr.split(/[|;]/).map(a => a.trim()).filter(Boolean);
+            item.spr_correct_answers = String(spr).split(/[,;|]/).map(a => a.trim()).filter(a => a !== '');
         }
     }
 
@@ -140,6 +155,7 @@ export function flatToStructured(flat) {
 
 export function structuredToFlat(item, index) {
     const flat = {
+        _canonicalItem: JSON.parse(JSON.stringify(item)),
         row_index: index + 1,
         question_type: item.question_type || 'multiple_choice',
         difficulty: item.difficulty || 'medium',

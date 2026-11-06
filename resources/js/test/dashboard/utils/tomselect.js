@@ -118,7 +118,10 @@ export function rebuildQuestionModuleTomSelect(tests, preserved, selectId) {
                 hasData = true;
                 const opt = document.createElement('option');
                 opt.value = mod.id;
+                opt.setAttribute('data-section-id', section.id);
                 opt.setAttribute('data-section-type', section.type);
+                opt.setAttribute('data-test-id', test.id);
+                opt.setAttribute('data-has-unpublished-changes', test.has_unpublished_changes ? 'true' : 'false');
                 const diffStr = humanizeUnderscores(mod.difficulty_level || 'standard');
                 const capitalizedDiff = diffStr.charAt(0).toUpperCase() + diffStr.slice(1);
                 if (selectId === 'questionsTableModuleFilter') {

@@ -125,11 +125,15 @@ function renderTestRowHtml(t) {
               </div>`
             : `<span class="status-chip status-chip-readonly">Read-Only</span>`;
 
+    const unpublishedHtml = t.has_unpublished_changes
+        ? `<div class="mt-1"><span class="inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-xs font-semibold text-amber-700 border border-amber-200" title="Questions were modified in the question bank since this test was published. Republish to update the published version."><span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> Unpublished changes</span></div>`
+        : '';
+
     const rowClass = isOwner ? '' : 'row-shared';
 
     return `<tr class="${rowClass}">
         <td class="font-semibold text-slate-500 text-center">${escapeHtml(t.id)}</td>
-        <td>${titleHtml}${adaptivePillsHtml}</td>
+        <td>${titleHtml}${adaptivePillsHtml}${unpublishedHtml}</td>
         <td>${escapeHtml(t.type)}</td>
         <td class="text-center font-semibold text-slate-500">${escapeHtml(t.created_at || 'N/A')}</td>
         <td>${createdByHtml}</td>
@@ -301,6 +305,7 @@ export function renderTestsTable(tests) {
             shares_count: t.shares_count !== undefined ? Number(t.shares_count) : (Array.isArray(t.shares) ? t.shares.length : 0),
             user_tests_count: Number(t.user_tests_count || 0),
             can_convert_to_normal: canConvertToNormal,
+            has_unpublished_changes: Boolean(t.has_unpublished_changes),
             is_owner: t.is_owner !== undefined ? t.is_owner : (t.created_by === window.__currentUserId || window.__currentUserRole === 'admin')
         };
     });

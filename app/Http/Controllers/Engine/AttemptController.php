@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Engine;
 
 use App\Http\Controllers\Controller;
 use App\Models\Test;
+use App\Models\TestFamily;
 use App\Models\User;
 use App\Models\UserTest;
 use App\Services\AttemptEngine;
@@ -29,6 +30,12 @@ class AttemptController extends Controller
     {
         $user = Auth::user();
         $test = Test::visibleTo($user)->where('id', $testId)->where('status', 'active')->firstOrFail();
+        if ($test->superseded_at !== null) {
+            abort(403, 'This version of the practice test has been superseded.');
+        }
+        if ($test->family && ! $test->family->is_published) {
+            abort(403, 'This practice test is currently unpublished and not available for new starts.');
+        }
         if ($user->is_guest) {
             abort_unless(in_array($test->ulid, array_filter(config('public_trial.tests')), true), 403);
             try {
@@ -93,24 +100,26 @@ class AttemptController extends Controller
     {
         abort_unless(in_array($mode, ['continue', 'fresh'], true), 422);
         abort_if($user === null && ! $isPublicTrial, 401);
-        $attemptAttributes = $test->test_type === Test::TYPE_MODULE_ONLY
-            ? ['attempt_type' => 'section', 'section_type' => $test->sections()->value('type')]
-            : [];
+
         $clientIp = (string) request()->ip();
         $packedIp = @inet_pton($clientIp);
         $normalizedIp = $packedIp === false ? 'unknown' : (inet_ntop($packedIp) ?: 'unknown');
         $ipHash = hash_hmac('sha256', $normalizedIp, (string) config('app.key'));
         $ipLock = $isPublicTrial ? Cache::lock("public_trial_ip_start:{$ipHash}", 30) : null;
 
-        $start = function () use ($user, $test, $mode, $isPublicTrial, $confirmFresh, $attemptAttributes, $ipHash): array {
-            return DB::transaction(function () use ($user, $test, $mode, $isPublicTrial, $confirmFresh, $attemptAttributes, $ipHash) {
+        $start = function () use ($user, $test, $mode, $isPublicTrial, $confirmFresh, $ipHash): array {
+            return DB::transaction(function () use ($user, $test, $mode, $isPublicTrial, $confirmFresh, $ipHash) {
                 $owner = $user;
                 if ($owner) {
                     // Lock the user record to serialize attempt starts/modifications.
                     User::whereKey($owner->id)->lockForUpdate()->first();
                 }
 
-                $active = $owner ? UserTest::where('user_id', $owner->id)->where('test_id', $test->id)
+                $familyTestIds = $test->test_family_id
+                    ? DB::table('tests')->where('test_family_id', $test->test_family_id)->pluck('id')
+                    : collect([$test->id]);
+
+                $active = $owner ? UserTest::where('user_id', $owner->id)->whereIn('test_id', $familyTestIds)
                     ->whereNull('assignment_id')->where('status', 'in_progress')->latest('updated_at')->first() : null;
                 abort_if($active !== null && $active->exam_session_id !== null, 409, 'This test is already active in a teacher-led exam. Finish that session before starting practice.');
 
@@ -132,10 +141,26 @@ class AttemptController extends Controller
                     if ($isPublicTrial) {
                         $active->renewGuestTrialActivity();
                     }
-                    $this->engine->issueInitialModule($active, $test);
+                    $activeTest = $active->test;
+                    $this->engine->issueInitialModule($active, $activeTest);
 
                     return [$active, false];
                 }
+
+                if ($test->test_family_id) {
+                    $family = TestFamily::where('id', $test->test_family_id)->lockForUpdate()->first();
+                    if ($family) {
+                        abort_if(! $family->is_published, 403, 'This practice test is currently unpublished and not available for new starts.');
+                        $current = $family->currentPublishedTest;
+                        abort_if(! $current, 404, 'No published version available for this practice test.');
+                        $test = $current;
+                    }
+                }
+                abort_if($test->status !== 'active' || $test->superseded_at !== null, 403, 'This practice test is not available for new starts.');
+
+                $attemptAttributes = $test->test_type === Test::TYPE_MODULE_ONLY
+                    ? ['attempt_type' => 'section', 'section_type' => $test->sections()->value('type')]
+                    : [];
 
                 if ($isPublicTrial) {
                     $this->structures->validatePublicTrial($test);

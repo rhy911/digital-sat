@@ -533,7 +533,14 @@ class BulkQuestionImportService
     public function import(array $payload): array
     {
         $validated = $this->validate($payload);
-        $module = Module::with('section')->findOrFail($validated['module_id']);
+        $module = Module::with('section.test')->findOrFail($validated['module_id']);
+        $test = $module->section?->test;
+        if ($test && $test->version_number !== null) {
+            throw ValidationException::withMessages(['module_id' => 'Published versions are immutable.']);
+        }
+        if ($test && $test->family && $test->family->is_published) {
+            throw ValidationException::withMessages(['module_id' => 'Unpublish the test before modifying its content.']);
+        }
         $sectionType = $module->section?->type;
 
         $createdIds = [];
@@ -627,6 +634,10 @@ class BulkQuestionImportService
             }
         });
 
+        if ($test) {
+            $test->update(['has_unpublished_changes' => true]);
+        }
+
         return ['question_ids' => $createdIds, 'passages_created' => $passagesCreated];
     }
 
@@ -652,8 +663,21 @@ class BulkQuestionImportService
         $seenSignatures = [];
 
         foreach ($validated['items'] as $index => &$item) {
-            $item['section_type'] = $sectionType;
             $path = 'items.'.$index;
+
+            if (! empty($item['section_type']) && $item['section_type'] !== $sectionType) {
+                throw ValidationException::withMessages([
+                    $path.'.section_type' => ["Question ".($index + 1)." section type ({$item['section_type']}) does not match module section type ({$sectionType})."],
+                ]);
+            }
+
+            if ($item['question_type'] === 'student_produced_response' && $sectionType !== 'math') {
+                throw ValidationException::withMessages([
+                    $path.'.question_type' => ["Question ".($index + 1)." is a student-produced response, which is only allowed in Math modules."],
+                ]);
+            }
+
+            $item['section_type'] = $sectionType;
 
             if ($sectionType === 'reading_writing') {
                 $pId = $item['passage_id'] ?? null;
@@ -1389,7 +1413,7 @@ class BulkQuestionImportService
                 }
                 $errors[] = $errMsg;
             }
-            $answers = array_values(array_filter(array_map('trim', preg_split('/[|;]/', $sprRaw) ?: [])));
+            $answers = array_values(array_filter(array_map('trim', preg_split('/[,;|]/', $sprRaw) ?: []), fn ($v) => $v !== ''));
             if ($sprRaw !== '' && $answers === []) {
                 $errMsg = "Row {$rowNum}: spr_correct_answers could not be parsed.";
                 if (!$tolerant) {

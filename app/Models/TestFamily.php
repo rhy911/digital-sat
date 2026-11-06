@@ -1,0 +1,59 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+
+/**
+ * @property int $id
+ * @property ?int $draft_test_id
+ * @property ?int $current_published_test_id
+ * @property int $version_counter
+ * @property bool $is_published
+ * @property ?Test $draftTest
+ * @property ?Test $currentPublishedTest
+ */
+class TestFamily extends Model
+{
+    protected $fillable = [
+        'draft_test_id',
+        'current_published_test_id',
+        'version_counter',
+        'is_published',
+    ];
+
+    protected $casts = [
+        'draft_test_id' => 'integer',
+        'current_published_test_id' => 'integer',
+        'version_counter' => 'integer',
+        'is_published' => 'boolean',
+    ];
+
+    /** @return BelongsTo<Test, $this> */
+    public function draftTest(): BelongsTo
+    {
+        return $this->belongsTo(Test::class, 'draft_test_id')->withTrashed();
+    }
+
+    /** @return BelongsTo<Test, $this> */
+    public function currentPublishedTest(): BelongsTo
+    {
+        return $this->belongsTo(Test::class, 'current_published_test_id')->withTrashed();
+    }
+
+    /** @return HasMany<Test, $this> */
+    public function tests(): HasMany
+    {
+        return $this->hasMany(Test::class, 'test_family_id');
+    }
+
+    /** @return HasMany<Test, $this> */
+    public function publishedVersions(): HasMany
+    {
+        return $this->hasMany(Test::class, 'test_family_id')
+            ->whereNotNull('version_number')
+            ->orderBy('version_number', 'desc');
+    }
+}

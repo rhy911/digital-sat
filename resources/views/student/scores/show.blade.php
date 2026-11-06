@@ -81,6 +81,20 @@
                     </div>
                 @endif
 
+                @php
+                    $versionMeta = $userTest->test?->versionMetadata();
+                @endphp
+                @if ($versionMeta && $versionMeta['has_newer_version'])
+                    <div style="margin-bottom: 1.25rem; padding: 0.85rem 1.15rem; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 0.75rem; color: #1e40af; font-size: 0.875rem; display: flex; align-items: center; gap: 0.75rem;">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink: 0;">
+                            <circle cx="12" cy="12" r="10" />
+                            <line x1="12" y1="16" x2="12" y2="12" />
+                            <line x1="12" y1="8" x2="12.01" y2="8" />
+                        </svg>
+                        <span>This score report is for Version {{ $versionMeta['version_number'] ?? 1 }} of this test. A newer version (v{{ $versionMeta['latest_version_number'] }}) has since been published.</span>
+                    </div>
+                @endif
+
                 <div class="ledger-header" style="display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.5rem; padding-bottom: 1rem; border-bottom: 1px solid var(--ds-border-default, #e2e8f0);">
                     <div class="dh-left" style="flex: 1 1 16rem; min-width: 0;">
                         @if ($isTeacherView)

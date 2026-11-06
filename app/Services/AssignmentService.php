@@ -104,7 +104,6 @@ class AssignmentService
             }
 
             $assignment->update(['status' => 'published', 'published_at' => now(), 'closed_at' => null]);
-            $assignment->test->syncContentLock();
 
             return $assignment->fresh(['recipients.student', 'classroom', 'test']);
         });
@@ -118,7 +117,6 @@ class AssignmentService
         DB::transaction(function () use ($assignment) {
             $assignment = Assignment::lockForUpdate()->findOrFail($assignment->id);
             $assignment->update(['status' => 'closed', 'closed_at' => now()]);
-            $assignment->test->syncContentLock();
         });
     }
 
@@ -130,7 +128,6 @@ class AssignmentService
 
         DB::transaction(function () use ($assignment) {
             $assignment->update(['status' => 'published', 'closed_at' => null]);
-            $assignment->test->syncContentLock();
 
             $assignment->classroom->load('activeMemberships');
             $memberships = $assignment->classroom->activeMemberships;
@@ -151,9 +148,54 @@ class AssignmentService
     {
         DB::transaction(function () use ($assignment) {
             $assignment = Assignment::lockForUpdate()->findOrFail($assignment->id);
-            $test = $assignment->test;
             $assignment->delete();
-            $test->syncContentLock();
+        });
+    }
+
+    public function updateVersion(Assignment $assignment, int $expectedVersion, int $requestedVersion, User $teacher): Assignment
+    {
+        return DB::transaction(function () use ($assignment, $expectedVersion, $requestedVersion) {
+            $assignment = Assignment::with('test.family.tests')->lockForUpdate()->findOrFail($assignment->id);
+            $currentTest = $assignment->test;
+
+            if ((int) $currentTest->version_number !== $expectedVersion) {
+                abort(409, 'A student has started or the assignment version was modified. This assignment will keep its current version.');
+            }
+
+            $family = $currentTest->family;
+            if (! $family) {
+                abort(404, 'Test family not found.');
+            }
+
+            $requested = $family->tests()->where('version_number', $requestedVersion)->first();
+            if (! $requested) {
+                abort(404, 'Requested test version not found in this family.');
+            }
+
+            // Compatibility check: same test mode and matching section if section assignment
+            if ($requested->test_type !== $currentTest->test_type) {
+                abort(422, 'Requested version test type is incompatible with this assignment.');
+            }
+            if ($assignment->section_type) {
+                $hasSection = $requested->sections()->where('type', $assignment->section_type)->exists();
+                if (! $hasSection) {
+                    abort(422, 'Requested version does not contain the required section.');
+                }
+            }
+
+            // Strict zero attempts of any status check under lock
+            $attemptCount = UserTest::where('assignment_id', $assignment->id)->lockForUpdate()->count();
+            if ($attemptCount > 0) {
+                abort(409, 'A student has started. This assignment will keep its current version.');
+            }
+
+            if ($requestedVersion <= (int) $currentTest->version_number || $requested->id !== $family->current_published_test_id || ! $family->is_published) {
+                abort(422, 'Can only update to the latest published version.');
+            }
+
+            $assignment->update(['test_id' => $requested->id]);
+
+            return $assignment->fresh(['test.family', 'classroom', 'recipients.student']);
         });
     }
 }

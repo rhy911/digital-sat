@@ -16,6 +16,8 @@ import { icon } from '../../../shared/icons.js';
 
 let builderBlockCount = 0;
 const builderEditors = {};
+export let builderWorkspaceGeneration = 0;
+let isSavingBuilder = false;
 
 export function hasUnsavedChanges() {
     const blocks = document.querySelectorAll('.builder-block');
@@ -93,11 +95,21 @@ export function updateBuilderGridState() {
 }
 
 export function updateBuilderAdaptiveIrtBadge() {
+    const selectEl = document.getElementById('builderModuleId');
+    const selectedOpt = selectEl?.selectedOptions?.[0];
+
+    const unpublishedAlert = document.getElementById('builderUnpublishedChangesAlert');
+    if (unpublishedAlert) {
+        const testId = selectedOpt?.getAttribute('data-test-id');
+        const hasUnpublishedAttr = selectedOpt?.getAttribute('data-has-unpublished-changes') === 'true';
+        const test = window.__tdLatestTests?.find(t => String(t.id) === String(testId));
+        const hasUnpublished = test ? Boolean(test.has_unpublished_changes) : hasUnpublishedAttr;
+        unpublishedAlert.classList.toggle('hidden', !hasUnpublished);
+    }
+
     const badge = document.getElementById('builderAdaptiveIrtBadge');
     if (!badge) return;
 
-    const selectEl = document.getElementById('builderModuleId');
-    const selectedOpt = selectEl?.selectedOptions?.[0];
     const sectionId = selectedOpt?.getAttribute('data-section-id');
 
     if (!sectionId || !Array.isArray(window.__tdSectionsData)) {
@@ -578,6 +590,7 @@ function buildExistingQuestionNavItem(q, i, navigator) {
     `;
 
     item.onclick = async function () {
+        if (isSavingBuilder) return;
         if (isLoaded) {
             renderLivePreviewCard(loadedBlock);
             loadedBlock.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -639,6 +652,7 @@ function buildDraftNavItem(block, i, existingCount, navigator) {
     `;
 
     item.onclick = function () {
+        if (isSavingBuilder) return;
         renderLivePreviewCard(block);
         block.scrollIntoView({ behavior: 'smooth', block: 'start' });
         syncLivePreviewScroll(block);
@@ -650,6 +664,7 @@ function buildDraftNavItem(block, i, existingCount, navigator) {
 }
 
 export function addBuilderBlock() {
+    if (isSavingBuilder) return;
     const moduleId = getTomSelectValue('builderModuleId');
     if (!moduleId) {
         const tsControl = document.querySelector('#builderModuleId + .ts-wrapper .ts-control');
@@ -771,6 +786,7 @@ export function syncBuilderBlockDomain(block) {
  */
 function bindRemoveBlockButton(block) {
     block.querySelector('.remove-block-btn').onclick = function () {
+        if (isSavingBuilder) return;
         const index = block.dataset.index;
         if (builderEditors[`stem_${index}`]) { builderEditors[`stem_${index}`].toTextArea(); delete builderEditors[`stem_${index}`]; }
         if (builderEditors[`passage_${index}`]) { builderEditors[`passage_${index}`].toTextArea(); delete builderEditors[`passage_${index}`]; }
@@ -796,10 +812,30 @@ function bindRemoveBlockButton(block) {
     };
 }
 
+let autoSaveTimeout = null;
+
+export function cancelBuilderAutoSave() {
+    if (autoSaveTimeout) {
+        clearTimeout(autoSaveTimeout);
+        autoSaveTimeout = null;
+    }
+}
+
 export function getBuilderEditors() { return builderEditors; }
 export function resetBuilderBlockCount() { builderBlockCount = 0; }
 
-export function clearBuilderWorkspace() {
+export function clearBuilderWorkspace(clearDraft = false) {
+    ++builderWorkspaceGeneration;
+    // Invalidate any in-flight module/question detail requests
+    ++fetchModuleQuestionsToken;
+    if (fetchModuleQuestionsAbortController) {
+        fetchModuleQuestionsAbortController.abort();
+        fetchModuleQuestionsAbortController = null;
+    }
+
+    // Cancel pending auto-save timeout
+    cancelBuilderAutoSave();
+
     // Destroy all EasyMDE editors to prevent memory leaks
     Object.keys(builderEditors).forEach(key => {
         if (builderEditors[key]) {
@@ -825,8 +861,10 @@ export function clearBuilderWorkspace() {
     // Reset block count
     resetBuilderBlockCount();
 
-    // Clear localStorage draft
-    localStorage.removeItem('sat_builder_draft');
+    // Clear scoped and legacy localStorage draft only when deliberately requested
+    if (clearDraft) {
+        clearBuilderDraft();
+    }
 
     // Clear existing questions list
     window.__builderExistingQuestions = [];
@@ -837,7 +875,16 @@ export function clearBuilderWorkspace() {
     updateBuilderGridState();
 }
 
+let fetchModuleQuestionsAbortController = null;
+let fetchModuleQuestionsToken = 0;
+
 export async function fetchModuleQuestions(moduleId) {
+    if (fetchModuleQuestionsAbortController) {
+        fetchModuleQuestionsAbortController.abort();
+    }
+    fetchModuleQuestionsAbortController = new AbortController();
+    const token = ++fetchModuleQuestionsToken;
+
     const navigator = document.getElementById('builderSidebarNavigator');
     if (navigator) {
         navigator.innerHTML = `
@@ -859,11 +906,14 @@ export async function fetchModuleQuestions(moduleId) {
         url.searchParams.set('per_page', '100');
 
         const response = await fetch(url.toString(), {
+            signal: fetchModuleQuestionsAbortController.signal,
             headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
             credentials: 'same-origin'
         });
+        if (token !== fetchModuleQuestionsToken) return;
         if (!response.ok) throw new Error('Failed to fetch module questions');
         const json = await response.json();
+        if (token !== fetchModuleQuestionsToken) return;
         window.__builderExistingQuestions = json.data || [];
 
         // Auto set Start Position to next number
@@ -874,6 +924,8 @@ export async function fetchModuleQuestions(moduleId) {
 
         updateSidebarNavigator();
     } catch (err) {
+        if (err.name === 'AbortError') return;
+        if (token !== fetchModuleQuestionsToken) return;
         console.error(err);
         showAlert('danger', 'Error loading module questions: ' + err.message);
         updateSidebarNavigator();
@@ -881,6 +933,10 @@ export async function fetchModuleQuestions(moduleId) {
 }
 
 export async function loadExistingQuestionIntoWorkspace(qId, autoScroll = true) {
+    if (isSavingBuilder) return;
+    const expectedModuleId = getTomSelectValue('builderModuleId');
+    const currentToken = fetchModuleQuestionsToken;
+
     try {
         const response = await fetch(`${BASE_URL}/questions/${qId}`, {
             headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
@@ -891,6 +947,11 @@ export async function loadExistingQuestionIntoWorkspace(qId, autoScroll = true) 
         const question = result.data;
 
         if (!question) throw new Error('No question data found');
+
+        // Drop response if active module or workspace changed while fetching, or if saving
+        if (isSavingBuilder || currentToken !== fetchModuleQuestionsToken || getTomSelectValue('builderModuleId') !== expectedModuleId) {
+            return;
+        }
 
         // Store original question data for "Clear Unchanged" comparison
         window.__builderLoadedQuestionsOriginal = window.__builderLoadedQuestionsOriginal || {};
@@ -966,20 +1027,24 @@ export async function loadExistingQuestionIntoWorkspace(qId, autoScroll = true) 
             passageContainer.classList.remove('hidden');
             const pContent = question.passage_content || (question.passage ? (typeof question.passage === 'string' ? question.passage : question.passage.content) : '');
 
-            builderEditors[`passage_${builderBlockCount}`] = new EasyMDE({
-                element: passageTextarea,
-                placeholder: "Enter passage content...",
-                minHeight: "150px",
-                toolbar: getPremiumToolbar('builderPassage', () => debouncedUpdateLivePreview(block)),
-                ...PREMIUM_EDITOR_OPTIONS,
-                status: false
-            });
-            builderEditors[`passage_${builderBlockCount}`].value(pContent || '');
+            if (builderEditors[`passage_${builderBlockCount}`]) {
+                builderEditors[`passage_${builderBlockCount}`].value(pContent || '');
+            } else {
+                builderEditors[`passage_${builderBlockCount}`] = new EasyMDE({
+                    element: passageTextarea,
+                    placeholder: "Enter passage content...",
+                    minHeight: "150px",
+                    toolbar: getPremiumToolbar('builderPassage', () => debouncedUpdateLivePreview(block)),
+                    ...PREMIUM_EDITOR_OPTIONS,
+                    status: false
+                });
+                builderEditors[`passage_${builderBlockCount}`].value(pContent || '');
 
-            builderEditors[`passage_${builderBlockCount}`].codemirror.on('change', () => {
-                debouncedUpdateLivePreview(block);
-                if (window.triggerBuilderAutoSave) window.triggerBuilderAutoSave();
-            });
+                builderEditors[`passage_${builderBlockCount}`].codemirror.on('change', () => {
+                    debouncedUpdateLivePreview(block);
+                    if (window.triggerBuilderAutoSave) window.triggerBuilderAutoSave();
+                });
+            }
         } else {
             passageContainer.classList.add('hidden');
         }
@@ -1184,7 +1249,20 @@ async function submitNewQuestionsBulk(newQuestionsToCreate, moduleId, csrfToken)
     }
 }
 
+export function getBuilderDraftStorageKey(moduleId = null) {
+    const userId = window.__currentUserId || 'user';
+    const mId = moduleId || getTomSelectValue('builderModuleId') || 'general';
+    return `sat_builder_draft_${userId}_${mId}`;
+}
+
+export function clearBuilderDraft(moduleId = null) {
+    localStorage.removeItem(getBuilderDraftStorageKey(moduleId));
+    localStorage.removeItem('sat_builder_draft');
+}
+
 export async function submitBuilderQuestions() {
+    if (isSavingBuilder) return;
+
     const moduleId = getTomSelectValue('builderModuleId');
     if (!moduleId) {
         showAlert('danger', 'Please select a target module first.');
@@ -1199,20 +1277,26 @@ export async function submitBuilderQuestions() {
 
     const sectionType = document.getElementById('builderModuleId').selectedOptions[0]?.getAttribute('data-section-type');
 
+    // Capture target module and payload once
+    const targetModuleId = moduleId;
+    const targetSectionType = sectionType;
+
     // Prepare save list
     const existingQuestionsToUpdate = [];
     const newQuestionsToCreate = [];
     let hasValidationErrors = false;
 
     blocks.forEach(block => {
-        const questionData = extractAndValidateBlockData(block, sectionType);
+        const questionData = extractAndValidateBlockData(block, targetSectionType);
         if (!questionData) {
             hasValidationErrors = true;
             return;
         }
 
         if (questionData.id) {
-            existingQuestionsToUpdate.push(questionData);
+            if (!isBlockUnchanged(block)) {
+                existingQuestionsToUpdate.push(questionData);
+            }
         } else {
             newQuestionsToCreate.push(questionData);
         }
@@ -1220,53 +1304,98 @@ export async function submitBuilderQuestions() {
 
     if (hasValidationErrors) return;
 
-    // Show loading spinner
+    if (existingQuestionsToUpdate.length === 0 && newQuestionsToCreate.length === 0) {
+        showAlert('info', 'No changed or new questions to save.');
+        return;
+    }
+
+    isSavingBuilder = true;
+
+    // Set saving state and disable workspace controls
     const submitBtn = document.getElementById('submitBuilderBtn');
-    const originalBtnHtml = submitBtn.innerHTML;
-    submitBtn.disabled = true;
-    submitBtn.innerHTML = `<span class="animate-spin inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full mr-2 text-white"></span> Saving...`;
+    const originalBtnHtml = submitBtn ? submitBtn.innerHTML : '';
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = `<span class="animate-spin inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full mr-2 text-white"></span> Saving...`;
+    }
+
+    const inputsToDisable = document.querySelectorAll('#builder input, #builder button, #builder select, #builder textarea');
+    inputsToDisable.forEach(el => el.setAttribute('disabled', 'disabled'));
+
+    const blocksContainer = document.getElementById('builderBlocksContainer');
+    if (blocksContainer) {
+        blocksContainer.style.pointerEvents = 'none';
+    }
+
+    Object.values(builderEditors).forEach(editor => {
+        if (editor && editor.codemirror) {
+            editor.codemirror.setOption('readOnly', true);
+        }
+    });
 
     try {
         const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
 
-        await submitExistingQuestionUpdates(existingQuestionsToUpdate, csrfToken);
-        await submitNewQuestionsBulk(newQuestionsToCreate, moduleId, csrfToken);
+        if (existingQuestionsToUpdate.length > 0) {
+            await submitExistingQuestionUpdates(existingQuestionsToUpdate, csrfToken);
+        }
+        if (newQuestionsToCreate.length > 0) {
+            await submitNewQuestionsBulk(newQuestionsToCreate, targetModuleId, csrfToken);
+        }
+
+        // Persistence confirmed: clear recovery draft
+        clearBuilderDraft(targetModuleId);
 
         showAlert('success', 'All questions saved successfully!');
 
         // Clear workspace
         clearBuilderWorkspace();
 
-        // Refresh database and TomSelect elements
-        if (window.refreshTestDashboardData) {
-            await window.refreshTestDashboardData();
+        // Refresh database and TomSelect elements without failing the save operation
+        try {
+            if (window.refreshTestDashboardData) {
+                await window.refreshTestDashboardData();
+            }
+            await fetchModuleQuestions(targetModuleId);
+        } catch (refreshErr) {
+            console.warn('Post-save refresh warning:', refreshErr);
         }
-
-        // Re-fetch module questions to refresh lists
-        await fetchModuleQuestions(moduleId);
 
     } catch (err) {
         console.error(err);
         showAlert('danger', err.message || 'Error occurred while saving questions.');
     } finally {
-        submitBtn.disabled = false;
-        submitBtn.innerHTML = originalBtnHtml;
+        isSavingBuilder = false;
+        if (blocksContainer) {
+            blocksContainer.style.pointerEvents = '';
+        }
+        inputsToDisable.forEach(el => el.removeAttribute('disabled'));
+        Object.values(builderEditors).forEach(editor => {
+            if (editor && editor.codemirror) {
+                editor.codemirror.setOption('readOnly', false);
+            }
+        });
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = originalBtnHtml;
+        }
     }
 }
 
 export async function handleClearBuilder() {
+    if (isSavingBuilder) return;
     if (await showCustomConfirm('Are you sure you want to clear all questions from the workspace? Unsaved changes will be lost.', 'warning', 'Clear Workspace')) {
-        clearBuilderWorkspace();
+        clearBuilderWorkspace(true);
     }
 }
 
-let autoSaveTimeout = null;
-
 export function triggerBuilderAutoSave() {
+    if (isSavingBuilder) return;
     if (autoSaveTimeout) clearTimeout(autoSaveTimeout);
     autoSaveTimeout = setTimeout(() => {
+        if (isSavingBuilder) return;
         saveBuilderDraft();
-    }, 1000); // Debounce for 1 second
+    }, 1500);
 }
 
 // Expose to window so builder.js's in-editor onchanges can call it
@@ -1276,9 +1405,11 @@ export function saveBuilderDraft() {
     const moduleId = getTomSelectValue('builderModuleId');
     const startPos = document.getElementById('builderStartPosition')?.value || '1';
     const blocks = document.querySelectorAll('.builder-block');
+    const storageKey = getBuilderDraftStorageKey(moduleId);
 
     // If no module is selected and no blocks, just remove draft
     if (!moduleId && blocks.length === 0) {
+        localStorage.removeItem(storageKey);
         localStorage.removeItem('sat_builder_draft');
         return;
     }
@@ -1331,7 +1462,7 @@ export function saveBuilderDraft() {
         originalQuestionsData: window.__builderLoadedQuestionsOriginal || {}
     };
 
-    localStorage.setItem('sat_builder_draft', JSON.stringify(draft));
+    localStorage.setItem(storageKey, JSON.stringify(draft));
 
     // Show indicator
     const indicator = document.getElementById('builderAutoSaveIndicator');
@@ -1352,18 +1483,45 @@ export function saveBuilderDraft() {
     }
 }
 
-export async function restoreBuilderDraft() {
-    const raw = localStorage.getItem('sat_builder_draft');
-    if (!raw) return;
+export async function restoreBuilderDraft(targetModuleId = null) {
+    let sourceKey = targetModuleId ? getBuilderDraftStorageKey(targetModuleId) : null;
+    let raw = sourceKey ? localStorage.getItem(sourceKey) : null;
+
+    if (!raw && !targetModuleId) {
+        const defaultKey = getBuilderDraftStorageKey();
+        raw = localStorage.getItem(defaultKey);
+        if (raw) {
+            sourceKey = defaultKey;
+        } else {
+            const userId = window.__currentUserId || 'user';
+            const prefix = `sat_builder_draft_${userId}_`;
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k && k.startsWith(prefix)) {
+                    const candidate = localStorage.getItem(k);
+                    if (candidate) {
+                        sourceKey = k;
+                        raw = candidate;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!raw) {
+            sourceKey = 'sat_builder_draft';
+            raw = localStorage.getItem('sat_builder_draft');
+        }
+    }
+    if (!raw || !sourceKey) return false;
 
     try {
         const draft = JSON.parse(raw);
-        if (!draft) return;
+        if (!draft) return false;
 
         window.__builderLoadedQuestionsOriginal = draft.originalQuestionsData || {};
 
         const moduleId = draft.moduleId;
-        if (!moduleId) return;
+        if (!moduleId) return false;
 
         // 1. Set module select
         const moduleSelect = document.getElementById('builderModuleId');
@@ -1372,9 +1530,22 @@ export async function restoreBuilderDraft() {
         } else if (moduleSelect) {
             moduleSelect.value = moduleId;
         }
+        window.dispatchEvent(new CustomEvent('builder-module-synced', { detail: { moduleId } }));
+
+        const currentGen = builderWorkspaceGeneration;
 
         // Fetch the module's questions list in background so the sidebar navigator is populated correctly!
         await fetchModuleQuestions(moduleId);
+
+        // Recheck workspace identity & generation: if user switched module or cleared workspace while fetching, drop restoration!
+        if (currentGen !== builderWorkspaceGeneration || getTomSelectValue('builderModuleId') !== String(moduleId)) {
+            return false;
+        }
+
+        // Recheck that recovery draft still exists (in case clearBuilderDraft was called during the fetch)
+        if (!localStorage.getItem(sourceKey)) {
+            return false;
+        }
 
         // 2. Set start position
         const startPosInput = document.getElementById('builderStartPosition');
@@ -1384,7 +1555,7 @@ export async function restoreBuilderDraft() {
 
         // 3. Reconstruct blocks
         const blocks = draft.blocks || [];
-        if (blocks.length === 0) return;
+        if (blocks.length === 0) return false;
 
         // Clear initial blank placeholder if there is any
         const container = document.getElementById('builderBlocksContainer');
@@ -1444,19 +1615,23 @@ export async function restoreBuilderDraft() {
             const passageContainer = block.querySelector('.builder-passage-container');
             if (type === 'reading_writing') {
                 passageContainer.classList.remove('hidden');
-                builderEditors[`passage_${builderBlockCount}`] = new EasyMDE({
-                    element: passageTextarea,
-                    placeholder: "Enter passage content...",
-                    minHeight: "150px",
-                    toolbar: getPremiumToolbar('builderPassage', () => debouncedUpdateLivePreview(block)),
-                    ...PREMIUM_EDITOR_OPTIONS,
-                    status: false
-                });
-                builderEditors[`passage_${builderBlockCount}`].value(bData.passage_content || '');
-                builderEditors[`passage_${builderBlockCount}`].codemirror.on('change', () => {
-                    debouncedUpdateLivePreview(block);
-                    triggerBuilderAutoSave();
-                });
+                if (builderEditors[`passage_${builderBlockCount}`]) {
+                    builderEditors[`passage_${builderBlockCount}`].value(bData.passage_content || '');
+                } else {
+                    builderEditors[`passage_${builderBlockCount}`] = new EasyMDE({
+                        element: passageTextarea,
+                        placeholder: "Enter passage content...",
+                        minHeight: "150px",
+                        toolbar: getPremiumToolbar('builderPassage', () => debouncedUpdateLivePreview(block)),
+                        ...PREMIUM_EDITOR_OPTIONS,
+                        status: false
+                    });
+                    builderEditors[`passage_${builderBlockCount}`].value(bData.passage_content || '');
+                    builderEditors[`passage_${builderBlockCount}`].codemirror.on('change', () => {
+                        debouncedUpdateLivePreview(block);
+                        triggerBuilderAutoSave();
+                    });
+                }
             } else {
                 passageContainer.classList.add('hidden');
             }
@@ -1486,33 +1661,7 @@ export async function restoreBuilderDraft() {
             }
 
             setupBlockBindings(block);
-
-            // Bind remove button
-            block.querySelector('.remove-block-btn').onclick = function () {
-                const index = block.dataset.index;
-                if (builderEditors[`stem_${index}`]) { builderEditors[`stem_${index}`].toTextArea(); delete builderEditors[`stem_${index}`]; }
-                if (builderEditors[`passage_${index}`]) { builderEditors[`passage_${index}`].toTextArea(); delete builderEditors[`passage_${index}`]; }
-                block.remove();
-
-                const previewCard = document.querySelector(`[data-preview-index="${index}"]`);
-                if (previewCard) previewCard.remove();
-
-                const drawer = document.getElementById('builderLivePreviewDrawer');
-                if (drawer && drawer.querySelectorAll('[data-preview-index]').length === 0) {
-                    drawer.innerHTML = `
-                        <div class="text-slate-500 text-center py-12 text-sm font-medium">
-                            ${icon('file-earmark-richtext', 'w-9 h-9 block mb-2 text-slate-655')}
-                            Live compilation of STEM and formulas will appear here in real-time
-                        </div>
-                    `;
-                }
-
-                refreshQuestionBlockNumbers();
-                updateSidebarNavigator();
-                updateBuilderGridState();
-                triggerBuilderAutoSave();
-            };
-
+            bindRemoveBlockButton(block);
             debouncedUpdateLivePreview(block);
         }
 
@@ -1520,7 +1669,9 @@ export async function restoreBuilderDraft() {
         updateSidebarNavigator();
         updateBuilderGridState();
 
+        return true;
     } catch (e) {
         console.error("Failed to restore builder draft:", e);
+        return false;
     }
 }

@@ -98,9 +98,7 @@ class ClassroomService
     {
         DB::transaction(function () use ($classroom) {
             $classroom->update(['status' => 'archived']);
-            $testIds = $classroom->assignments()->where('status', 'published')->pluck('test_id')->unique();
             $classroom->assignments()->where('status', 'published')->update(['status' => 'closed', 'closed_at' => now()]);
-            Test::whereKey($testIds)->each(fn (Test $test) => $test->syncContentLock());
         });
     }
 }

@@ -18,12 +18,41 @@ class ReusableContentController extends Controller
 
     public function catalog(Request $request): JsonResponse
     {
-        $tests = Test::visibleTo($request->user())
-            ->where('title', '!=', 'Test Preview')
-            ->with(['sections.modules' => fn ($query) => $query->withCount('questions')])
-            ->latest()->limit(100)->get();
+        $q = trim((string) $request->input('q', ''));
+        $page = max(1, (int) $request->input('page', 1));
+        $perPageInput = $request->input('per_page');
 
-        return response()->json(['tests' => $tests]);
+        $query = Test::visibleTo($request->user())
+            ->where('title', '!=', 'Test Preview')
+            ->whereNull('version_number')
+            ->with(['sections.modules' => fn ($query) => $query->withCount('questions')])
+            ->latest('id');
+
+        if ($q !== '') {
+            $like = '%'.str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $q).'%';
+            $query->where('title', 'like', $like);
+        }
+
+        if ($perPageInput === 'all' || $request->boolean('all')) {
+            $tests = $query->get();
+
+            return response()->json([
+                'tests' => $tests,
+                'total' => $tests->count(),
+                'current_page' => 1,
+                'last_page' => 1,
+            ]);
+        }
+
+        $perPage = min(200, max(10, (int) ($perPageInput ?: 100)));
+        $paginator = $query->paginate($perPage, ['*'], 'page', $page);
+
+        return response()->json([
+            'tests' => $paginator->items(),
+            'total' => $paginator->total(),
+            'current_page' => $paginator->currentPage(),
+            'last_page' => $paginator->lastPage(),
+        ]);
     }
 
     public function deriveSection(Request $request, Section $section): JsonResponse
@@ -54,6 +83,7 @@ class ReusableContentController extends Controller
         $this->authorizeSourceSection($request, $section);
         $destination = $this->destination($request);
         $copy = $this->testManagement->copySection($section, $destination, $request->user()->id);
+        $destination->update(['has_unpublished_changes' => true]);
 
         return response()->json($this->result($destination, $copy->id), 201);
     }
@@ -81,6 +111,7 @@ class ReusableContentController extends Controller
         }
         $copy = $this->testManagement->cloneModule($module, $targetSection, $request->user()->id);
         $destination->refreshTotalDuration();
+        $destination->update(['has_unpublished_changes' => true]);
 
         return response()->json($this->result($destination, $copy->id), 201);
     }
@@ -90,6 +121,8 @@ class ReusableContentController extends Controller
         $validated = $request->validate(['destination_test_id' => 'required|integer|exists:tests,id']);
         $test = Test::findOrFail($validated['destination_test_id']);
         $this->authorize('update', $test);
+        abort_if($test->version_number !== null, 409, 'Published versions are immutable.');
+        abort_if($test->family && $test->family->is_published, 409, 'Unpublish the destination test before modifying its content.');
         abort_unless($test->status === 'draft', 409, 'Destination test must be a draft.');
 
         return $test;

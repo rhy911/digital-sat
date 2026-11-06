@@ -84,7 +84,7 @@ class ScoreConversionWorkflowTest extends TestCase
                     $question = Question::create([
                         'stem' => "{$type} {$difficulty} {$position}",
                         'question_type' => Question::TYPE_MCQ,
-                        'difficulty' => $difficulty === Module::DIFFICULTY_STANDARD ? 'medium' : $difficulty,
+                        'difficulty' => 'medium',
                         'section_type' => $type,
                         'skill_domain' => 'fixture',
                         'is_complete' => true,
@@ -109,7 +109,7 @@ class ScoreConversionWorkflowTest extends TestCase
             ->postJson(route('home-dashboard.score-conversions.approve', $set))
             ->assertOk()
             ->assertJsonPath('data.status', ScoreConversionSet::STATUS_APPROVED);
-        $this->assertNotNull($test->fresh()->content_locked_at);
+        $this->assertNotNull($set->fresh()->scoring_fingerprint);
     }
 
     public function test_score_page_labels_numeric_result_as_estimated_practice_score(): void
@@ -209,11 +209,13 @@ class ScoreConversionWorkflowTest extends TestCase
         return $test;
     }
 
+    /** @return array<int, array{section_type: string, m2_difficulty: string, raw_score: int, scaled_score: int}> */
     private function rows(int $total): array
     {
         return collect([Section::TYPE_RW, Section::TYPE_MATH])->flatMap(fn ($section) => $this->rowsFor($section, $total))->all();
     }
 
+    /** @return array<int, array{section_type: string, m2_difficulty: string, raw_score: int, scaled_score: int}> */
     private function rowsFor(string $section, int $total): array
     {
         return collect(range(0, $total))->map(fn ($raw) => [

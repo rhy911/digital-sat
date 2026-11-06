@@ -43,6 +43,46 @@ class ExamSessionService
         ]);
     }
 
+    public function updateVersion(ExamSession $examSession, int $expectedVersion, int $requestedVersion, User $teacher): ExamSession
+    {
+        return DB::transaction(function () use ($examSession, $expectedVersion, $requestedVersion) {
+            $examSession = ExamSession::with('test.family.tests')->lockForUpdate()->findOrFail($examSession->id);
+            $currentTest = $examSession->test;
+
+            if ((int) $currentTest->version_number !== $expectedVersion) {
+                abort(409, 'A candidate has started or the exam session version was modified. This exam session will keep its current version.');
+            }
+
+            $family = $currentTest->family;
+            if (! $family) {
+                abort(404, 'Test family not found.');
+            }
+
+            $requested = $family->tests()->where('version_number', $requestedVersion)->first();
+            if (! $requested) {
+                abort(404, 'Requested test version not found in this family.');
+            }
+
+            if ($requested->test_type !== $currentTest->test_type) {
+                abort(422, 'Requested version test type is incompatible with this exam session.');
+            }
+
+            // Strict zero attempts of any status check under lock
+            $attemptCount = UserTest::where('exam_session_id', $examSession->id)->lockForUpdate()->count();
+            if ($attemptCount > 0) {
+                abort(409, 'A candidate has started. This exam session will keep its current version.');
+            }
+
+            if ($requestedVersion <= (int) $currentTest->version_number || $requested->id !== $family->current_published_test_id || ! $family->is_published) {
+                abort(422, 'Can only update to the latest published version.');
+            }
+
+            $examSession->update(['test_id' => $requested->id]);
+
+            return $examSession->fresh(['test.family']);
+        });
+    }
+
     public function findJoinable(string $code): ExamSession
     {
         $session = ExamSession::byCode($code)->with('test')->firstOrFail();
@@ -109,6 +149,7 @@ class ExamSessionService
     public function startOrResumeAttempt(ExamSession $session, User $user, ?string $guestName = null): UserTest
     {
         return DB::transaction(function () use ($session, $user, $guestName) {
+            $session = ExamSession::with('test')->lockForUpdate()->findOrFail($session->id);
             User::where('id', $user->id)->lockForUpdate()->first();
 
             // Scoped by (user, test), not (user, session): the DB enforces at most

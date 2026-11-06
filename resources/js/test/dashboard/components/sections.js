@@ -225,22 +225,23 @@ function applySectionsFilterAndSearch() {
     currentFilteredSections = filtered;
 }
 
-export function renderSectionsTable(tests) {
+export function renderSectionsTable(items) {
     const sectionsData = [];
-    tests.forEach(test => {
-        (test.sections || []).forEach(section => {
-            sectionsData.push({
-                id: section.id,
-                test_title: test.title,
-                name: section.name,
-                type: humanizeUnderscores(section.type),
-                order: section.order,
-                created_by: section.created_by,
-                created_by_name: section.created_by_name || (section.creator ? (section.creator.username || section.creator.email) : 'Admin'),
-                created_at: formatDateToShort(section.created_at),
-                is_public: section.is_public,
-                is_owner: section.is_owner !== undefined ? section.is_owner : (section.created_by === window.__currentUserId || window.__currentUserRole === 'admin')
-            });
+    const rawItems = Array.isArray(items) ? items : (items?.data || []);
+
+    rawItems.forEach(item => {
+        const testTitle = item.test?.title || item.test_title || 'Untitled Test';
+        sectionsData.push({
+            id: item.id,
+            test_title: testTitle,
+            name: item.name,
+            type: humanizeUnderscores(item.type),
+            order: item.order,
+            created_by: item.created_by,
+            created_by_name: item.created_by_name || (item.creator ? (item.creator.username || item.creator.email) : 'Admin'),
+            created_at: formatDateToShort(item.created_at),
+            is_public: item.is_public,
+            is_owner: item.is_owner !== undefined ? item.is_owner : (item.created_by === window.__currentUserId || window.__currentUserRole === 'admin')
         });
     });
 

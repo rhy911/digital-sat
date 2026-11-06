@@ -678,7 +678,7 @@ class PublicTrialTest extends TestCase
             ->assertJson([
                 'status' => 'success',
                 'test_completed' => true,
-                'redirect_url' => route('public-trial.result', $attempt),
+                'redirect_url' => route('public-trial.result', $attempt, false),
             ]);
 
         $this->assertEquals('completed', $attempt->fresh()->status);

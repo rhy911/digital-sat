@@ -22,6 +22,14 @@ class PracticeController extends Controller
                 'userTests' => fn ($query) => $query->visibleInGuestAnalytics($user)->where('user_id', $user->id)->with(['test.sections.modules', 'currentModule.section'])->orderBy('updated_at', 'desc'),
             ])
             ->where('status', 'active')
+            ->whereNull('superseded_at')
+            ->where(function ($q) {
+                $q->whereNull('test_family_id')
+                    ->orWhere(function ($fq) {
+                        $fq->whereNotNull('version_number')
+                            ->whereHas('family', fn ($f) => $f->where('is_published', true)->whereColumn('current_published_test_id', 'tests.id'));
+                    });
+            })
             ->where('title', '!=', 'Test Preview')
             ->limit(100)
             ->get();

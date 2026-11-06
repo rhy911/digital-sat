@@ -256,4 +256,32 @@ class ExamSessionController extends Controller
             ])->render(),
         ]);
     }
+
+    public function updateVersion(\Illuminate\Http\Request $request, ExamSession $examSession): JsonResponse|RedirectResponse
+    {
+        $this->authorize('update', $examSession);
+        $validated = $request->validate([
+            'expected_version' => 'required|integer',
+            'requested_version' => 'required|integer',
+        ]);
+
+        $updated = $this->service->updateVersion(
+            $examSession,
+            (int) $validated['expected_version'],
+            (int) $validated['requested_version'],
+            $request->user()
+        );
+
+        $msg = sprintf('This exam session will use version %d. No candidates have started yet.', $validated['requested_version']);
+
+        if ($request->wantsJson()) {
+            return response()->json([
+                'status' => 'success',
+                'message' => $msg,
+                'data' => $updated,
+            ]);
+        }
+
+        return back()->with('success', $msg);
+    }
 }

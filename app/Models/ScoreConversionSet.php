@@ -23,14 +23,23 @@ class ScoreConversionSet extends Model
         'notes',
         'checksum',
         'form_checksum',
+        'inherited_from_set_id',
+        'scoring_fingerprint',
         'approved_by',
         'approved_at',
     ];
 
     protected $casts = [
         'version' => 'integer',
+        'inherited_from_set_id' => 'integer',
         'approved_at' => 'datetime',
     ];
+
+    /** @return BelongsTo<ScoreConversionSet, $this> */
+    public function inheritedFromSet(): BelongsTo
+    {
+        return $this->belongsTo(ScoreConversionSet::class, 'inherited_from_set_id');
+    }
 
     /** @return BelongsTo<Test, $this> */
     public function test(): BelongsTo

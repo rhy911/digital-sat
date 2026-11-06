@@ -71,18 +71,20 @@ class ScoreConversionController extends Controller
             throw ValidationException::withMessages(['score_conversion' => $report['errors']]);
         }
 
-        DB::transaction(function () use ($scoreConversionSet, $test, $report) {
+        $fingerprint = $audit->scoringFingerprint($test);
+
+        DB::transaction(function () use ($scoreConversionSet, $test, $report, $fingerprint) {
             ScoreConversionSet::where('test_id', $test->id)
                 ->where('status', ScoreConversionSet::STATUS_APPROVED)
                 ->update(['status' => ScoreConversionSet::STATUS_RETIRED]);
             $scoreConversionSet->update([
                 'status' => ScoreConversionSet::STATUS_APPROVED,
                 'form_checksum' => $report['form_checksum'],
+                'scoring_fingerprint' => $fingerprint,
                 'approved_by' => auth()->id(),
                 'approved_at' => now(),
             ]);
         });
-        $test->syncContentLock();
 
         return response()->json(['status' => 'success', 'data' => $scoreConversionSet->fresh('rows')]);
     }

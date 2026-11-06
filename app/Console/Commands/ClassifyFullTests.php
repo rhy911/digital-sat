@@ -14,7 +14,7 @@ class ClassifyFullTests extends Command
     public function handle(): int
     {
         $rows = [];
-        Test::with('sections.modules')->whereIn('test_type', [Test::TYPE_FULL, Test::TYPE_ADAPTIVE_FULL])->orderBy('id')->each(function ($test) use (&$rows) {
+        Test::with('sections.modules')->whereNull('version_number')->whereIn('test_type', [Test::TYPE_FULL, Test::TYPE_ADAPTIVE_FULL])->orderBy('id')->each(function ($test) use (&$rows) {
             $adaptive = $test->sections->count() === 2 && $test->sections->every(fn ($section) => $section->modules->where('module_number', 1)->count() === 1
                 && $section->modules->where('module_number', 2)->pluck('difficulty_level')->sort()->values()->all() === ['easy', 'hard']);
             $normal = $test->sections->count() === 2 && $test->sections->every(fn ($section) => $section->modules->where('module_number', 1)->count() === 1

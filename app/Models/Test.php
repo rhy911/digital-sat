@@ -23,6 +23,11 @@ class Test extends Model
     public const TYPE_MODULE_ONLY = 'module_only';
 
     protected $fillable = [
+        'test_family_id',
+        'version_number',
+        'published_at',
+        'superseded_at',
+        'has_unpublished_changes',
         'title',
         'description',
         'test_type',
@@ -31,12 +36,16 @@ class Test extends Model
         'status',
         'created_by',
         'is_public',
-        'content_locked_at',
+        'deletion_batch_id',
     ];
 
     protected $casts = [
         'is_public' => 'boolean',
-        'content_locked_at' => 'datetime',
+        'has_unpublished_changes' => 'boolean',
+        'published_at' => 'datetime',
+        'superseded_at' => 'datetime',
+        'version_number' => 'integer',
+        'test_family_id' => 'integer',
     ];
 
     protected static function booted()
@@ -44,6 +53,15 @@ class Test extends Model
         static::creating(function ($test) {
             if (empty($test->ulid)) {
                 $test->ulid = (string) \Illuminate\Support\Str::ulid();
+            }
+        });
+
+        static::deleting(function ($test) {
+            if ($test->test_family_id && $test->version_number === null) {
+                $family = TestFamily::where('id', $test->test_family_id)->lockForUpdate()->first();
+                if ($family) {
+                    $family->update(['is_published' => false]);
+                }
             }
         });
     }
@@ -71,7 +89,8 @@ class Test extends Model
         return $query->where(function ($q) use ($user) {
             $q->where('created_by', $user->id)
                 ->orWhere('is_public', true)
-                ->orWhereHas('shares', fn ($shares) => $shares->where('user_id', $user->id));
+                ->orWhereHas('shares', fn ($shares) => $shares->where('user_id', $user->id))
+                ->orWhereHas('family.draftTest', fn ($draft) => $draft->where('created_by', $user->id)->orWhereHas('shares', fn ($s) => $s->where('user_id', $user->id)));
             if ($user->role === 'student') {
                 $q->orWhereHas('classrooms', fn ($classrooms) => $classrooms->whereHas(
                     'activeMemberships', fn ($memberships) => $memberships->where('student_id', $user->id)
@@ -88,9 +107,21 @@ class Test extends Model
     public function scopeAssignableTo(Builder $query, User $user): Builder
     {
         return $query->where('status', 'active')
+            ->whereNull('superseded_at')
+            ->where(function ($q) {
+                $q->whereNull('test_family_id')
+                    ->orWhere(function ($fq) {
+                        $fq->whereNotNull('version_number')
+                            ->whereHas('family', fn ($f) => $f->where('is_published', true)->whereColumn('current_published_test_id', 'tests.id'));
+                    });
+            })
             ->where(function ($q) use ($user) {
+                if ($user->role === 'admin') {
+                    return;
+                }
                 $q->where('created_by', $user->id)
-                    ->orWhereHas('shares', fn ($shares) => $shares->where('user_id', $user->id));
+                    ->orWhereHas('shares', fn ($shares) => $shares->where('user_id', $user->id))
+                    ->orWhereHas('family.draftTest', fn ($draft) => $draft->where('created_by', $user->id)->orWhereHas('shares', fn ($s) => $s->where('user_id', $user->id)));
             });
     }
 
@@ -110,6 +141,12 @@ class Test extends Model
     public function assignments(): HasMany
     {
         return $this->hasMany(Assignment::class);
+    }
+
+    /** @return HasMany<ExamSession, $this> */
+    public function examSessions(): HasMany
+    {
+        return $this->hasMany(ExamSession::class);
     }
 
     /** @return BelongsToMany<Classroom, $this> */
@@ -147,24 +184,52 @@ class Test extends Model
             ->withTimestamps();
     }
 
-    public function isContentLocked(): bool
+    /** @return BelongsTo<TestFamily, $this> */
+    public function family(): BelongsTo
     {
-        return $this->assignments()->where('status', 'published')->exists()
-            || ($this->test_type === self::TYPE_FULL
-                && $this->scoreConversionSets()->where('status', ScoreConversionSet::STATUS_APPROVED)->exists());
+        return $this->belongsTo(TestFamily::class, 'test_family_id');
     }
 
-    public function syncContentLock(): void
+    public function isDraft(): bool
     {
-        $test = self::lockForUpdate()->findOrFail($this->id);
-        $locked = $test->isContentLocked();
+        return $this->version_number === null;
+    }
 
-        if ($locked === ($test->content_locked_at !== null)) {
-            return;
-        }
+    public function isPublishedVersion(): bool
+    {
+        return $this->version_number !== null;
+    }
 
-        $test->forceFill(['content_locked_at' => $locked ? now() : null])->save();
-        $this->content_locked_at = $test->content_locked_at;
+    public function isCurrentPublished(): bool
+    {
+        return (bool) ($this->family && $this->family->current_published_test_id === $this->id);
+    }
+
+    public function isSuperseded(): bool
+    {
+        return $this->superseded_at !== null;
+    }
+
+    /**
+     * @return array{version_number: ?int, latest_version_number: ?int, has_newer_version: bool, has_unpublished_changes: bool, can_switch_version: bool, is_published: bool}
+     */
+    public function versionMetadata(?int $contextAttemptsCount = null): array
+    {
+        $family = $this->family;
+        $currentPublished = $family?->currentPublishedTest;
+        $currentVersion = $this->version_number;
+        $latestVersion = $currentPublished?->version_number;
+        $hasNewer = $latestVersion !== null && ($currentVersion === null || $currentVersion < $latestVersion);
+        $canSwitch = $hasNewer && ($contextAttemptsCount === 0);
+
+        return [
+            'version_number' => $currentVersion,
+            'latest_version_number' => $latestVersion,
+            'has_newer_version' => $hasNewer,
+            'has_unpublished_changes' => (bool) ($family?->draftTest?->has_unpublished_changes),
+            'can_switch_version' => $canSwitch,
+            'is_published' => (bool) ($family?->is_published),
+        ];
     }
 
     public function isPreview(): bool
@@ -188,8 +253,9 @@ class Test extends Model
     {
         $total = 0;
 
-        // Load sections and their modules if not already loaded
-        $this->loadMissing('sections.modules');
+        // Always reload fresh relations to reflect database state after cloning or structural changes.
+        $this->unsetRelation('sections');
+        $this->load('sections.modules');
 
         foreach ($this->sections as $section) {
             // Sum duration of unique module numbers in this section

@@ -138,7 +138,7 @@ class ClassroomController extends Controller
         $tests = Test::assignableTo($assignableTeacher)
             ->with('shares')
             ->latest()
-            ->get(['id', 'title', 'content_locked_at', 'created_by']);
+            ->get(['id', 'title', 'created_by']);
 
         $leaderboard = ClassroomLeaderboard::topScores($classroom);
         $cohortStats = ClassroomCohortAnalytics::forClassroom($classroom);

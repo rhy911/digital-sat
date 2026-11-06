@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Models\AnswerChoice;
 use App\Models\Module;
+use App\Models\Passage;
 use App\Models\Question;
 use App\Models\Section;
 use App\Models\Test;
@@ -125,16 +127,29 @@ class DifficultyDistributionAdvisorTest extends TestCase
     private function fill(Module $module, string $sectionType, string $difficulty, int $count): void
     {
         $base = $module->questions()->count();
+        $domain = $sectionType === Section::TYPE_RW ? 'information_and_ideas' : 'algebra';
         for ($i = 0; $i < $count; $i++) {
             $question = Question::create([
-                'stem' => "{$difficulty} {$i}",
+                'stem' => "{$difficulty} stem content for question {$i}",
                 'question_type' => Question::TYPE_MCQ,
                 'difficulty' => $difficulty,
                 'section_type' => $sectionType,
-                'skill_domain' => 'fixture',
+                'skill_domain' => $domain,
                 'is_complete' => true,
                 'is_pretest' => false,
             ]);
+            if ($sectionType === Section::TYPE_RW) {
+                $passage = Passage::create(['title' => 'P', 'content' => 'Sample passage content for Reading & Writing item.']);
+                $question->update(['passage_id' => $passage->id]);
+            }
+            foreach (['A', 'B', 'C', 'D'] as $label) {
+                AnswerChoice::create([
+                    'question_id' => $question->id,
+                    'label' => $label,
+                    'content' => "Choice {$label}",
+                    'is_correct' => $label === 'A',
+                ]);
+            }
             $module->questions()->attach($question->id, ['position' => $base + $i + 1]);
         }
     }
@@ -142,19 +157,32 @@ class DifficultyDistributionAdvisorTest extends TestCase
     private function fillWithIrt(Module $module, string $sectionType, float $irtB, int $count): void
     {
         $base = $module->questions()->count();
+        $domain = $sectionType === Section::TYPE_RW ? 'information_and_ideas' : 'algebra';
         for ($i = 0; $i < $count; $i++) {
             $question = Question::create([
-                'stem' => "IRT item {$i}",
+                'stem' => "IRT item {$i} stem content",
                 'question_type' => Question::TYPE_MCQ,
                 'difficulty' => $irtB >= 0.5 ? 'hard' : ($irtB <= -0.5 ? 'easy' : 'medium'),
                 'section_type' => $sectionType,
-                'skill_domain' => 'fixture',
+                'skill_domain' => $domain,
                 'is_complete' => true,
                 'is_pretest' => false,
                 'irt_a' => 1.0,
                 'irt_b' => $irtB,
                 'irt_c' => 0.2,
             ]);
+            if ($sectionType === Section::TYPE_RW) {
+                $passage = Passage::create(['title' => 'P', 'content' => 'Sample passage content for Reading & Writing item.']);
+                $question->update(['passage_id' => $passage->id]);
+            }
+            foreach (['A', 'B', 'C', 'D'] as $label) {
+                AnswerChoice::create([
+                    'question_id' => $question->id,
+                    'label' => $label,
+                    'content' => "Choice {$label}",
+                    'is_correct' => $label === 'A',
+                ]);
+            }
             $module->questions()->attach($question->id, ['position' => $base + $i + 1]);
         }
     }

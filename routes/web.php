@@ -197,11 +197,13 @@ Route::middleware(['auth', 'verified', 'role:admin,teacher'])->prefix('teacher')
         Route::post('/assignments/{assignment}/publish', [\App\Http\Controllers\Teacher\AssignmentController::class, 'publish'])->name('assignments.publish');
         Route::post('/assignments/{assignment}/close', [\App\Http\Controllers\Teacher\AssignmentController::class, 'close'])->name('assignments.close');
         Route::post('/assignments/{assignment}/reopen', [\App\Http\Controllers\Teacher\AssignmentController::class, 'reopen'])->name('assignments.reopen');
+        Route::post('/assignments/{assignment}/update-version', [\App\Http\Controllers\Teacher\AssignmentController::class, 'updateVersion'])->name('assignments.update-version');
         Route::delete('/assignments/{assignment}', [\App\Http\Controllers\Teacher\AssignmentController::class, 'destroy'])->name('assignments.destroy');
 
         Route::get('/exam-sessions', [\App\Http\Controllers\Teacher\ExamSessionController::class, 'index'])->name('exam-sessions.index');
         Route::post('/exam-sessions', [\App\Http\Controllers\Teacher\ExamSessionController::class, 'store'])->name('exam-sessions.store');
         Route::get('/exam-sessions/{examSession}', [\App\Http\Controllers\Teacher\ExamSessionController::class, 'show'])->name('exam-sessions.show');
+        Route::post('/exam-sessions/{examSession}/update-version', [\App\Http\Controllers\Teacher\ExamSessionController::class, 'updateVersion'])->name('exam-sessions.update-version');
         Route::put('/exam-sessions/{examSession}/status', [\App\Http\Controllers\Teacher\ExamSessionController::class, 'updateStatus'])->name('exam-sessions.status.update');
         Route::delete('/exam-sessions/{examSession}/attempts/{userTest}', [\App\Http\Controllers\Teacher\ExamSessionController::class, 'destroyAttempt'])->name('exam-sessions.attempts.destroy');
         Route::post('/exam-sessions/{examSession}/attempts/{userTest}/force-submit', [\App\Http\Controllers\Teacher\ExamSessionController::class, 'forceSubmit'])->name('exam-sessions.attempts.force-submit');
@@ -267,6 +269,8 @@ Route::middleware(['auth', 'verified', 'role:admin,teacher', 'teacher.approved']
     Route::post('/questions/attach', [\App\Http\Controllers\Admin\QuestionController::class, 'attach'])->name('questions.attach');
 
     // Tests
+    Route::get('/tests/search', [\App\Http\Controllers\Admin\TestController::class, 'search'])->name('tests.search');
+    Route::get('/tests/{test}/versions', [\App\Http\Controllers\Admin\TestController::class, 'versions'])->name('tests.versions');
     Route::post('/tests', [\App\Http\Controllers\Admin\TestController::class, 'store'])->name('tests.store');
     Route::put('/tests/{id}', [\App\Http\Controllers\Admin\TestController::class, 'update'])->name('tests.update');
     Route::delete('/tests/{id}', [\App\Http\Controllers\Admin\TestController::class, 'destroy'])->name('tests.delete');
@@ -289,13 +293,15 @@ Route::middleware(['auth', 'verified', 'role:admin,teacher', 'teacher.approved']
     Route::post('/modules/{module}/reuse', [\App\Http\Controllers\Admin\ReusableContentController::class, 'reuseModule'])->name('modules.reuse');
 
     // Sections
+    Route::get('/sections/search', [\App\Http\Controllers\Admin\SectionController::class, 'search'])->name('sections.search');
     Route::post('/sections', [\App\Http\Controllers\Admin\SectionController::class, 'store'])->name('sections.store');
     Route::put('/sections/{id}', [\App\Http\Controllers\Admin\SectionController::class, 'update'])->name('sections.update');
     Route::delete('/sections/{id}', [\App\Http\Controllers\Admin\SectionController::class, 'destroy'])->name('sections.delete');
 
     // Modules
+    Route::get('/modules/search', [\App\Http\Controllers\Admin\ModuleController::class, 'search'])->name('modules.search');
     Route::post('/modules', [\App\Http\Controllers\Admin\ModuleController::class, 'store'])->name('modules.store');
-    Route::put('/modules/{id}', [\App\Http\Controllers\Admin\ModuleController::class, 'update'])->name('modules.update');
+    Route::match(['put', 'patch'], '/modules/{id}', [\App\Http\Controllers\Admin\ModuleController::class, 'update'])->name('modules.update');
     Route::delete('/modules/{id}', [\App\Http\Controllers\Admin\ModuleController::class, 'destroy'])->name('modules.delete');
     Route::post('/modules/{id}/clone', [\App\Http\Controllers\Admin\TestStructureController::class, 'cloneModule'])->name('modules.clone');
 

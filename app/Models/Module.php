@@ -39,6 +39,7 @@ class Module extends Model
         'order',
         'created_by',
         'is_public',
+        'deletion_batch_id',
     ];
 
     protected $casts = [
