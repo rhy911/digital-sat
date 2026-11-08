@@ -21,6 +21,9 @@ class HomeFocusLineTest extends TestCase
 {
     use RefreshDatabase;
 
+    /**
+     * @param array<string, mixed> $extra
+     */
     private function assignTo(User $student, User $teacher, array $extra = [], string $classStatus = 'active'): Assignment
     {
         $classroom = Classroom::create([

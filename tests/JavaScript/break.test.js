@@ -1,9 +1,45 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { state } from '../../resources/js/test/state.js';
 
+const originalGlobals = {
+  performance: globalThis.performance,
+  window: globalThis.window,
+  document: globalThis.document,
+  setInterval: globalThis.setInterval,
+  clearInterval: globalThis.clearInterval,
+  setTimeout: globalThis.setTimeout,
+  clearTimeout: globalThis.clearTimeout,
+  fetch: globalThis.fetch,
+  consoleError: console.error,
+};
+
 globalThis.window = {};
 const { showInterSectionBreak } = await import('../../resources/js/test/break.js');
+
+afterEach(() => {
+  state.isOnSectionBreak = false;
+  state.attemptControlToken = null;
+  console.error = originalGlobals.consoleError;
+  globalThis.performance = originalGlobals.performance;
+  globalThis.setInterval = originalGlobals.setInterval;
+  globalThis.clearInterval = originalGlobals.clearInterval;
+  globalThis.setTimeout = originalGlobals.setTimeout;
+  globalThis.clearTimeout = originalGlobals.clearTimeout;
+  globalThis.fetch = originalGlobals.fetch;
+
+  if (originalGlobals.window !== undefined) {
+    globalThis.window = originalGlobals.window;
+  } else {
+    delete globalThis.window;
+  }
+
+  if (originalGlobals.document !== undefined) {
+    globalThis.document = originalGlobals.document;
+  } else {
+    delete globalThis.document;
+  }
+});
 
 function installBreakPage(fetchTiming) {
   let now = 10_000;
@@ -120,7 +156,6 @@ test('failed initial timing sync shows SYNC and retries until the server confirm
     if (++requests === 1) throw new Error('temporary network failure');
     return timingResponse({ status: 'break', remaining_break_seconds: 300 });
   });
-  const savedError = console.error;
   console.error = () => {};
   state.isOnSectionBreak = false;
 
@@ -136,7 +171,6 @@ test('failed initial timing sync shows SYNC and retries until the server confirm
   assert.equal(requests, 2);
   assert.equal(page.display.textContent, '05:00');
   assert.equal(page.intervalCallbacks.size, 1);
-  console.error = savedError;
 });
 
 test('section break follows server navigation when another tab advanced or completed the attempt', async () => {

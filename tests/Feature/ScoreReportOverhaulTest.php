@@ -796,6 +796,9 @@ class ScoreReportOverhaulTest extends TestCase
     // Helpers
     // -------------------------------------------------------------------------
 
+    /**
+     * @return array{0: Test, 1: UserTest, 2: UserTestAnswer}
+     */
     private function createCompletedAttempt(User $student, string $title = 'Full Mock SAT'): array
     {
         $teacher = User::factory()->teacher()->create();
@@ -829,6 +832,9 @@ class ScoreReportOverhaulTest extends TestCase
         return [$test, $attempt, $answer];
     }
 
+    /**
+     * @return array{0: Test, 1: UserTest, 2: Question, 3: UserTestAnswer}
+     */
     private function createIncompleteAttempt(User $student, string $title = 'Incomplete SAT'): array
     {
         $teacher = User::factory()->teacher()->create();

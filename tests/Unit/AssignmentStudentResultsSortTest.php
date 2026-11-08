@@ -49,9 +49,11 @@ class AssignmentStudentResultsSortTest extends TestCase
             'paginator' => null,
         ];
 
+        /** @var AssignmentReportService&\Mockery\MockInterface $reportsMock */
         $reportsMock = Mockery::mock(AssignmentReportService::class);
-        $reportsMock->shouldReceive('build')
-            ->once()
+        /** @var \Mockery\Expectation $build1 */
+        $build1 = $reportsMock->shouldReceive('build');
+        $build1->once()
             ->with($assignment, 15, 1, false, '', 'name', 'asc')
             ->andReturn($fakeReport);
 
@@ -63,8 +65,9 @@ class AssignmentStudentResultsSortTest extends TestCase
         $this->assertSame($fakeReport, $data['report']);
 
         // Toggle score sort -> delegates sortField='score', sortDirection='asc'
-        $reportsMock->shouldReceive('build')
-            ->once()
+        /** @var \Mockery\Expectation $build2 */
+        $build2 = $reportsMock->shouldReceive('build');
+        $build2->once()
             ->with($assignment, 15, 1, false, '', 'score', 'asc')
             ->andReturn($fakeReport);
 
@@ -73,8 +76,9 @@ class AssignmentStudentResultsSortTest extends TestCase
         $this->assertSame($fakeReport, $view->getData()['report']);
 
         // Toggle score again -> delegates sortField='score', sortDirection='desc'
-        $reportsMock->shouldReceive('build')
-            ->once()
+        /** @var \Mockery\Expectation $build3 */
+        $build3 = $reportsMock->shouldReceive('build');
+        $build3->once()
             ->with($assignment, 15, 1, false, '', 'score', 'desc')
             ->andReturn($fakeReport);
 

@@ -15,6 +15,17 @@ class StudentAssignmentNavigationTest extends TestCase
 {
     use RefreshDatabase;
 
+    /**
+     * @return array{
+     *     teacher: User,
+     *     student: User,
+     *     classA: Classroom,
+     *     classB: Classroom,
+     *     unauthorizedClass: Classroom,
+     *     assignA: Assignment,
+     *     assignB: Assignment
+     * }
+     */
     private function setupData(): array
     {
         $teacher = User::factory()->teacher()->create();
@@ -93,7 +104,7 @@ class StudentAssignmentNavigationTest extends TestCase
 
     public function test_index_without_classroom_parameter_shows_all_classes(): void
     {
-        extract($this->setupData());
+        ['student' => $student] = $this->setupData();
 
         $response = $this->actingAs($student)->get(route('student.assignments.index'));
 
@@ -108,7 +119,7 @@ class StudentAssignmentNavigationTest extends TestCase
 
     public function test_index_with_valid_classroom_filter(): void
     {
-        extract($this->setupData());
+        ['student' => $student, 'classB' => $classB] = $this->setupData();
 
         $response = $this->actingAs($student)->get(route('student.assignments.index', ['classroom' => $classB->id]));
 
@@ -119,7 +130,7 @@ class StudentAssignmentNavigationTest extends TestCase
 
     public function test_index_aborts_404_for_unauthorized_classroom(): void
     {
-        extract($this->setupData());
+        ['student' => $student, 'unauthorizedClass' => $unauthorizedClass] = $this->setupData();
 
         $response = $this->actingAs($student)->get(route('student.assignments.index', ['classroom' => $unauthorizedClass->id]));
 
@@ -128,7 +139,7 @@ class StudentAssignmentNavigationTest extends TestCase
 
     public function test_show_without_classroom_keeps_classroom_null_and_derives_backlink_from_assignment_classroom(): void
     {
-        extract($this->setupData());
+        ['student' => $student, 'assignA' => $assignA] = $this->setupData();
 
         $response = $this->actingAs($student)->get(route('student.assignments.show', $assignA));
 
@@ -140,7 +151,7 @@ class StudentAssignmentNavigationTest extends TestCase
 
     public function test_show_with_active_classroom_filter_preserves_backlink_to_assignment_classroom(): void
     {
-        extract($this->setupData());
+        ['student' => $student, 'assignA' => $assignA, 'classB' => $classB] = $this->setupData();
 
         // Student opens assignment A (which is in classA) while having classB filtered
         $response = $this->actingAs($student)->get(route('student.assignments.show', [
@@ -157,7 +168,7 @@ class StudentAssignmentNavigationTest extends TestCase
 
     public function test_show_aborts_404_for_unauthorized_classroom_parameter(): void
     {
-        extract($this->setupData());
+        ['student' => $student, 'assignA' => $assignA, 'unauthorizedClass' => $unauthorizedClass] = $this->setupData();
 
         $response = $this->actingAs($student)->get(route('student.assignments.show', [
             'assignment' => $assignA,
@@ -169,7 +180,7 @@ class StudentAssignmentNavigationTest extends TestCase
 
     public function test_show_forbidden_for_non_recipient_student(): void
     {
-        extract($this->setupData());
+        ['assignA' => $assignA] = $this->setupData();
 
         $outsider = User::factory()->student()->create();
 

@@ -110,7 +110,7 @@ class HistoricalDataIntegrityTest extends TestCase
         $this->module->questions()->attach($this->sprQuestion->id, ['position' => 2]);
     }
 
-    public function test_submitting_answers_saves_question_snapshot_and_isolates_from_edits()
+    public function test_submitting_answers_saves_question_snapshot_and_isolates_from_edits(): void
     {
         $userTest = UserTest::create([
             'user_id' => $this->student->id,
@@ -153,7 +153,7 @@ class HistoricalDataIntegrityTest extends TestCase
         $this->assertEquals('Original Choice A', $hydratedQuestion->answerChoices->firstWhere('label', 'A')->content);
     }
 
-    public function test_deleting_test_with_attempts_is_blocked()
+    public function test_deleting_test_with_attempts_is_blocked(): void
     {
         $userTest = UserTest::create([
             'user_id' => $this->student->id,
@@ -169,7 +169,7 @@ class HistoricalDataIntegrityTest extends TestCase
         $service->deleteTest($this->test->id, true);
     }
 
-    public function test_admin_delete_test_with_attempts_returns_validation_error()
+    public function test_admin_delete_test_with_attempts_returns_validation_error(): void
     {
         UserTest::create([
             'user_id' => $this->student->id,
@@ -192,7 +192,7 @@ class HistoricalDataIntegrityTest extends TestCase
         $this->assertDatabaseHas('tests', ['id' => $this->test->id, 'deleted_at' => null]);
     }
 
-    public function test_deleting_question_with_answers_is_blocked()
+    public function test_deleting_question_with_answers_is_blocked(): void
     {
         $userTest = UserTest::create([
             'user_id' => $this->student->id,
@@ -220,7 +220,7 @@ class HistoricalDataIntegrityTest extends TestCase
         $this->assertStringContainsString('student attempt(s)', $response->json('message'));
     }
 
-    public function test_soft_deletes_on_test_retains_completed_reviews()
+    public function test_soft_deletes_on_test_retains_completed_reviews(): void
     {
         $userTest = UserTest::create([
             'user_id' => $this->student->id,

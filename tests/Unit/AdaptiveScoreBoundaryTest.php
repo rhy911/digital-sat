@@ -37,7 +37,10 @@ class AdaptiveScoreBoundaryTest extends TestCase
         $this->assertLessThanOrEqual(660, $math['scaled_score']);
     }
 
-    private function responses(int $count, bool $correct)
+    /**
+     * @return \Illuminate\Support\Collection<int, mixed>
+     */
+    private function responses(int $count, bool $correct): \Illuminate\Support\Collection
     {
         return collect(array_fill(0, $count, $correct))->map(fn ($isCorrect) => (object) [
             'is_correct' => $isCorrect,

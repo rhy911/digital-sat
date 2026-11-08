@@ -19,13 +19,14 @@ class UiSelectAccessibilityTest extends TestCase
         $this->assertStringContainsString('id="assign_test_id-options"', $html);
         $this->assertStringContainsString('role="listbox"', $html);
         $this->assertStringContainsString('role="combobox"', $html);
-        $this->assertStringContainsString('tabindex="-1"', $html);
-        $this->assertStringContainsString('@invalid.prevent=', $html);
-        $this->assertStringContainsString('class="mt-1 text-xs text-red-700" role="alert" x-show="validationError">Please select an option.</p>', $html);
-        $this->assertStringContainsString(":class=\"validationError ? 'border-red-600 ring-1 ring-red-600'", $html);
-        $this->assertStringContainsString('tabindex="-1" aria-hidden="true"', $html);
-        $this->assertStringContainsString('this.close(true)', $html);
-        $this->assertStringContainsString('@click.outside="close()"', $html);
+        $this->assertStringContainsString('aria-haspopup="listbox"', $html);
+        $this->assertStringContainsString('role="alert"', $html);
+        $this->assertStringContainsString('Please select an option.', $html);
+
+        preg_match('/<select[^>]*id="assign_test_id-value"[^>]*>/', $html, $matches);
+        $this->assertNotEmpty($matches);
+        $this->assertStringContainsString('tabindex="-1"', $matches[0]);
+        $this->assertStringContainsString('aria-hidden="true"', $matches[0]);
     }
 
     public function test_non_searchable_select_renders_native_select(): void

@@ -56,6 +56,9 @@ class ReusableTestContentTest extends TestCase
             ->assertUnprocessable()->assertJsonValidationErrors('destination_test_id');
     }
 
+    /**
+     * @return array{0: Test, 1: Section, 2: Module, 3: Question}
+     */
     private function source(User $owner, bool $public): array
     {
         $test = Test::create(['title' => uniqid('Source '), 'test_type' => 'module_only', 'status' => 'draft', 'created_by' => $owner->id, 'is_public' => $public]);

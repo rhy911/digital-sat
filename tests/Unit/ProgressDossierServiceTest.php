@@ -29,7 +29,7 @@ class ProgressDossierServiceTest extends TestCase
         $this->assertSame(120, $dossier['score']['targetGap']);
         $this->assertSame('Rapid growth', $dossier['score']['plateau']);
 
-        $skill = collect($dossier['skills'])->firstWhere('skill', 'Inferences');
+        $skill = collect((array) $dossier['skills'])->firstWhere('skill', 'Inferences');
         $this->assertNotNull($skill);
         $this->assertSame(12, $skill['total']);
         $this->assertSame('Moderate', $skill['evidenceLevel']);
@@ -66,6 +66,9 @@ class ProgressDossierServiceTest extends TestCase
         $this->assertNull($service->studySuggestion(collect([$this->attempt(1400, 700, 700, 1, [true, true])])));
     }
 
+    /**
+     * @param list<bool> $correctness
+     */
     private function attempt(int $total, int $rw, int $math, int $daysAgo, array $correctness): UserTest
     {
         $attempt = new UserTest([

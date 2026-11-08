@@ -11,6 +11,9 @@ class NotificationCenterTest extends TestCase
 {
     use RefreshDatabase;
 
+    /**
+     * @param array<string, mixed> $data
+     */
     private function makeNotification(User $user, array $data = []): string
     {
         $id = (string) Str::uuid();

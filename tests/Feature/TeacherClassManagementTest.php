@@ -1010,4 +1010,57 @@ class TeacherClassManagementTest extends TestCase
             ->assertSee('Charlie Brown')
             ->assertDontSee('Alice Walker');
     }
+
+    public function test_teacher_can_bulk_approve_and_reject_memberships(): void
+    {
+        Notification::fake();
+        $teacher = $this->teacher();
+        $classroom = $this->classroom($teacher);
+
+        $s1 = $this->student();
+        $s2 = $this->student();
+        $s3 = $this->student();
+
+        $m1 = \App\Models\ClassroomMembership::create(['classroom_id' => $classroom->id, 'student_id' => $s1->id, 'status' => 'pending']);
+        $m2 = \App\Models\ClassroomMembership::create(['classroom_id' => $classroom->id, 'student_id' => $s2->id, 'status' => 'pending']);
+        $m3 = \App\Models\ClassroomMembership::create(['classroom_id' => $classroom->id, 'student_id' => $s3->id, 'status' => 'pending']);
+
+        // Bulk approve m1 and m2
+        $this->actingAs($teacher)->post(route('teacher.memberships.bulk-approve', $classroom), [
+            'membership_ids' => [$m1->id, $m2->id],
+        ])->assertRedirect();
+
+        $this->assertSame('active', $m1->fresh()->status);
+        $this->assertSame('active', $m2->fresh()->status);
+        $this->assertSame('pending', $m3->fresh()->status);
+
+        // Reject m3
+        $this->actingAs($teacher)->post(route('teacher.memberships.reject', $m3))->assertRedirect();
+        $this->assertSame('rejected', $m3->fresh()->status);
+    }
+
+    public function test_teacher_can_close_and_view_analysis_data_for_assignment(): void
+    {
+        $teacher = $this->teacher();
+        $classroom = $this->classroom($teacher);
+        $test = $this->testFor($teacher);
+        $this->complete($test);
+
+        $assignment = \App\Models\Assignment::create([
+            'classroom_id' => $classroom->id,
+            'test_id' => $test->id,
+            'teacher_id' => $teacher->id,
+            'title' => 'Analysis Assignment',
+            'status' => 'published',
+            'attempt_limit' => 1,
+        ]);
+
+        // Close assignment
+        $this->actingAs($teacher)->post(route('teacher.assignments.close', $assignment))->assertRedirect();
+        $this->assertSame('closed', $assignment->fresh()->status);
+
+        // Analysis data
+        $resp = $this->actingAs($teacher)->getJson(route('teacher.assignments.analysis', $assignment));
+        $resp->assertOk();
+    }
 }

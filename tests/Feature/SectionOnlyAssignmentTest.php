@@ -19,7 +19,7 @@ class SectionOnlyAssignmentTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_teacher_can_create_section_only_assignment()
+    public function test_teacher_can_create_section_only_assignment(): void
     {
         $teacher = User::factory()->teacher()->create();
         $classroom = Classroom::create([
@@ -80,7 +80,7 @@ class SectionOnlyAssignmentTest extends TestCase
         ]);
     }
 
-    public function test_student_attempt_copies_section_settings_and_resolves_starting_module()
+    public function test_student_attempt_copies_section_settings_and_resolves_starting_module(): void
     {
         $teacher = User::factory()->teacher()->create();
         $student = User::factory()->student()->create();
@@ -193,7 +193,7 @@ class SectionOnlyAssignmentTest extends TestCase
         $this->assertEquals($mathModule->id, $startModule->id);
     }
 
-    public function test_auto_merge_combines_completed_sections_into_first_attempt()
+    public function test_auto_merge_combines_completed_sections_into_first_attempt(): void
     {
         $student = User::factory()->student()->create();
 
@@ -287,7 +287,7 @@ class SectionOnlyAssignmentTest extends TestCase
         $this->assertTrue($copiedAnswer->created_at->equalTo($mathAnswer->created_at));
     }
 
-    public function test_auto_merge_preserves_assignment_section_attempt()
+    public function test_auto_merge_preserves_assignment_section_attempt(): void
     {
         $teacher = User::factory()->teacher()->create();
         $student = User::factory()->student()->create();
@@ -361,7 +361,7 @@ class SectionOnlyAssignmentTest extends TestCase
         $this->assertFalse($visible->contains($attemptMath->id));
     }
 
-    public function test_unmerged_section_attempt_stays_visible_in_score_list()
+    public function test_unmerged_section_attempt_stays_visible_in_score_list(): void
     {
         $student = User::factory()->student()->create();
         $test = Test::create([

@@ -5,6 +5,8 @@ parameters:
 
     paths:
         - app/
+        - database/factories/
+        - tests/
 
     level: 6
 

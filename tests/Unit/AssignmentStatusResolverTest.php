@@ -12,6 +12,9 @@ use Tests\TestCase;
 
 class AssignmentStatusResolverTest extends TestCase
 {
+    /**
+     * @param array<string, mixed> $attributes
+     */
     private function makeAssignment(array $attributes = []): Assignment
     {
         $assignment = new Assignment(array_merge([

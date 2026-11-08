@@ -138,7 +138,11 @@ class SatScoringServiceTest extends TestCase
         $this->assertSame('easy', $this->service->routeModule2(-0.1));
     }
 
-    private function responses(array $correctness)
+    /**
+     * @param list<bool> $correctness
+     * @return \Illuminate\Support\Collection<int, mixed>
+     */
+    private function responses(array $correctness): \Illuminate\Support\Collection
     {
         return collect($correctness)->map(fn ($correct) => (object) [
             'is_correct' => $correct,

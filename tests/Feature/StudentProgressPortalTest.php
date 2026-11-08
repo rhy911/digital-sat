@@ -69,9 +69,8 @@ class StudentProgressPortalTest extends TestCase
             ->assertSee('View full progress')
             ->assertSee('home-sparkline');
 
-        /** @var array $homeScoreTrend */
         $homeScoreTrend = $response->viewData('homeScoreTrend');
-        $this->assertNotNull($homeScoreTrend);
+        $this->assertIsArray($homeScoreTrend);
         $this->assertCount(3, $homeScoreTrend['attempts']);
         $this->assertEquals(1100, $homeScoreTrend['attempts'][0]['score']);
         $this->assertEquals(1250, $homeScoreTrend['attempts'][1]['score']);
@@ -90,9 +89,8 @@ class StudentProgressPortalTest extends TestCase
             ->assertDontSee('data-home-score-history')
             ->assertSee('Explore test library');
 
-        /** @var array $homeScoreTrend */
         $homeScoreTrend = $response->viewData('homeScoreTrend');
-        $this->assertNotNull($homeScoreTrend);
+        $this->assertIsArray($homeScoreTrend);
         $this->assertEmpty($homeScoreTrend['attempts']);
     }
 

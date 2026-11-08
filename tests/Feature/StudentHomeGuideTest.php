@@ -15,12 +15,18 @@ class StudentHomeGuideTest extends TestCase
 {
     use RefreshDatabase;
 
+    /**
+     * @param array<string, mixed> $attributes
+     */
     private function attempt(User $user, array $attributes = []): UserTest
     {
         $test = Test::create(['title' => 'Guide practice', 'test_type' => 'full_length', 'status' => 'active', 'is_public' => true]);
         return UserTest::create($attributes + ['user_id' => $user->id, 'test_id' => $test->id, 'status' => 'completed', 'attempt_type' => 'full', 'total_score' => 1200, 'score_reading_writing' => 600, 'score_math' => 600, 'completed_at' => now()]);
     }
 
+    /**
+     * @param array<string, mixed> $parameters
+     */
     private function opening(User $user, string $name, array $parameters = [], int $status = 200): void
     {
         $request = Request::create('/tracking-test');
@@ -44,7 +50,7 @@ class StudentHomeGuideTest extends TestCase
         $this->assertNotNull($first);
         $this->travel(1)->day();
         $this->opening($student, 'engine.session', ['ulid' => 'preview-math']);
-        $this->assertTrue($first->equalTo($student->fresh()->home_preview_opened_at));
+        $this->assertSame((string) $first, (string) $student->fresh()->home_preview_opened_at);
         $this->assertContains(RecordHomeOpening::class, app('router')->getRoutes()->getByName('engine.session')->gatherMiddleware());
     }
 

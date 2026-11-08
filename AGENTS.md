@@ -15,7 +15,7 @@
 
 ## Verification & Database Gate
 
-CI runs dependency audits only; verify locally before finishing any code change:
+CI enforces dependency audits (`composer audit --locked`, `npm audit`), JS coverage floors (`npm run test:coverage`), Vite build, PHPStan level 6 across `app/`, `database/factories/`, and `tests/`, full PHPUnit execution with 80% line coverage enforcement, and publishes durable coverage artifacts. Verify locally before finishing any code change:
 
 - **PHP changes**: Run affected tests (`php artisan test --filter=...`; `--testsuite=Unit` for fast DB-free checks; full suite on engine, scoring, or auth refactors), `vendor/bin/phpstan analyse <touched-paths>`, and scoped `pint`.
 - **Frontend / Blade / CSS / JS changes**: Run `node --test tests/JavaScript/*.test.{js,mjs}` when touching JS, timers, or Home interactions, plus `npm run build`.

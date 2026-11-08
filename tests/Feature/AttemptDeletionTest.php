@@ -10,7 +10,7 @@ class AttemptDeletionTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_user_can_delete_own_in_progress_attempt()
+    public function test_user_can_delete_own_in_progress_attempt(): void
     {
         $user = \App\Models\User::factory()->create(['role' => 'student']);
         $test = \App\Models\Test::create([
@@ -32,7 +32,7 @@ class AttemptDeletionTest extends TestCase
         $this->assertDatabaseMissing('user_tests', ['id' => $userTest->id]);
     }
 
-    public function test_user_cannot_delete_completed_attempt()
+    public function test_user_cannot_delete_completed_attempt(): void
     {
         $user = \App\Models\User::factory()->create(['role' => 'student']);
         $test = \App\Models\Test::create([
@@ -54,7 +54,7 @@ class AttemptDeletionTest extends TestCase
         $this->assertDatabaseHas('user_tests', ['id' => $userTest->id]);
     }
 
-    public function test_user_cannot_delete_others_attempt()
+    public function test_user_cannot_delete_others_attempt(): void
     {
         $user = \App\Models\User::factory()->create(['role' => 'student']);
         $otherUser = \App\Models\User::factory()->create(['role' => 'student']);

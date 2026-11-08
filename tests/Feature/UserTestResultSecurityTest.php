@@ -307,6 +307,9 @@ class UserTestResultSecurityTest extends TestCase
         return [$test, $module];
     }
 
+    /**
+     * @param array<string, mixed> $extra
+     */
     private function scoredAttempt(User $student, ?Test $test = null, array $extra = []): UserTest
     {
         $test ??= Test::create([

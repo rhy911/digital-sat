@@ -671,7 +671,7 @@ class ExamSessionTest extends TestCase
         UserTestAnswer::create([
             'user_test_id' => $attempt->id,
             'module_id' => $modules[0]->id,
-            'question_id' => $modules[0]->questions()->first()->id,
+            'question_id' => $modules[0]->questions->firstOrFail()->id,
             'selected_answer' => 'A',
             'is_correct' => true,
         ]);
@@ -708,7 +708,7 @@ class ExamSessionTest extends TestCase
         UserTestAnswer::create([
             'user_test_id' => $attempt->id,
             'module_id' => $modules[0]->id,
-            'question_id' => $modules[0]->questions()->first()->id,
+            'question_id' => $modules[0]->questions->firstOrFail()->id,
             'selected_answer' => 'A',
             'is_correct' => true,
         ]);
@@ -796,7 +796,7 @@ class ExamSessionTest extends TestCase
         UserTestAnswer::create([
             'user_test_id' => $attempt->id,
             'module_id' => $modules[0]->id,
-            'question_id' => $modules[0]->questions()->first()->id,
+            'question_id' => $modules[0]->questions->firstOrFail()->id,
             'selected_answer' => 'A',
             'is_correct' => true,
         ]);
@@ -830,8 +830,8 @@ class ExamSessionTest extends TestCase
         [, $modules, $attempt] = $this->examSessionAttempt(moduleCount: 1);
         $session = $attempt->examSession;
 
-        $component = Livewire::actingAs($session->teacher)
-            ->test(ExamAttemptMonitor::class, ['examSession' => $session, 'attempt' => $attempt])
+        $this->actingAs($session->teacher);
+        $component = Livewire::test(ExamAttemptMonitor::class, ['examSession' => $session, 'attempt' => $attempt])
             ->assertSee('Question map')
             ->assertSee('wire:poll.5s', false);
 
@@ -840,7 +840,7 @@ class ExamSessionTest extends TestCase
         UserTestAnswer::create([
             'user_test_id' => $attempt->id,
             'module_id' => $modules[0]->id,
-            'question_id' => $modules[0]->questions()->first()->id,
+            'question_id' => $modules[0]->questions->firstOrFail()->id,
             'selected_answer' => 'A',
             'is_correct' => true,
         ]);
@@ -854,8 +854,8 @@ class ExamSessionTest extends TestCase
         $session = $attempt->examSession;
         $attempt->update(['status' => 'completed', 'completed_at' => now(), 'total_score' => 1200]);
 
-        Livewire::actingAs($session->teacher)
-            ->test(ExamAttemptMonitor::class, ['examSession' => $session, 'attempt' => $attempt])
+        $this->actingAs($session->teacher);
+        Livewire::test(ExamAttemptMonitor::class, ['examSession' => $session, 'attempt' => $attempt])
             ->assertDontSee('wire:poll', false);
     }
 
@@ -866,8 +866,8 @@ class ExamSessionTest extends TestCase
         [, , $attempt] = $this->examSessionAttempt(moduleCount: 1);
         $session = $attempt->examSession;
 
-        Livewire::actingAs($this->approvedTeacher())
-            ->test(ExamAttemptMonitor::class, ['examSession' => $session, 'attempt' => $attempt])
+        $this->actingAs($this->approvedTeacher());
+        Livewire::test(ExamAttemptMonitor::class, ['examSession' => $session, 'attempt' => $attempt])
             ->assertForbidden();
     }
 
@@ -880,7 +880,7 @@ class ExamSessionTest extends TestCase
         $answer = UserTestAnswer::create([
             'user_test_id' => $attempt->id,
             'module_id' => $modules[0]->id,
-            'question_id' => $modules[0]->questions()->first()->id,
+            'question_id' => $modules[0]->questions->firstOrFail()->id,
             'selected_answer' => 'A',
             'is_correct' => true,
         ]);
@@ -905,7 +905,7 @@ class ExamSessionTest extends TestCase
         $answer = UserTestAnswer::create([
             'user_test_id' => $attempt->id,
             'module_id' => $modules[0]->id,
-            'question_id' => $modules[0]->questions()->first()->id,
+            'question_id' => $modules[0]->questions->firstOrFail()->id,
             'selected_answer' => null,
             'is_correct' => false,
             'time_spent' => 0,
@@ -922,7 +922,7 @@ class ExamSessionTest extends TestCase
         [, $modules, $attempt] = $this->examSessionAttempt(moduleCount: 1);
         $session = $attempt->examSession;
 
-        $question = $modules[0]->questions()->first();
+        $question = $modules[0]->questions->firstOrFail();
         $question->update(['expected_time' => 60]);
 
         $answer = UserTestAnswer::create([
@@ -972,7 +972,7 @@ class ExamSessionTest extends TestCase
         $answer = UserTestAnswer::create([
             'user_test_id' => $attempt->id,
             'module_id' => $modules[0]->id,
-            'question_id' => $modules[0]->questions()->first()->id,
+            'question_id' => $modules[0]->questions->firstOrFail()->id,
             'selected_answer' => 'A',
             'is_correct' => true,
         ]);
@@ -1017,7 +1017,7 @@ class ExamSessionTest extends TestCase
         $guest = $attempt->user;
         $test = $session->test;
         $module = $modules[0];
-        $question = $module->questions()->first();
+        $question = $module->questions->firstOrFail();
 
         // Add dependent records to verify cascade deletion
         $answer = UserTestAnswer::create([
@@ -1181,7 +1181,7 @@ class ExamSessionTest extends TestCase
         $guest = $attempt->user;
         $attempt->test->update(['test_type' => 'full_length']);
         $module = $modules[0];
-        $question = $module->questions()->first();
+        $question = $module->questions->firstOrFail();
 
         $answer = UserTestAnswer::create([
             'user_test_id' => $attempt->id,
@@ -1270,8 +1270,8 @@ class ExamSessionTest extends TestCase
         ]);
 
         $guest = User::factory()->create(['role' => 'student', 'is_guest' => true, 'email_verified_at' => now()]);
-        $module = $test->sections()->first()->modules()->first();
-        $question = $module->questions()->first();
+        $module = $test->sections()->firstOrFail()->modules()->firstOrFail();
+        $question = $module->questions->firstOrFail();
 
         $attempt = UserTest::create([
             'user_id' => $guest->id,
@@ -1346,6 +1346,9 @@ class ExamSessionTest extends TestCase
      * production two-step pattern here instead of `User::factory()`, which
      * bypasses fillable guarding entirely and would mask the same mistake in
      * application code.
+     */
+    /**
+     * @param array<string, mixed> $overrides
      */
     private function makeGuest(array $overrides = []): User
     {

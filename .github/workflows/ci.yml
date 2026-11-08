@@ -29,8 +29,8 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: '8.2'
-          extensions: bcmath, gd, intl, mbstring, pdo_mysql, zip
-          coverage: none
+          extensions: bcmath, gd, intl, mbstring, pdo_mysql, zip, pcov
+          coverage: pcov
 
       - name: Install Composer dependencies
         run: composer install --prefer-dist --no-progress --no-interaction
@@ -50,7 +50,7 @@ jobs:
         run: npm audit --audit-level=high
 
       - name: JavaScript tests
-        run: node --test tests/JavaScript/*.test.js tests/JavaScript/*.test.mjs
+        run: npm run test:coverage
 
       - name: Frontend build
         run: npm run build
@@ -68,4 +68,12 @@ jobs:
           DB_DATABASE: sat_app_testing
           DB_USERNAME: root
           DB_PASSWORD: root
-        run: vendor/bin/phpunit --colors=never
+        run: php artisan test --coverage --min=80 --coverage-clover=coverage/php/clover.xml --coverage-html=coverage/php/html
+
+      - name: Upload coverage reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-reports
+          path: coverage/
+          if-no-files-found: ignore

@@ -17,7 +17,7 @@ class EngineMobileBlockTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_test_engine_page_includes_the_screen_size_guard()
+    public function test_test_engine_page_includes_the_screen_size_guard(): void
     {
         $user = User::factory()->create(['email_verified_at' => now()]);
 
@@ -31,7 +31,7 @@ class EngineMobileBlockTest extends TestCase
         $response->assertSee('screenSizeGuard', false);
     }
 
-    public function test_mobile_blocked_page_loads()
+    public function test_mobile_blocked_page_loads(): void
     {
         $user = User::factory()->create(['email_verified_at' => now()]);
 

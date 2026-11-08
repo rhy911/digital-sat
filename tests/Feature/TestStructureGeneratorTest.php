@@ -11,7 +11,7 @@ class TestStructureGeneratorTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_can_generate_full_sat_structure()
+    public function test_can_generate_full_sat_structure(): void
     {
         $this->withoutMiddleware();
         $user = User::factory()->create(['role' => 'admin']);
@@ -48,7 +48,7 @@ class TestStructureGeneratorTest extends TestCase
         $this->assertEquals(2, $mathModulesCount);
     }
 
-    public function test_can_generate_short_sat_structure()
+    public function test_can_generate_short_sat_structure(): void
     {
         $this->withoutMiddleware();
         $user = User::factory()->create(['role' => 'admin']);
@@ -85,7 +85,7 @@ class TestStructureGeneratorTest extends TestCase
         $this->assertEquals(1, $mathModulesCount);
     }
 
-    public function test_configured_short_test_respects_inline_module_values()
+    public function test_configured_short_test_respects_inline_module_values(): void
     {
         $this->withoutMiddleware();
         $user = User::factory()->create(['role' => 'admin']);
@@ -152,7 +152,7 @@ class TestStructureGeneratorTest extends TestCase
             ->count());
     }
 
-    public function test_configured_test_defaults_to_draft_and_returns_a_builder_module()
+    public function test_configured_test_defaults_to_draft_and_returns_a_builder_module(): void
     {
         $this->withoutMiddleware();
         $user = User::factory()->create(['role' => 'teacher', 'teacher_approval_status' => 'approved']);
@@ -181,7 +181,7 @@ class TestStructureGeneratorTest extends TestCase
         ]);
     }
 
-    public function test_custom_test_populates_questions_from_pool()
+    public function test_custom_test_populates_questions_from_pool(): void
     {
         $this->withoutMiddleware();
         $user = User::factory()->create(['role' => 'admin']);
@@ -219,7 +219,7 @@ class TestStructureGeneratorTest extends TestCase
         $this->assertSame(2, \Illuminate\Support\Facades\DB::table('module_questions')->where('module_id', $moduleId)->count());
     }
 
-    public function test_custom_test_fails_when_pool_is_too_small()
+    public function test_custom_test_fails_when_pool_is_too_small(): void
     {
         $this->withoutMiddleware();
         $user = User::factory()->create(['role' => 'admin']);

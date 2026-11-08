@@ -12,6 +12,15 @@ use Tests\TestCase;
 
 class DatabaseGuardTest extends TestCase
 {
+    protected function tearDown(): void
+    {
+        $this->app['env'] = 'testing';
+        config(['database.connections.mysql.database' => 'sat_app_testing']);
+        config(['database.connections.mysql.url' => null]);
+
+        parent::tearDown();
+    }
+
     public function test_blocks_destructive_commands_when_environment_is_not_testing(): void
     {
         $this->app['env'] = 'local';
@@ -92,6 +101,8 @@ class DatabaseGuardTest extends TestCase
 
     public function test_allows_destructive_commands_in_testing_environment_with_sat_app_testing(): void
     {
+        $this->expectNotToPerformAssertions();
+
         config([
             'database.default' => 'mysql',
             'database.connections.mysql.driver' => 'mysql',
@@ -106,12 +117,12 @@ class DatabaseGuardTest extends TestCase
                 new NullOutput
             ));
         }
-
-        $this->assertTrue(true);
     }
 
     public function test_allows_additive_migrate_command(): void
     {
+        $this->expectNotToPerformAssertions();
+
         config(['database.connections.mysql.database' => 'digital_sat']);
         $this->app['env'] = 'local';
 
@@ -120,7 +131,5 @@ class DatabaseGuardTest extends TestCase
             new ArrayInput([]),
             new NullOutput
         ));
-
-        $this->assertTrue(true);
     }
 }

@@ -19,7 +19,7 @@ class SprAnswerEquivalenceTest extends TestCase
         ]));
 
         $engine = new class(app(\App\Services\TestStructureService::class), app(\App\Services\SatScoringPipeline::class)) extends AttemptEngine {
-            public function check(Question $question, $userAnswer): bool
+            public function check(Question $question, mixed $userAnswer): bool
             {
                 return $this->checkAnswer($question, $userAnswer);
             }
@@ -28,6 +28,9 @@ class SprAnswerEquivalenceTest extends TestCase
         $this->assertTrue($engine->check($question, $submitted));
     }
 
+    /**
+     * @return array<string, array{0: string, 1: string, 2?: float}>
+     */
     public static function equivalentAnswers(): array
     {
         return [

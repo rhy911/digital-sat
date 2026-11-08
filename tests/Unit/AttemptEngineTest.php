@@ -16,7 +16,7 @@ use Tests\TestCase;
 
 class TestableAttemptEngine extends AttemptEngine
 {
-    public function checkAnswer(Question $question, $userAnswer): bool
+    public function checkAnswer(Question $question, mixed $userAnswer): bool
     {
         return parent::checkAnswer($question, $userAnswer);
     }

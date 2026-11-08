@@ -139,6 +139,7 @@ class BulkQuestionImportTest extends TestCase
 
     /**
      * @param  list<array<string, mixed>>  $items
+     * @return \Illuminate\Testing\TestResponse<\Illuminate\Http\JsonResponse>
      */
     private function importItems(array $items): \Illuminate\Testing\TestResponse
     {
@@ -335,7 +336,7 @@ class BulkQuestionImportTest extends TestCase
         $response->assertStatus(422);
         $this->assertStringContainsString(
             'No questions found to import.',
-            collect($response->json('errors'))->flatten()->implode(' ')
+            collect((array) $response->json('errors'))->flatten()->implode(' ')
         );
     }
 
@@ -358,6 +359,7 @@ class BulkQuestionImportTest extends TestCase
      * Build a ZIP in memory and post it to the ZIP import endpoint.
      *
      * @param  array<string, string>  $entries  path inside the archive => contents
+     * @return \Illuminate\Testing\TestResponse<\Illuminate\Http\JsonResponse>
      */
     private function importZip(array $entries): \Illuminate\Testing\TestResponse
     {
@@ -388,6 +390,7 @@ class BulkQuestionImportTest extends TestCase
     }
 
     /**
+     * @param array<string, mixed> $overrides
      * @return array<string, mixed>
      */
     private function zipReadyItem(array $overrides = []): array
@@ -414,7 +417,7 @@ class BulkQuestionImportTest extends TestCase
         $response = $this->importZip(['questions.json' => '{"items": [ {"stem": "broken" ]}']);
 
         $response->assertStatus(422);
-        $message = collect($response->json('errors'))->flatten()->implode(' ');
+        $message = collect((array) $response->json('errors'))->flatten()->implode(' ');
         $this->assertStringContainsString('questions.json is not valid JSON', $message);
         // The hint that covers the most common cause: single-backslash LaTeX.
         $this->assertStringContainsString('write "\\\\frac", not "\\frac"', $message);
@@ -427,7 +430,7 @@ class BulkQuestionImportTest extends TestCase
         $response->assertStatus(422);
         $this->assertStringContainsString(
             'contains no questions',
-            collect($response->json('errors'))->flatten()->implode(' ')
+            collect((array) $response->json('errors'))->flatten()->implode(' ')
         );
     }
 
@@ -439,7 +442,7 @@ class BulkQuestionImportTest extends TestCase
         ]);
 
         $response->assertStatus(422);
-        $message = collect($response->json('errors'))->flatten()->implode(' ');
+        $message = collect((array) $response->json('errors'))->flatten()->implode(' ');
         $this->assertStringContainsString('No .json or .csv data file found', $message);
         $this->assertStringContainsString('readme.txt', $message);
     }
@@ -463,7 +466,7 @@ class BulkQuestionImportTest extends TestCase
         ]);
 
         $response->assertStatus(422);
-        $message = collect($response->json('errors'))->flatten()->implode("\n");
+        $message = collect((array) $response->json('errors'))->flatten()->implode("\n");
 
         // Question 1's image is present, so it must not be reported.
         $this->assertStringNotContainsString('q01_graph.png', $message);
@@ -486,7 +489,7 @@ class BulkQuestionImportTest extends TestCase
         $response->assertStatus(422);
         $this->assertStringContainsString(
             'is not a supported image type',
-            collect($response->json('errors'))->flatten()->implode(' ')
+            collect((array) $response->json('errors'))->flatten()->implode(' ')
         );
     }
 
@@ -805,7 +808,7 @@ class BulkQuestionImportTest extends TestCase
         $response->assertStatus(422);
         $this->assertStringContainsString(
             'is not a supported image type',
-            collect($response->json('errors'))->flatten()->implode(' ')
+            collect((array) $response->json('errors'))->flatten()->implode(' ')
         );
 
         $this->assertDatabaseCount('questions', 0);

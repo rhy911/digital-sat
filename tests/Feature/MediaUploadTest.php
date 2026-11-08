@@ -80,9 +80,14 @@ class MediaUploadTest extends TestCase
 
     public function test_upload_reports_storage_write_failure(): void
     {
+        /** @var Filesystem&\Mockery\MockInterface $disk */
         $disk = \Mockery::mock(Filesystem::class);
-        $disk->shouldReceive('exists')->with('media')->once()->andReturn(true);
-        $disk->shouldReceive('put')->once()->andReturn(false);
+        /** @var \Mockery\Expectation $exists */
+        $exists = $disk->shouldReceive('exists');
+        $exists->with('media')->once()->andReturn(true);
+        /** @var \Mockery\Expectation $put */
+        $put = $disk->shouldReceive('put');
+        $put->once()->andReturn(false);
         Storage::shouldReceive('disk')->with('public')->andReturn($disk);
 
         $this->actingAs($this->user)

@@ -260,4 +260,72 @@ class ClassroomLmsOverhaulTest extends TestCase
         $this->assertArrayNotHasKey('highest_score', $stats);
         $this->assertArrayNotHasKey('domain_accuracies', $stats);
     }
+
+    public function test_cohort_analytics_computes_metrics_and_domain_proficiencies_for_completed_attempts(): void
+    {
+        $teacher = $this->teacher();
+        $classroom = $this->classroom($teacher);
+        $s1 = $this->student();
+        $s2 = $this->student();
+
+        \App\Models\ClassroomMembership::create(['classroom_id' => $classroom->id, 'student_id' => $s1->id, 'status' => 'active']);
+        \App\Models\ClassroomMembership::create(['classroom_id' => $classroom->id, 'student_id' => $s2->id, 'status' => 'active']);
+
+        $test = \App\Models\Test::create(['title' => 'Cohort Test', 'test_type' => 'full_length', 'created_by' => $teacher->id]);
+        $section = \App\Models\Section::create(['test_id' => $test->id, 'name' => 'Math', 'type' => 'math', 'order' => 1, 'created_by' => $teacher->id]);
+        $module = \App\Models\Module::create(['section_id' => $section->id, 'module_number' => 1, 'difficulty_level' => 'standard', 'duration_minutes' => 35, 'total_questions' => 2, 'order' => 1, 'created_by' => $teacher->id]);
+
+        $qAlgebra = \App\Models\Question::create(['stem' => 'Algebra 1', 'question_type' => 'multiple_choice', 'difficulty' => 'easy', 'section_type' => 'math', 'skill_domain' => 'algebra', 'is_complete' => true, 'created_by' => $teacher->id]);
+        $qInfo = \App\Models\Question::create(['stem' => 'Info 1', 'question_type' => 'multiple_choice', 'difficulty' => 'easy', 'section_type' => 'reading_writing', 'skill_domain' => 'information_and_ideas', 'is_complete' => true, 'created_by' => $teacher->id]);
+
+        $module->questions()->attach([$qAlgebra->id => ['position' => 1], $qInfo->id => ['position' => 2]]);
+
+        $assignment = \App\Models\Assignment::create([
+            'classroom_id' => $classroom->id,
+            'teacher_id' => $teacher->id,
+            'test_id' => $test->id,
+            'title' => 'Cohort Assignment',
+            'status' => 'published',
+        ]);
+
+        $att1 = \App\Models\UserTest::create([
+            'user_id' => $s1->id,
+            'test_id' => $test->id,
+            'assignment_id' => $assignment->id,
+            'status' => 'completed',
+            'total_score' => 1200,
+            'score_reading_writing' => 600,
+            'score_math' => 600,
+            'completed_at' => now(),
+        ]);
+        \App\Models\UserTestAnswer::create(['user_test_id' => $att1->id, 'module_id' => $module->id, 'question_id' => $qAlgebra->id, 'is_correct' => true]);
+        \App\Models\UserTestAnswer::create(['user_test_id' => $att1->id, 'module_id' => $module->id, 'question_id' => $qInfo->id, 'is_correct' => true]);
+
+        $att2 = \App\Models\UserTest::create([
+            'user_id' => $s2->id,
+            'test_id' => $test->id,
+            'assignment_id' => $assignment->id,
+            'status' => 'completed',
+            'total_score' => 1400,
+            'score_reading_writing' => 700,
+            'score_math' => 700,
+            'completed_at' => now(),
+        ]);
+        \App\Models\UserTestAnswer::create(['user_test_id' => $att2->id, 'module_id' => $module->id, 'question_id' => $qAlgebra->id, 'is_correct' => false]);
+        \App\Models\UserTestAnswer::create(['user_test_id' => $att2->id, 'module_id' => $module->id, 'question_id' => $qInfo->id, 'is_correct' => true]);
+
+        $stats = ClassroomCohortAnalytics::forClassroom($classroom);
+
+        $this->assertSame(1300, $stats['composite_avg']);
+        $this->assertSame(650, $stats['rw_avg']);
+        $this->assertSame(650, $stats['math_avg']);
+        $this->assertSame(2, $stats['completed_tests_count']);
+        $this->assertArrayHasKey('algebra', $stats['domain_proficiencies']);
+        $this->assertSame(50, $stats['domain_proficiencies']['algebra']['accuracy_pct']);
+        $this->assertSame(1, $stats['domain_proficiencies']['algebra']['correct']);
+        $this->assertSame(2, $stats['domain_proficiencies']['algebra']['total']);
+        $this->assertArrayHasKey('information_and_ideas', $stats['domain_proficiencies']);
+        $this->assertSame(100, $stats['domain_proficiencies']['information_and_ideas']['accuracy_pct']);
+        $this->assertSame(2, $stats['domain_proficiencies']['information_and_ideas']['correct']);
+    }
 }

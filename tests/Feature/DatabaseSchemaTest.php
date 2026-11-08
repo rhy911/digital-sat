@@ -607,6 +607,7 @@ class DatabaseSchemaTest extends TestCase
         ]);
 
         $question = DB::table('questions')->find($qId);
+        $this->assertIsObject($question);
         $this->assertEquals($ppId, $question->paired_passage_id);
         $this->assertEquals($passageA, $question->passage_id);
     }

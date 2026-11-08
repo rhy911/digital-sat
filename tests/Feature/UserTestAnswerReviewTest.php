@@ -107,6 +107,9 @@ class UserTestAnswerReviewTest extends TestCase
         ]);
     }
 
+    /**
+     * @return array{0: UserTest, 1: UserTestAnswer}
+     */
     private function attemptWithWrongAnswer(User $student): array
     {
         $teacher = User::factory()->teacher()->create();

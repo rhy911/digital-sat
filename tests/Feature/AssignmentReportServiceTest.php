@@ -20,6 +20,18 @@ class AssignmentReportServiceTest extends TestCase
 {
     use RefreshDatabase;
 
+    /**
+     * @param array<string, mixed> $attributes
+     * @return array{
+     *     teacher: User,
+     *     classroom: Classroom,
+     *     test: Test,
+     *     assignment: Assignment,
+     *     rwModule: Module,
+     *     mathModule: Module,
+     *     q1: Question
+     * }
+     */
     private function createAssignment(array $attributes = [], ?User $teacher = null): array
     {
         $teacher ??= User::factory()->teacher()->create();
@@ -95,6 +107,9 @@ class AssignmentReportServiceTest extends TestCase
         return compact('teacher', 'classroom', 'test', 'assignment', 'rwModule', 'mathModule', 'q1');
     }
 
+    /**
+     * @param array<string, mixed> $attributes
+     */
     private function createRecipient(Assignment $assignment, User $student, array $attributes = []): AssignmentRecipient
     {
         return AssignmentRecipient::create(array_merge([
@@ -107,7 +122,7 @@ class AssignmentReportServiceTest extends TestCase
 
     public function test_sorting_by_name_asc_and_desc(): void
     {
-        extract($this->createAssignment());
+        ['assignment' => $assignment] = $this->createAssignment();
         $service = app(AssignmentReportService::class);
 
         $s1 = User::factory()->student()->create(['name' => 'Charlie Brown']);
@@ -129,7 +144,7 @@ class AssignmentReportServiceTest extends TestCase
 
     public function test_sorting_by_score_with_ties_and_missing_scores(): void
     {
-        extract($this->createAssignment());
+        ['assignment' => $assignment, 'test' => $test] = $this->createAssignment();
         $service = app(AssignmentReportService::class);
 
         $sAlice = User::factory()->student()->create(['name' => 'Alice']);
@@ -192,7 +207,7 @@ class AssignmentReportServiceTest extends TestCase
 
     public function test_sorting_by_rw_and_math_section_scores(): void
     {
-        extract($this->createAssignment());
+        ['assignment' => $assignment, 'test' => $test] = $this->createAssignment();
         $service = app(AssignmentReportService::class);
 
         $s1 = User::factory()->student()->create(['name' => 'Student 1']);
@@ -239,7 +254,7 @@ class AssignmentReportServiceTest extends TestCase
 
     public function test_sorting_section_assignment_uses_section_score(): void
     {
-        extract($this->createAssignment(['assign_type' => 'section', 'section_type' => 'math']));
+        ['assignment' => $assignment, 'test' => $test] = $this->createAssignment(['assign_type' => 'section', 'section_type' => 'math']);
         $service = app(AssignmentReportService::class);
 
         $s1 = User::factory()->student()->create(['name' => 'Student 1']);
@@ -282,7 +297,7 @@ class AssignmentReportServiceTest extends TestCase
 
     public function test_sorting_by_attempts_count(): void
     {
-        extract($this->createAssignment());
+        ['assignment' => $assignment, 'test' => $test] = $this->createAssignment();
         $service = app(AssignmentReportService::class);
 
         $s1 = User::factory()->student()->create(['name' => 'One Attempt']);
@@ -333,7 +348,7 @@ class AssignmentReportServiceTest extends TestCase
 
     public function test_status_resolution_with_withdrawn_and_bonus_attempts(): void
     {
-        extract($this->createAssignment(['attempt_limit' => 1]));
+        ['assignment' => $assignment, 'test' => $test] = $this->createAssignment(['attempt_limit' => 1]);
         $service = app(AssignmentReportService::class);
 
         $sWithdrawn = User::factory()->student()->create(['name' => 'Withdrawn Student']);
@@ -363,7 +378,7 @@ class AssignmentReportServiceTest extends TestCase
 
     public function test_pagination_only_hydrates_current_page_attempts_and_does_not_load_user_answers(): void
     {
-        extract($this->createAssignment());
+        ['assignment' => $assignment, 'test' => $test, 'rwModule' => $rwModule, 'q1' => $q1] = $this->createAssignment();
         $service = app(AssignmentReportService::class);
 
         // Create 20 students, each with an attempt and an answer
@@ -421,7 +436,7 @@ class AssignmentReportServiceTest extends TestCase
 
     public function test_unpaginated_export_returns_all_rows(): void
     {
-        extract($this->createAssignment());
+        ['assignment' => $assignment] = $this->createAssignment();
         $service = app(AssignmentReportService::class);
 
         $students = User::factory()->count(18)->student()->create();
@@ -437,7 +452,7 @@ class AssignmentReportServiceTest extends TestCase
 
     public function test_question_analysis_captures_complete_students_responses_and_incorrect_students(): void
     {
-        extract($this->createAssignment());
+        ['assignment' => $assignment, 'test' => $test, 'rwModule' => $rwModule, 'q1' => $q1] = $this->createAssignment();
         $service = app(AssignmentReportService::class);
 
         $s1 = User::factory()->student()->create(['name' => 'Correct Student']);
@@ -509,7 +524,9 @@ class AssignmentReportServiceTest extends TestCase
         $this->assertCount(2, $analysis['incorrect_students']);
         $this->assertCount(3, $analysis['students']);
 
-        $statuses = collect($analysis['students'])->pluck('status')->all();
+        /** @var array<int, array<string, mixed>> $studentsList */
+        $studentsList = $analysis['students'];
+        $statuses = array_column($studentsList, 'status');
         $this->assertContains('correct', $statuses);
         $this->assertContains('incorrect', $statuses);
         $this->assertContains('omitted', $statuses);
@@ -656,7 +673,9 @@ class AssignmentReportServiceTest extends TestCase
         // 3. Question analysis summary includes pretest question with is_pretest = true
         $summary = $service->buildAnalysisSummary($assignment);
         $this->assertCount(2, $summary['questions']);
-        $pretestItem = collect($summary['questions'])->firstWhere('id', $pretestQuestion->id);
+        /** @var array<int, array<string, mixed>> $summaryQuestions */
+        $summaryQuestions = $summary['questions'];
+        $pretestItem = collect($summaryQuestions)->firstWhere('id', $pretestQuestion->id);
         $this->assertNotNull($pretestItem);
         $this->assertTrue($pretestItem['is_pretest']);
         $this->assertSame(2, $summary['stats']['total']);

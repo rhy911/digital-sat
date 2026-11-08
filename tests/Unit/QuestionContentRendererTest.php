@@ -194,6 +194,10 @@ MARKDOWN);
         $this->assertStringContainsString('$$S_{total} &gt; 100$$', QuestionContentRenderer::markdown('Where $$S_{total} > 100$$.'));
     }
 
+    /**
+     * @param list<string> $expectedSubstrings
+     * @param list<string> $unexpectedSubstrings
+     */
     #[DataProvider('fixturesProvider')]
     public function test_fixtures_across_delimiters_and_markup(string $input, array $expectedSubstrings, array $unexpectedSubstrings = []): void
     {

@@ -76,7 +76,7 @@ class ModuleProgressionSecurityTest extends TestCase
     public function test_wrong_module_cannot_autosave_submit_or_complete_attempt(): void
     {
         $attempt = $this->attempt();
-        $question = $this->hardModule->questions()->firstOrFail();
+        $question = $this->hardModule->questions->firstOrFail();
         $payload = [
             'user_test_id' => $attempt->id,
             'module_id' => $this->hardModule->id,
@@ -144,7 +144,7 @@ class ModuleProgressionSecurityTest extends TestCase
             ->get(route('engine.session', ['ulid' => $wrongBranch->ulid, 'attempt' => $attempt->ulid]))
             ->assertStatus(409);
 
-        $issuedQuestion = $issued->questions()->firstOrFail();
+        $issuedQuestion = $issued->questions->firstOrFail();
         $this->actingAs($this->student)->withAttemptController($attempt)->postJson(route('engine.test.submit-module'), [
             'user_test_id' => $attempt->id,
             'module_id' => $issued->id,
@@ -191,7 +191,7 @@ class ModuleProgressionSecurityTest extends TestCase
             ->postJson(route('engine.test.submit-module'), [
                 'user_test_id' => $attempt->id,
                 'module_id' => $issued->id,
-                'answers' => [(string) $issued->questions()->firstOrFail()->id => 'A'],
+                'answers' => [(string) $issued->questions->firstOrFail()->id => 'A'],
             ])->assertOk();
 
         Queue::assertPushed(ScoreModuleJob::class);

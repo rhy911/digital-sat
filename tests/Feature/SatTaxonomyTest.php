@@ -76,4 +76,20 @@ class SatTaxonomyTest extends TestCase
         $this->assertSame('Information and Ideas', SatTaxonomy::domainLabel('information_ideas'));
         $this->assertSame('Standard English Conventions', SatTaxonomy::domainLabel('standard_english'));
     }
+
+    public function test_taxonomy_edge_cases_and_fallbacks(): void
+    {
+        $this->assertSame([], SatTaxonomy::subdomains('non_existent_domain'));
+        $this->assertNull(SatTaxonomy::domainForSubdomain('non_existent_subdomain'));
+
+        $this->assertSame('General Skills', SatTaxonomy::subdomainLabel(''));
+        $this->assertSame('General Skills', SatTaxonomy::subdomainLabel('other'));
+        $this->assertSame('General Skills', SatTaxonomy::subdomainLabel('unknown'));
+        $this->assertSame('Custom Skill in Action', SatTaxonomy::subdomainLabel('custom_skill_in_action'));
+
+        $this->assertSame('geometry_trigonometry', SatTaxonomy::canonicalDomainKey('geometry'));
+        $this->assertSame('problem_solving_data_analysis', SatTaxonomy::canonicalDomainKey('problem_solving'));
+        $this->assertSame('algebra', SatTaxonomy::canonicalDomainKey('algebra'));
+        $this->assertSame('unrecognized_domain', SatTaxonomy::canonicalDomainKey('unrecognized_domain'));
+    }
 }

@@ -14,7 +14,7 @@ class CloneStructureTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_can_clone_test_hierarchy_without_questions()
+    public function test_can_clone_test_hierarchy_without_questions(): void
     {
         $user = User::factory()->create(['role' => 'admin']);
 

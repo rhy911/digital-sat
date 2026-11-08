@@ -7,6 +7,9 @@ use PHPUnit\Framework\TestCase;
 
 class HomeFocusTest extends TestCase
 {
+    /**
+     * @param array<string, mixed> $overrides
+     */
     private function student(array $overrides = []): string
     {
         return HomeFocus::forStudent(
@@ -20,6 +23,9 @@ class HomeFocusTest extends TestCase
         );
     }
 
+    /**
+     * @param array<string, mixed> $overrides
+     */
     private function teacher(array $overrides = []): string
     {
         return HomeFocus::forTeacher([

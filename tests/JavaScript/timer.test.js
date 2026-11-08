@@ -1,7 +1,58 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { state } from '../../resources/js/test/state.js';
 import { getTimerElapsedSeconds, initializeAttemptControl, pausePracticeAttempt, refreshAssignmentTimer, startTimer, stopTimer, syncTimer, syncTimerFromServer } from '../../resources/js/test/timer.js';
+
+const originalGlobals = {
+  performance: globalThis.performance,
+  window: globalThis.window,
+  document: globalThis.document,
+  setInterval: globalThis.setInterval,
+  clearInterval: globalThis.clearInterval,
+  setTimeout: globalThis.setTimeout,
+  clearTimeout: globalThis.clearTimeout,
+  fetch: globalThis.fetch,
+  DateNow: Date.now,
+  consoleError: console.error,
+  navigator: globalThis.navigator,
+  CustomEvent: globalThis.CustomEvent,
+};
+
+afterEach(() => {
+  stopTimer();
+  Date.now = originalGlobals.DateNow;
+  console.error = originalGlobals.consoleError;
+  globalThis.performance = originalGlobals.performance;
+  globalThis.window = originalGlobals.window;
+  globalThis.document = originalGlobals.document;
+  globalThis.setInterval = originalGlobals.setInterval;
+  globalThis.clearInterval = originalGlobals.clearInterval;
+  globalThis.setTimeout = originalGlobals.setTimeout;
+  globalThis.clearTimeout = originalGlobals.clearTimeout;
+  globalThis.fetch = originalGlobals.fetch;
+  if (originalGlobals.navigator !== undefined) {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: originalGlobals.navigator });
+  } else {
+    delete globalThis.navigator;
+  }
+  globalThis.CustomEvent = originalGlobals.CustomEvent;
+
+  state.timerWakeHandlersInitialized = false;
+  state.timerInterval = null;
+  state.isPaused = false;
+  state.isSubmitting = false;
+  state.isOnSectionBreak = false;
+  state.timerStartedAtMs = null;
+  state.attemptControlToken = null;
+  if (state.attemptControlHeartbeat) {
+    clearInterval(state.attemptControlHeartbeat);
+    state.attemptControlHeartbeat = null;
+  }
+  if (state.attemptControlOverlay && typeof state.attemptControlOverlay.remove === 'function') {
+    state.attemptControlOverlay.remove();
+  }
+  state.attemptControlOverlay = null;
+});
 
 test('countdown uses a monotonic clock and cannot expire from a wall-clock jump', () => {
   let now = 10_000;
@@ -20,7 +71,6 @@ test('countdown uses a monotonic clock and cannot expire from a wall-clock jump'
     startTimer(1);
     now += 3_000;
     assert.equal(getTimerElapsedSeconds(), 3);
-    stopTimer();
   } finally {
     Date.now = originalDateNow;
   }
@@ -42,7 +92,6 @@ test('server timing synchronization preserves positive time and applies half the
   syncTimerFromServer(120, 40_000, 50_000);
 
   assert.equal(state.timeLeft, 115);
-  stopTimer();
 });
 
 test('failed server synchronization stays visibly unverified and retries instead of trusting stale time', async () => {
@@ -92,7 +141,6 @@ test('failed server synchronization stays visibly unverified and retries instead
   assert.equal(fetchCount, 4);
   assert.equal(window.assignmentTimerSynced, true);
   assert.equal(state.timeLeft, 120);
-  stopTimer();
   console.error = originalConsoleError;
 });
 
@@ -124,7 +172,6 @@ test('break timing response stops module timer and enters section break state', 
 
   assert.equal(state.isOnSectionBreak, true);
   assert.equal(state.timerInterval, null);
-  stopTimer();
 });
 
 test('advanced timing state navigates once without retrying the stale module', async () => {
@@ -148,7 +195,6 @@ test('advanced timing state navigates once without retrying the stale module', a
   assert.equal(events.length, 1);
   assert.equal(events[0].type, 'assignment-module-advanced');
   assert.equal(events[0].detail.url, '/engine/session/next');
-  stopTimer();
 });
 
 test('permanent timing authorization failures stop retrying and request recovery UI', async () => {
@@ -174,7 +220,6 @@ test('permanent timing authorization failures stop retrying and request recovery
   assert.equal(events.length, 1);
   assert.equal(events[0].type, 'assignment-timer-unavailable');
   assert.equal(window.assignmentModuleRecovery, true);
-  stopTimer();
   console.error = originalConsoleError;
 });
 
@@ -208,7 +253,6 @@ test('an older timing response cannot replace a newer active module response', a
   assert.equal(window.assignmentTimerSynced, true);
   assert.equal(state.timeLeft, 80);
   assert.equal(events.length, 0);
-  stopTimer();
 });
 
 test('a local countdown reaching zero verifies the server again before submitting', async () => {
@@ -241,7 +285,6 @@ test('a local countdown reaching zero verifies the server again before submittin
   assert.equal(fetchCount, 2);
   assert.equal(state.timeLeft, 30);
   assert.equal(events.some(event => event.type === 'test-timer-expired'), false);
-  stopTimer();
 });
 
 test('a paused practice attempt never starts a local countdown', () => {
@@ -261,7 +304,6 @@ test('a paused practice attempt never starts a local countdown', () => {
   assert.equal(intervalStarts, 0);
   assert.equal(state.timerStartedAtMs, null);
   state.isPaused = false;
-  stopTimer();
 });
 
 test('a stale heartbeat failure cannot clear the token installed by a newer pause', async () => {

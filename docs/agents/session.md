@@ -125,6 +125,15 @@
   - Ponytail review: Removed 4 write-only `__td*Meta` globals from `dashboard-data.js` (-24 lines) and deleted nonexistent `#builderQuestionsNavigator` setup/teardown (-9 lines).
 - **Next**: Await push/deployment instructions; application migration and backfill remain pending.
 
+### 12. test-cleanup-and-coverage-improvement [ready-for-review]
+- **Touched scope**: PHPUnit/Node tests, test fixtures, PHPStan, coverage commands/reports, CI, dependency lockfiles, `AGENTS.md`, and `docs/testing.md`.
+- **Local-only**: Included in the local test-cleanup commit on `main`; not pushed or deployed. Sibling worktree and SQL backup preserved.
+- **Env / DB Sync**: Run `composer install` and `npm ci` after pulling. No application migration required; coverage requires PCOV or Xdebug.
+- **State**: Removed unused Pest scaffolding, simplified concurrency fixtures, restored failure-safe JS cleanup, retained select keyboard contracts, expanded behavior coverage, enabled PHPStan level 6 for tests/factories, and added enforced coverage gates with CI artifacts. Four transitive Symfony packages upgraded to `v7.4.23`; Composer audit reports zero advisories.
+- **Verified**: Full randomized PHP suite: 764 passed / 3,555 assertions, 80.1% coverage, seed `1794080312`, 212.81s, testing database only, temporary 1 GB memory limit. JavaScript: 37 passed on Node 22, 13.04% line coverage; all seven files also pass independently. PHPStan: zero errors; Composer validate, Composer audit, Vite (71 modules), and diff checks passed. Pint passed on all 10 new PHP test files; unrelated legacy style drift remains unformatted.
+- **Acceptance limits**: Runtime and reviewed changes passed. A complete suite-wide audit ledger and equivalent before/after full-suite benchmark remain unverified; browser automation stays deferred. NPM audit passes the configured high-severity gate, with four moderate development-dependency warnings.
+- **Next**: Await push instructions; preserve the acceptance limits when reporting overall plan completion.
+
 ## Off-Limits State
 - Pre-existing edits to engine JS/layout, shared CSS/loading screen, and practice index are preserved; branding only adjusts the shared wordmark CSS and engine exit label.
 - Sibling worktree on `codex/score-timer-production-fix` (at `417a439`) remains untouched.

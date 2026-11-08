@@ -15,6 +15,9 @@ class ClassroomAnnouncementTest extends TestCase
 {
     use RefreshDatabase;
 
+    /**
+     * @return array{0: User, 1: User, 2: Classroom}
+     */
     private function classroomWithStudent(): array
     {
         $teacher = User::factory()->teacher()->create();

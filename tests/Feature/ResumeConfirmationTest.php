@@ -20,6 +20,9 @@ class ResumeConfirmationTest extends TestCase
 {
     use RefreshDatabase;
 
+    /**
+     * @param array<string, mixed> $extra
+     */
     private function inProgressAttempt(User $student, array $extra = []): UserTest
     {
         $test = Test::create([

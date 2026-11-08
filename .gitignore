@@ -35,5 +35,6 @@ repomix-output.xml
 .impeccable/
 PRODUCT.md
 test_output.html
+/coverage/
 /storage/*.pdf
 /tmp/
