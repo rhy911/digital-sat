@@ -14,7 +14,7 @@ export const defaultMathOptions = {
     ],
     ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option'],
     throwOnError: false,
-    trust: true,
+    trust: false,
     preProcess: (math) => (typeof math === 'string' ? math.trim() : math),
 };
 
@@ -99,7 +99,7 @@ export function smartRenderMath(element, options = {}) {
     });
 
     return ensureMathRuntime().then(({ renderMathInElement: render }) => {
-        render(target, { ...defaultMathOptions, ...options });
+        render(target, { ...defaultMathOptions, ...options, trust: false });
 
         return new Promise((resolve) => {
             requestAnimationFrame(() => {

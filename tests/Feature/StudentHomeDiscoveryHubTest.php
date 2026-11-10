@@ -14,6 +14,7 @@ use App\Models\Test;
 use App\Models\User;
 use App\Models\UserTest;
 use App\Models\UserTestAnswer;
+use App\Models\UserTestMergeAlias;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -545,6 +546,14 @@ class StudentHomeDiscoveryHubTest extends TestCase
             'module_id' => $module->id,
             'question_id' => $q1->id,
             'selected_answer' => 'A',
+        ]);
+        UserTestMergeAlias::create([
+            'source_user_test_id' => $absorbedAttempt->id,
+            'source_ulid' => $absorbedAttempt->ulid,
+            'user_id' => $student->id,
+            'destination_user_test_id' => $mondayAttempt->id,
+            'terminal_module_id' => $module->id,
+            'receipts' => [],
         ]);
 
         $response = $this->actingAs($student)->get('/home');

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Engine;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Engine\SubmitModuleRequest;
 use App\Models\UserTest;
+use App\Models\UserTestMergeAlias;
 use App\Services\AttemptEngine;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
@@ -24,6 +25,12 @@ class SubmissionController extends Controller
                 $request->user()?->id,
                 allowReceipt: true,
             );
+
+            $existingReceipt = $this->engine->readyResultFor((int) $attempt->id, (int) $module->id);
+            if ($existingReceipt !== null && ! isset($existingReceipt['error'])) {
+                return response()->json($existingReceipt, 200);
+            }
+
             $controllerToken = $request->header('X-Attempt-Control');
             $this->engine->assertAttemptController($attempt, $controllerToken);
 
@@ -76,15 +83,58 @@ class SubmissionController extends Controller
         }
     }
 
-    public function checkStatus(Request $request, UserTest $userTest): JsonResponse
+    public function checkStatus(Request $request, string $ulid): JsonResponse
     {
-        $this->authorize('view', $userTest);
-        abort_if($userTest->isGuestTrialExpired(), 410, 'This guest practice trial has expired.');
+        $userTest = UserTest::where('ulid', $ulid)->first();
 
-        $ready = $this->engine->readyResultFor($userTest->id, (int) $request->query('module_id', 0));
+        if ($userTest) {
+            $this->authorize('view', $userTest);
+            abort_if($userTest->isGuestTrialExpired(), 410, 'This guest practice trial has expired.');
 
-        if ($ready !== null) {
-            return response()->json($ready);
+            $ready = $this->engine->readyResultFor($userTest->id, (int) $request->query('module_id', 0));
+
+            if ($ready !== null) {
+                return response()->json($ready);
+            }
+
+            return response()->json([
+                'status' => 'scoring',
+                'message' => 'Scoring in progress...',
+            ]);
+        }
+
+        $alias = UserTestMergeAlias::where('source_ulid', $ulid)->first();
+        if (! $alias) {
+            abort(404, 'Attempt not found.');
+        }
+
+        $user = $request->user();
+        if (! $user) {
+            abort(403, 'Unauthorized attempt access.');
+        }
+
+        $isOwner = (int) $user->id === (int) $alias->user_id;
+        $isAdmin = $user->role === 'admin';
+        $isExamTeacher = $user->role === 'teacher' && $alias->exam_session_id && $alias->examSession()->where('teacher_id', $user->id)->exists();
+        abort_unless($isOwner || $isAdmin || $isExamTeacher, 403, 'Unauthorized attempt access.');
+        abort_if($alias->isGuestTrialExpired(), 410, 'This guest practice trial has expired.');
+
+        $receipts = (array) $alias->receipts;
+        $moduleId = (int) $request->query('module_id', 0);
+        if ($moduleId > 0) {
+            if (isset($receipts[$moduleId])) {
+                return response()->json($receipts[$moduleId]);
+            }
+
+            return response()->json([
+                'status' => 'scoring',
+                'message' => 'Scoring in progress...',
+            ]);
+        }
+
+        $terminalModuleId = (int) $alias->terminal_module_id;
+        if ($terminalModuleId > 0 && isset($receipts[$terminalModuleId])) {
+            return response()->json($receipts[$terminalModuleId]);
         }
 
         return response()->json([

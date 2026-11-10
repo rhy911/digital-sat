@@ -149,13 +149,15 @@ class QuestionController extends Controller
         $validated = $request->validated();
 
         DB::transaction(function () use ($question, $validated) {
-            $isComplete = !empty($validated['difficulty']) && !empty($validated['skill_domain']);
+            $difficulty = array_key_exists('difficulty', $validated) ? $validated['difficulty'] : $question->difficulty;
+            $skillDomain = array_key_exists('skill_domain', $validated) ? $validated['skill_domain'] : $question->skill_domain;
+            $isComplete = ! empty($difficulty) && ! empty($skillDomain);
 
             $question->update([
                 'stem' => $validated['stem'],
                 'question_type' => $validated['question_type'],
-                'difficulty' => $validated['difficulty'] ?? $question->difficulty,
-                'skill_domain' => $validated['skill_domain'] ?? $question->skill_domain,
+                'difficulty' => $difficulty,
+                'skill_domain' => $skillDomain,
                 'skill_subdomain' => $validated['skill_subdomain'] ?? $question->skill_subdomain,
                 'spr_hint' => $validated['spr_hint'] ?? $question->spr_hint,
                 'is_pretest' => $validated['is_pretest'] ?? $question->is_pretest,

@@ -37,7 +37,7 @@ Route::get('/storage/media/{filename}', [MediaController::class, 'show'])
 Route::middleware([\App\Http\Middleware\HandleGuestAuthAccess::class, 'guest'])->group(function () {
     Route::get('/signin', [PageController::class, 'showSignin'])->name('signin');
     Route::redirect('/signin/form', '/signin')->name('signin.form');
-    Route::post('/signin', LoginController::class)->middleware('throttle:5,1');
+    Route::post('/signin', LoginController::class)->middleware(app()->environment('testing') ? 'throttle:60,1' : 'throttle:5,1');
 
     Route::get('/signup', [PageController::class, 'showSignup'])->name('signup');
     Route::post('/signup', RegisterController::class)->middleware('throttle:5,1');
@@ -227,7 +227,7 @@ Route::middleware(['auth', 'verified'])->prefix('engine')->group(function () {
 
     Route::get('/session/{ulid?}', [SessionController::class, 'show'])->middleware(\App\Http\Middleware\RecordHomeOpening::class)->name('engine.session');
     Route::get('/session/{test_ulid}/teacher-preview', [SessionController::class, 'teacherPreview'])->name('engine.teacher-preview');
-    Route::get('/submit-status/{userTest:ulid}', [SubmissionController::class, 'checkStatus'])->name('engine.submit-status');
+    Route::get('/submit-status/{ulid}', [SubmissionController::class, 'checkStatus'])->name('engine.submit-status');
 
     Route::get('/test/{test_id}/attempt-options', [AttemptController::class, 'attemptOptions'])->name('engine.test.attempt-options');
     Route::post('/test/start/{test_id}', [AttemptController::class, 'startTest'])->name('engine.test.start');

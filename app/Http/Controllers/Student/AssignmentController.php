@@ -19,7 +19,7 @@ class AssignmentController extends Controller
         $user = $request->user();
         $classroom = null;
 
-        if ($request->filled('classroom')) {
+        if ($request->filled('classroom') && $request->input('classroom') !== 'all') {
             $classroom = Classroom::query()
                 ->whereKey($request->integer('classroom'))
                 ->whereHas('memberships', fn ($query) => $query
@@ -46,7 +46,7 @@ class AssignmentController extends Controller
             $assignment->load($this->assignmentRelations($user->id, deepTest: true));
         }
 
-        $recipient = $assignment->recipients->first();
+        $recipient = $assignment?->recipients->first();
 
         return view('student.assignments.show', compact('user', 'assignment', 'assignments', 'classroom', 'classrooms', 'recipient'));
     }

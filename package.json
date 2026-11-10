@@ -6,9 +6,11 @@
         "build": "vite build",
         "dev": "vite",
         "test": "node --test tests/JavaScript/*.test.js tests/JavaScript/*.test.mjs",
+        "test:browser": "playwright test",
         "test:coverage": "c8 --all --src resources/js --exclude \"tests/**\" --check-coverage --lines 13 --statements 13 --functions 28 --branches 55 --reporter=text --reporter=html --reporter=lcov --reports-dir=coverage/js node --test tests/JavaScript/*.test.js tests/JavaScript/*.test.mjs"
     },
     "devDependencies": {
+        "@playwright/test": "^1.65.0",
         "@tailwindcss/vite": "^4.0.0",
         "c8": "^12.0.0",
         "concurrently": "^9.2.5",
@@ -25,6 +27,9 @@
         "alpinejs": "^3.15.12",
         "chart.js": "^4.5.1",
         "chartjs-plugin-annotation": "^3.1.0",
-        "katex": "0.19.1"
+        "easymde": "2.18.0",
+        "katex": "0.19.1",
+        "tabulator-tables": "5.5.2",
+        "tom-select": "2.3.1"
     }
 }

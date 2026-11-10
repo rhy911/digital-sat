@@ -93,17 +93,34 @@ export async function renderActiveTab(targetId = null) {
     }
 }
 
+let activeQuestionsRequestId = 0;
+let activeQuestionsAbortController = null;
+
 export async function refreshQuestionsTableOnly() {
     showTableLoader('questionsTableContainer');
     const startTime = Date.now();
+    const requestId = ++activeQuestionsRequestId;
+
+    if (activeQuestionsAbortController) {
+        activeQuestionsAbortController.abort();
+    }
+    const controller = new AbortController();
+    activeQuestionsAbortController = controller;
 
     try {
         const response = await fetch(questionsListFetchUrl(), {
             headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-            credentials: 'same-origin'
+            credentials: 'same-origin',
+            signal: controller.signal,
         });
         if (!response.ok) throw new Error('Questions list failed (' + response.status + ')');
         const listJson = await response.json();
+
+        // Reject stale responses that completed out of order
+        if (requestId !== activeQuestionsRequestId) {
+            return;
+        }
+
         const last = listJson.last_page || 1;
         if ((listJson.current_page || 1) > last) {
             window.__tdQuestionsPage = last;
@@ -111,12 +128,21 @@ export async function refreshQuestionsTableOnly() {
         }
         window.__tdLatestListJson = listJson;
         await renderActiveTab('#questions');
+    } catch (err) {
+        if (err.name === 'AbortError' || requestId !== activeQuestionsRequestId) {
+            return;
+        }
+        throw err;
     } finally {
-        const elapsed = Date.now() - startTime;
-        const remaining = Math.max(0, 400 - elapsed);
-        setTimeout(() => {
-            hideTableLoader('questionsTableContainer');
-        }, remaining);
+        if (requestId === activeQuestionsRequestId) {
+            const elapsed = Date.now() - startTime;
+            const remaining = Math.max(0, 400 - elapsed);
+            setTimeout(() => {
+                if (requestId === activeQuestionsRequestId) {
+                    hideTableLoader('questionsTableContainer');
+                }
+            }, remaining);
+        }
     }
 }
 

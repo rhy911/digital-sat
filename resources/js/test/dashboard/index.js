@@ -20,9 +20,7 @@ import { initEditQuestionModal } from './edit-question-modal.js';
 import { initBladeGlobalHelpers } from './blade-globals.js';
 
 document.addEventListener('DOMContentLoaded', async function () {
-    await loadHeavyDependencies();
-
-    // Expose to window for global access
+    // Expose to window for global access immediately
     window.refreshTestDashboardData = async function (preserve = null) {
         rememberTestDashboardTab();
         return refreshTestDashboardData(preserve || captureTomSelectPreservation(null));
@@ -33,6 +31,8 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     initBladeGlobalHelpers();
     initEditQuestionModal();
+
+    await loadHeavyDependencies();
 
     // Generic form setup
     function setupForm(formId, url) {

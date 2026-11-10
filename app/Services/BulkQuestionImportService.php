@@ -804,23 +804,42 @@ class BulkQuestionImportService
         if (($item['question_type'] ?? null) === 'multiple_choice') {
             $choices = $item['choices'] ?? null;
 
-            if (! is_array($choices) || count($choices) < 2) {
+            if (! is_array($choices) || count($choices) !== 4) {
                 throw ValidationException::withMessages([
-                    $path.'.choices' => ["{$label} is multiple choice but has fewer than two answer choices."],
+                    $path.'.choices' => ["{$label} requires exactly 4 answer choices (A, B, C, D)."],
+                ]);
+            }
+
+            $labels = [];
+            foreach ($choices as $choice) {
+                if (! is_array($choice)) {
+                    continue;
+                }
+                $choiceLabel = strtoupper(trim((string) ($choice['label'] ?? '')));
+                $content = trim(strip_tags((string) ($choice['content'] ?? ''), '<img><svg><math><picture><audio><video>'));
+                if ($content === '') {
+                    throw ValidationException::withMessages([
+                        $path.'.choices' => ["{$label} has empty answer choice content."],
+                    ]);
+                }
+                if ($choiceLabel !== '') {
+                    $labels[] = $choiceLabel;
+                }
+            }
+
+            sort($labels);
+            if ($labels !== ['A', 'B', 'C', 'D']) {
+                throw ValidationException::withMessages([
+                    $path.'.choices' => ["{$label} must have four distinct answer choices labeled A, B, C, and D."],
                 ]);
             }
 
             $correct = array_filter($choices, fn ($choice) => is_array($choice) && ! empty($choice['is_correct']));
             if (count($correct) !== 1) {
-                $labels = implode(', ', array_map(
-                    fn ($choice) => (string) ($choice['label'] ?? '?'),
-                    $choices
-                ));
-
                 throw ValidationException::withMessages([
                     $path.'.correct_choice' => [
                         count($correct) === 0
-                            ? "{$label}: no answer choice is marked correct — check that correct_choice matches one of: {$labels}."
+                            ? "{$label}: no answer choice is marked correct — check that correct_choice matches one of: A, B, C, D."
                             : "{$label}: exactly one answer choice may be marked correct, found ".count($correct).'.',
                     ],
                 ]);
@@ -1114,7 +1133,7 @@ class BulkQuestionImportService
             'items.*.skill_domain' => 'nullable|string',
             'items.*.skill_subdomain' => 'nullable|string',
             'items.*.passage_id' => 'nullable|exists:passages,id',
-            'items.*.paired_passage_id' => 'nullable|exists:passages,id',
+            'items.*.paired_passage_id' => 'nullable|exists:paired_passages,id',
             'items.*.passage' => 'nullable|array',
             'items.*.choices' => 'nullable|array',
             'items.*.spr_correct_answers' => 'nullable|array',

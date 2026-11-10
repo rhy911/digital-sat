@@ -33,7 +33,8 @@ class AssignmentReportService
             ->get();
         $this->applyLiveElapsed($attempts);
         $completed = $attempts->where('status', 'completed');
-        $best = $completed->sortByDesc('total_score')->first();
+        $rankingScoreCol = self::rankingScoreColumn($assignment);
+        $best = $completed->sortBy([[$rankingScoreCol, 'desc'], ['id', 'desc']])->first();
 
         $recipient->setRelation('assignment', $assignment);
 
@@ -72,7 +73,9 @@ class AssignmentReportService
             ->get();
 
         $completedCount = $bestScores->count();
-        $averageScore = $completedCount ? (int) round($bestScores->average('best_score')) : null;
+        $isSection = $assignment->assign_type === 'section';
+        $sectionCol = $assignment->section_type === 'reading_writing' ? 'best_rw' : 'best_math';
+        $averageScore = $completedCount ? (int) round($bestScores->average($isSection ? $sectionCol : 'best_score')) : null;
         $averageRw = $completedCount ? (int) round($bestScores->average('best_rw')) : null;
         $averageMath = $completedCount ? (int) round($bestScores->average('best_math')) : null;
 
@@ -82,11 +85,7 @@ class AssignmentReportService
             ->distinct('user_id')
             ->count('user_id');
 
-        $rankingScoreCol = match (true) {
-            $assignment->assign_type === 'section' && $assignment->section_type === 'reading_writing' => 'score_reading_writing',
-            $assignment->assign_type === 'section' => 'score_math',
-            default => 'total_score',
-        };
+        $rankingScoreCol = self::rankingScoreColumn($assignment);
 
         $rankedSubquery = UserTest::query()
             ->select([
@@ -227,16 +226,11 @@ class AssignmentReportService
             $this->applyLiveElapsed($pageAttempts);
             $attemptsByStudent = $pageAttempts->groupBy('user_id');
 
-            $rows = $pageRecipients->map(function ($recipient) use ($attemptsByStudent, $assignment) {
+            $rows = $pageRecipients->map(function ($recipient) use ($attemptsByStudent, $assignment, $rankingScoreCol) {
                 $recipient->setRelation('assignment', $assignment);
                 $studentAttempts = $attemptsByStudent->get($recipient->student_id, collect());
                 $completed = $studentAttempts->where('status', 'completed');
-                if ($assignment->assign_type === 'section') {
-                    $sortKey = $assignment->section_type === 'reading_writing' ? 'score_reading_writing' : 'score_math';
-                    $best = $completed->sortByDesc($sortKey)->first();
-                } else {
-                    $best = $completed->sortByDesc('total_score')->first();
-                }
+                $best = $completed->sortBy([[$rankingScoreCol, 'desc'], ['id', 'desc']])->first();
 
                 return [
                     'recipient' => $recipient,
@@ -615,5 +609,14 @@ class AssignmentReportService
                 $timing = $this->engine->timing($attempt, $attempt->currentModule);
                 $attempt->current_module_elapsed_seconds = $timing['elapsed_seconds'];
             });
+    }
+
+    public static function rankingScoreColumn(Assignment $assignment): string
+    {
+        return match (true) {
+            $assignment->assign_type === 'section' && $assignment->section_type === 'reading_writing' => 'score_reading_writing',
+            $assignment->assign_type === 'section' => 'score_math',
+            default => 'total_score',
+        };
     }
 }

@@ -199,9 +199,14 @@ class SectionOnlyAssignmentTest extends TestCase
 
         $test = Test::create([
             'title' => 'SAT Practice Test',
-            'test_type' => 'full_length',
+            'test_type' => 'custom_test',
             'status' => 'active',
         ]);
+
+        $sectionRw = Section::create(['test_id' => $test->id, 'name' => 'RW', 'type' => 'reading_writing', 'order' => 1]);
+        $rwModule = Module::create(['section_id' => $sectionRw->id, 'title' => 'Module 1', 'module_number' => 1, 'order' => 1, 'duration_minutes' => 32]);
+        $sectionMath = Section::create(['test_id' => $test->id, 'name' => 'Math', 'type' => 'math', 'order' => 2]);
+        $mathModule = Module::create(['section_id' => $sectionMath->id, 'title' => 'Module 1', 'module_number' => 1, 'order' => 1, 'duration_minutes' => 35]);
 
         $attemptRw = UserTest::create([
             'user_id' => $student->id,
@@ -220,17 +225,20 @@ class SectionOnlyAssignmentTest extends TestCase
             'attempt_type' => 'section',
             'section_type' => 'math',
             'status' => 'in_progress',
+            'current_module_id' => $mathModule->id,
             'attempt_number' => 1,
         ]);
 
-        // Complete Math section using AttemptEngine
-        $engine = app(\App\Services\AttemptEngine::class);
-        $mathModule = Module::create([
-            'section_id' => Section::create(['test_id' => $test->id, 'name' => 'Math', 'type' => 'math', 'order' => 2])->id,
-            'title' => 'Module 1',
-            'module_number' => 1,
-            'order' => 1,
+        $rwQuestion = Question::create([
+            'stem' => 'RW question?',
+            'question_type' => 'multiple_choice',
+            'difficulty' => 'easy',
+            'section_type' => 'reading_writing',
+            'skill_domain' => 'craft_and_structure',
+            'calculator_allowed' => false,
+            'is_complete' => true,
         ]);
+        $rwModule->questions()->attach($rwQuestion->id, ['position' => 1]);
 
         $mathQuestion = Question::create([
             'stem' => 'Math question?',
@@ -254,18 +262,14 @@ class SectionOnlyAssignmentTest extends TestCase
         ]);
         $mathAnswer->forceFill(['created_at' => now()->subHours(2)])->save();
 
-        // Mock completion fields on Math attempt
-        $attemptMath->update([
-            'status' => 'completed',
-            'score_math' => 650,
-            'completed_at' => now(),
-        ]);
+        $this->mock(\App\Services\SatScoringPipeline::class, function ($mock) {
+            $mock->shouldReceive('scoreAttempt')->andReturn(['score_math' => 650]);
+        });
 
-        // Call autoMergeIfEligible via reflection or completion trigger
-        $reflection = new \ReflectionClass($engine);
-        $method = $reflection->getMethod('autoMergeIfEligible');
-        $method->setAccessible(true);
-        $result = $method->invoke($engine, $attemptMath, $test);
+        $engine = app(\App\Services\AttemptEngine::class);
+        $engine->scoreAndAdvance($attemptMath->id, $mathModule->id, false);
+
+        $result = UserTest::findOrFail($attemptRw->id);
 
         // Verify Attempt RW (the first attempt) has been upgraded to a merged full test result
         $this->assertEquals($attemptRw->id, $result->id);
@@ -300,9 +304,36 @@ class SectionOnlyAssignmentTest extends TestCase
 
         $test = Test::create([
             'title' => 'SAT Assignment Test',
-            'test_type' => 'full_length',
+            'test_type' => 'custom_test',
             'status' => 'active',
         ]);
+
+        $sectionRw = Section::create(['test_id' => $test->id, 'name' => 'RW', 'type' => 'reading_writing', 'order' => 1]);
+        $rwModule = Module::create(['section_id' => $sectionRw->id, 'title' => 'Module 1', 'module_number' => 1, 'order' => 1, 'duration_minutes' => 32]);
+        $sectionMath = Section::create(['test_id' => $test->id, 'name' => 'Math', 'type' => 'math', 'order' => 2]);
+        $mathModule = Module::create(['section_id' => $sectionMath->id, 'title' => 'Module 1', 'module_number' => 1, 'order' => 1, 'duration_minutes' => 35]);
+
+        $rwQuestion = Question::create([
+            'stem' => 'RW question 2?',
+            'question_type' => 'multiple_choice',
+            'difficulty' => 'easy',
+            'section_type' => 'reading_writing',
+            'skill_domain' => 'craft_and_structure',
+            'calculator_allowed' => false,
+            'is_complete' => true,
+        ]);
+        $rwModule->questions()->attach($rwQuestion->id, ['position' => 1]);
+
+        $mathQuestion = Question::create([
+            'stem' => 'Math question 2?',
+            'question_type' => 'multiple_choice',
+            'difficulty' => 'easy',
+            'section_type' => 'math',
+            'skill_domain' => 'algebra',
+            'calculator_allowed' => true,
+            'is_complete' => true,
+        ]);
+        $mathModule->questions()->attach($mathQuestion->id, ['position' => 1]);
 
         $assignment = Assignment::create([
             'classroom_id' => $classroom->id,
@@ -329,26 +360,29 @@ class SectionOnlyAssignmentTest extends TestCase
             'assignment_id' => $assignment->id,
             'attempt_type' => 'section',
             'section_type' => 'math',
-            'status' => 'completed',
-            'score_math' => 680,
-            'completed_at' => now(),
+            'status' => 'in_progress',
+            'current_module_id' => $mathModule->id,
         ]);
 
+        $this->mock(\App\Services\SatScoringPipeline::class, function ($mock) {
+            $mock->shouldReceive('scoreAttempt')->andReturn(['score_math' => 680]);
+        });
+
         $engine = app(\App\Services\AttemptEngine::class);
-        $reflection = new \ReflectionClass($engine);
-        $method = $reflection->getMethod('autoMergeIfEligible');
-        $method->setAccessible(true);
-        $result = $method->invoke($engine, $attemptMath, $test);
+        $engine->scoreAndAdvance($attemptMath->id, $mathModule->id, false);
+
+        $result = UserTest::findOrFail($attemptRw->id);
 
         // Merged result is Attempt RW
         $this->assertEquals($attemptRw->id, $result->id);
+        $this->assertEquals('full', $result->attempt_type);
         $this->assertEquals(1300, $result->total_score);
 
         // Assignment attempt for Math MUST still exist in database for assignment report view
         $this->assertDatabaseHas('user_tests', [
             'id' => $attemptMath->id,
             'assignment_id' => $assignment->id,
-            'score_math' => 680,
+            'status' => 'completed',
         ]);
 
         // ...but the student score list must only show the merged attempt.

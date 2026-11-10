@@ -8,7 +8,7 @@ use App\Models\Test;
 use App\Models\User;
 use App\Models\UserTest;
 use App\Models\UserTestAnswer;
-use App\Models\UserTestModuleSubmission;
+use App\Models\UserTestMergeAlias;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -170,6 +170,8 @@ class ExamSessionService
                 return $existing;
             }
 
+            abort_unless($session->canJoin(), 409, 'This exam session is not currently open.');
+
             if ($existing) {
                 // Same precedent as AttemptController::startTest's 'fresh' mode:
                 // the newly joined session wins, the stale attempt is abandoned.
@@ -244,6 +246,12 @@ class ExamSessionService
                 ]);
                 $merged++;
             }
+
+            UserTestMergeAlias::where('user_id', $guest->id)->update([
+                'user_id' => $realUser->id,
+                'guest_trial_expires_at' => null,
+                'guest_trial_absolute_expires_at' => null,
+            ]);
 
             $guest->delete();
 

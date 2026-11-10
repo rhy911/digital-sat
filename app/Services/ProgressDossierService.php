@@ -45,7 +45,7 @@ class ProgressDossierService
                 'total' => $total,
                 'rw' => (int) $attempt->score_reading_writing,
                 'math' => (int) $attempt->score_math,
-                'rollingAverage' => (int) round($attempts->slice(max(0, $index - 2), 3)->avg('total_score')),
+                'rollingAverage' => (int) round($attempts->slice(max(0, $index - 2), min(3, $index + 1))->avg('total_score')),
             ];
         })->all();
 

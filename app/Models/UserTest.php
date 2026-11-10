@@ -7,7 +7,10 @@ use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 /**
  * @property-read ?User $user
@@ -17,6 +20,7 @@ use Illuminate\Support\Carbon;
  * @property-read ?Module $currentModule
  * @property-read ?ScoreConversionSet $scoreConversionSet
  * @property-read ?User $feedbackAuthor
+ * @property-read ?UserTestMergeAlias $mergeAliasAsSource
  * @property ?Carbon $guest_trial_expires_at
  * @property ?Carbon $guest_trial_absolute_expires_at
  */
@@ -83,7 +87,7 @@ class UserTest extends Model
     {
         static::creating(function ($userTest) {
             if (empty($userTest->ulid)) {
-                $userTest->ulid = (string) \Illuminate\Support\Str::ulid();
+                $userTest->ulid = (string) Str::ulid();
             }
         });
     }
@@ -137,7 +141,7 @@ class UserTest extends Model
         $deadline = $now->copy()->addMinutes((int) config('public_trial.retention.idle_minutes', 30));
         $deadline = $deadline->min($absolute->copy()->utc());
 
-        $renewed = \Illuminate\Support\Facades\DB::table('user_tests')
+        $renewed = DB::table('user_tests')
             ->where('id', $this->id)
             ->where('is_public_trial', true)
             ->whereNull('assignment_id')
@@ -147,7 +151,7 @@ class UserTest extends Model
             ->where('guest_trial_absolute_expires_at', '>', $now)
             ->whereExists(fn ($owner) => $owner->selectRaw('1')->from('users')
                 ->whereColumn('users.id', 'user_tests.user_id')->where('users.is_guest', true))
-            ->update(['guest_trial_expires_at' => \Illuminate\Support\Facades\DB::raw(
+            ->update(['guest_trial_expires_at' => DB::raw(
                 "LEAST(guest_trial_absolute_expires_at, GREATEST(guest_trial_expires_at, '{$deadline->format('Y-m-d H:i:s')}'))"
             )]);
 
@@ -159,7 +163,7 @@ class UserTest extends Model
     }
 
     /**
-     * @param Builder<UserTest> $query
+     * @param  Builder<UserTest>  $query
      * @return Builder<UserTest>
      */
     public function scopeEligibleGuestPublicTrials(Builder $query): Builder
@@ -171,7 +175,7 @@ class UserTest extends Model
     }
 
     /**
-     * @param Builder<UserTest> $query
+     * @param  Builder<UserTest>  $query
      * @return Builder<UserTest>
      */
     public function scopeExpiredGuestPublicTrials(Builder $query): Builder
@@ -263,32 +267,32 @@ class UserTest extends Model
         return $this->hasMany(UserTestScoreRevision::class);
     }
 
+    /** @return HasOne<UserTestMergeAlias, $this> */
+    public function mergeAliasAsSource(): HasOne
+    {
+        return $this->hasOne(UserTestMergeAlias::class, 'source_user_test_id');
+    }
+
+    /** @return HasMany<UserTestMergeAlias, $this> */
+    public function mergeAliasesAsDestination(): HasMany
+    {
+        return $this->hasMany(UserTestMergeAlias::class, 'destination_user_test_id');
+    }
+
     /**
      * Scope out section attempts that have already been absorbed into a merged
-     * full attempt (see AttemptEngine::autoMergeIfEligible). The merge
-     * only deletes the leftover attempt when it is not assignment-linked, so an
-     * assignment-linked section attempt survives and would otherwise show up
-     * next to the merged score in student-facing lists.
-     */
-    /**
-     * @param Builder<UserTest> $query
+     * full attempt (see AttemptEngine::autoMergeIfEligible).
+     *
+     * @param  Builder<UserTest>  $query
      * @return Builder<UserTest>
      */
     public function scopeExcludingAbsorbedSections(Builder $query): Builder
     {
         return $query->where(function ($outer) {
             $outer->where('attempt_type', '!=', 'section')
-                ->orWhereNotExists(function ($merged) {
-                    $merged->selectRaw('1')
-                        ->from('user_tests as merged_attempt')
-                        ->whereColumn('merged_attempt.user_id', 'user_tests.user_id')
-                        ->whereColumn('merged_attempt.test_id', 'user_tests.test_id')
-                        ->whereColumn('merged_attempt.id', '!=', 'user_tests.id')
-                        ->where('merged_attempt.attempt_type', 'full')
-                        ->where('merged_attempt.status', 'completed')
-                        ->whereNotNull('merged_attempt.score_reading_writing')
-                        ->whereNotNull('merged_attempt.score_math')
-                        ->whereColumn('merged_attempt.completed_at', '>=', 'user_tests.completed_at');
+                ->orWhere(function ($section) {
+                    $section->where('attempt_type', 'section')
+                        ->whereDoesntHave('mergeAliasAsSource');
                 });
         });
     }
@@ -332,8 +336,7 @@ class UserTest extends Model
      * Mirrors the assignment-linked condition already enforced in UserTestPolicy::view.
      */
     /**
-     * @param Builder<UserTest> $query
-     * @param User $teacher
+     * @param  Builder<UserTest>  $query
      * @return Builder<UserTest>
      */
     public function scopeVisibleToTeacher(Builder $query, User $teacher): Builder

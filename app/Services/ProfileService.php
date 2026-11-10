@@ -9,8 +9,9 @@ class ProfileService
 {
     /**
      * @param  array<string, mixed>  $data
+     * @return array{user: User, mailSent: bool}
      */
-    public function updateProfile(User $user, array $data): User
+    public function updateProfile(User $user, array $data): array
     {
         $user->fill([
             'name' => $data['name'],
@@ -28,10 +29,19 @@ class ProfileService
 
         $user->save();
 
+        $mailSent = true;
         if ($user->email_verified_at === null) {
-            $user->sendEmailVerificationNotification();
+            try {
+                $user->sendEmailVerificationNotification();
+            } catch (\Throwable $mailError) {
+                $mailSent = false;
+                \Illuminate\Support\Facades\Log::warning('Verification email delivery failed after profile update.', [
+                    'user_id' => $user->id,
+                    'error' => $mailError->getMessage(),
+                ]);
+            }
         }
 
-        return $user;
+        return ['user' => $user, 'mailSent' => $mailSent];
     }
 }

@@ -118,7 +118,7 @@ class ScoringFormBuilder
 
         while ($module) {
             self::answerModule($attempt, $module, (int) $correctFor($module));
-            $result = $service->submitProgression($attempt, $module);
+            $result = $service->scoreAndAdvance($attempt->id, $module->id, false);
             if (! empty($result['test_completed'])) {
                 break;
             }

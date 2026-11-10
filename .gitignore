@@ -3,6 +3,7 @@
 .env
 .env.backup
 .env.production
+.env.testing
 .phpactor.json
 .phpunit.result.cache
 /.fleet
@@ -38,3 +39,5 @@ test_output.html
 /coverage/
 /storage/*.pdf
 /tmp/
+/playwright-report/
+/test-results/

@@ -27,10 +27,16 @@ class ProfileController extends Controller
     public function update(ProfileUpdateRequest $request): RedirectResponse
     {
         $user = $request->user();
-        $this->profileService->updateProfile($user, $request->validated());
+        $result = $this->profileService->updateProfile($user, $request->validated());
 
         if ($user->email_verified_at === null) {
-            return redirect()->route('verify.email.notice')->with('success', 'Profile updated. Please verify your new email.');
+            $mailSent = $result['mailSent'];
+            $notice = $mailSent
+                ? 'Profile updated. Please verify your new email.'
+                : 'Profile updated, but we could not deliver your verification email. Please try resending it.';
+            $flashType = $mailSent ? 'success' : 'warning';
+
+            return redirect()->route('verify.email.notice')->with($flashType, $notice);
         }
 
         return redirect()->back()->with('success', 'Profile updated successfully.');

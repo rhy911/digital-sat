@@ -134,6 +134,37 @@
 - **Acceptance limits**: Runtime and reviewed changes passed. A complete suite-wide audit ledger and equivalent before/after full-suite benchmark remain unverified; browser automation stays deferred. NPM audit passes the configured high-severity gate, with four moderate development-dependency warnings.
 - **Next**: Await push instructions; preserve the acceptance limits when reporting overall plan completion.
 
+### 13. merge-recovery-and-browser-hardening [ready-for-review]
+- **Touched scope**: `AttemptEngine`, `SubmissionController`, `AssignmentController`, `AssignmentReportService`, `UserTest`, `AnswerChoice`, `TestStructureService`, `BackfillMergeAliases`, `AttemptController`, `DigitalSatMockSeeder`, `UserTestSeeder`, `script-loader.js`, `journeys.spec.js`, `playwright.config.js`, `package.json`, `.github/workflows/ci.yml`, `UserSeeder.php`, `AuditResolutionsTest.php`, `SectionOnlyAssignmentTest.php`, `StudentHomeGuideTest.php`, `StudentHomeDiscoveryHubTest.php`, `ScoringFormBuilder.php`, `TestStructureServiceTest.php`.
+- **Uncommitted / Local-only**: Reviewed changes included in the current commit on `main`; push pending. Sibling worktree and local database backup are preserved.
+- **State**:
+  - Concurrent scoring protection: `scoreAndAdvance()` uses `lockForUpdate()` on `UserTestModuleSubmission` and `UserTestMergeAlias`, establishing current reads under owner lock. Revalidates locked attempt status (`status === 'in_progress'` required for routing, `completed` returns durable receipt) and handles concurrent deletion/merge gracefully without `ModelNotFoundException`.
+  - Pure provenance absorption: Removed chronological inference (`whereNotExists`) from `UserTest::scopeExcludingAbsorbedSections()`. Section attempts are only hidden when an explicit merge alias exists (`whereDoesntHave('mergeAliasAsSource')`). Legacy fixtures in `StudentHomeGuideTest` and `StudentHomeDiscoveryHubTest` updated with explicit `UserTestMergeAlias` provenance.
+  - Merge entry point unification: Deleted test-only `autoMergeIfEligible()` duplicate path (-48 lines) from `AttemptEngine`; auto-merging is exercised strictly through the production `scoreAndAdvance()` entry point.
+  - Strict backfill evidence verification: `BackfillMergeAliases` compares complete copied evidence: matches answer `created_at` timestamps against the source, verifies normalized submission receipts, and allows only destination-specific `redirect_url` and `results_url` diffs.
+  - Complete browser journey coverage: `tests/Browser/journeys.spec.js` covers authentic deleted-source recovery (resolves seeded alias with 200 and completed payload), practice test start, control claim, pause (409 `practice_paused` rejection), resume, module submission, async submit status polling (background queue worker), guest exam session account linking with student ownership and negative 403 access checks, teacher classroom management (creation, update, join code rotation, announcement creation with persisted DOM assertion, document link creation with persisted DOM assertion), eligible assignment launch, module completion, retry launch, and resulting Attempt assertion, authoring test builder with delayed-response out-of-order search rejection, content bulk import, release publication and immutable version restrictions (409/422), admin teacher applications approval ledger mutation on seeded applicant with state transition verification (row leaving pending ledger), score and progress analytics PDF exports with exact `%PDF` byte headers, unconditional mistake reflection mutation (`PATCH` with `conceptual_gap`) verified on reload, and delivery/recovery error feedback (forgot password success alert and retry validation feedback).
+  - CI artifact preservation: Added `Upload Playwright artifacts` step with `if: always()` in `.github/workflows/ci.yml` uploading `playwright-report/` and `test-results/`. Removed trailing blank line.
+  - Ponytail line reductions: Deleted unused `autoMergeIfEligible()` (-48 lines), combined receipt update loops using single `whereIn()` query (-6 lines), deleted redundant numeric-string key lookup (-3 lines), consolidated browser database bootstrap in `playwright.config.js` (-45 lines from `global-setup.js`), and replaced duplicate comparators with native `Collection::sortBy` (-15 lines).
+- **Env / DB Sync**:
+  - Run migration `2026_11_09_000001_create_user_test_merge_aliases_table.php` (already executed on local `digital_sat` and `sat_app_testing`).
+  - Dependencies: Run `npm ci` and `npx playwright install chromium` for browser tests.
+  - Database bootstrap: Handled automatically by `playwright.config.js` webserver (`migrate --force && db:seed --force`).
+  - Logging prerequisite: Ensure `storage/logs/` exists and is writable for `queue.log`.
+  - Deployment instructions: Run `php artisan attempts:backfill-merge-aliases {--dry-run} {--cursor=0} {--limit=100}`.
+- **Verification**:
+  - Full PHP coverage suite: 791 passed / 3,656 assertions, **80.0% line coverage** meeting the CI requirement (`php artisan test --coverage --min=80`).
+  - Probe tests (`AgyReviewSecondProbeTest`): 3 passed (6 assertions) confirming concurrent lock protection, receipt backfill rejection, and independent section visibility.
+  - Legacy absorption fixtures: `StudentHomeGuideTest` (7 passed / 36 assertions) and `StudentHomeDiscoveryHubTest` verified with explicit alias provenance.
+  - PHP Feature tests (`AuditResolutionsTest` & `SectionOnlyAssignmentTest`): 32 passed (124 assertions).
+  - Browser (Playwright): 9 passed / 9 tests on `sat_app_testing` covering the full end-to-end journey matrix.
+  - JavaScript: 40 tests passed across all suites on Node (`npm run test:coverage`).
+  - PHPStan: 0 errors across touched files and whole project (level 6).
+  - Scoped Pint: 0 formatting issues on clean touches (`vendor/bin/pint --test`).
+  - Vite: 113 modules built cleanly in 5.66s.
+- **Final review follow-up**: Correct-choice input is normalized before persistence; separator-only SPR input is rejected; readiness uses preserved or updated metadata; legacy polling without `module_id` reads the latest durable receipt; and historical backfill rejects missing snapshots or answer evidence. The browser seeder clears attempts only for its own seeded assignment, and the longer guest/PDF journey has a 60-second budget. Removed duplicate receipt/alias reads under the same owner lock and unreachable dashboard dependency retry UI (-43 lines).
+- **Follow-up verification**: Full PHP suite passed 794 tests at 80.3% line coverage. `AuditResolutionsTest`: 29 passed / 112 assertions; `SubmitStatusResilienceTest`: 13 passed / 45 assertions. Playwright passed 9/9 twice on the reused `sat_app_testing` database; JavaScript coverage: 40/40; Vite and scoped PHPStan passed. Pint passes on clean touches; the existing import/FQCN style drift in `SubmitStatusResilienceTest.php` also predates this commit. `git diff --check` is clean.
+- **Next**: Await push instructions.
+
 ## Off-Limits State
 - Pre-existing edits to engine JS/layout, shared CSS/loading screen, and practice index are preserved; branding only adjusts the shared wordmark CSS and engine exit label.
 - Sibling worktree on `codex/score-timer-production-fix` (at `417a439`) remains untouched.

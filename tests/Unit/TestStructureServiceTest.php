@@ -126,10 +126,10 @@ class TestStructureServiceTest extends TestCase
         $question->setRelation('passage', $passage);
 
         $choices = collect([
-            new AnswerChoice(['choice_letter' => 'A', 'content' => 'Option A', 'is_correct' => true]),
-            new AnswerChoice(['choice_letter' => 'B', 'content' => 'Option B', 'is_correct' => false]),
-            new AnswerChoice(['choice_letter' => 'C', 'content' => 'Option C', 'is_correct' => false]),
-            new AnswerChoice(['choice_letter' => 'D', 'content' => 'Option D', 'is_correct' => false]),
+            new AnswerChoice(['label' => 'A', 'content' => 'Option A', 'is_correct' => true]),
+            new AnswerChoice(['label' => 'B', 'content' => 'Option B', 'is_correct' => false]),
+            new AnswerChoice(['label' => 'C', 'content' => 'Option C', 'is_correct' => false]),
+            new AnswerChoice(['label' => 'D', 'content' => 'Option D', 'is_correct' => false]),
         ]);
         $question->setRelation('answerChoices', $choices);
 

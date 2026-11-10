@@ -6,6 +6,7 @@ use App\Http\Middleware\RecordHomeOpening;
 use App\Models\Test;
 use App\Models\User;
 use App\Models\UserTest;
+use App\Models\UserTestMergeAlias;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
@@ -64,7 +65,15 @@ class StudentHomeGuideTest extends TestCase
         $preview = $this->attempt($student);
         $preview->test->update(['title' => 'Test Preview']);
         $absorbed = $this->attempt($student, ['attempt_type' => 'section', 'section_type' => 'math']);
-        UserTest::create(['user_id' => $student->id, 'test_id' => $absorbed->test_id, 'status' => 'completed', 'attempt_type' => 'full', 'score_math' => 600, 'score_reading_writing' => 600, 'completed_at' => now()->addMinute()]);
+        $full = UserTest::create(['user_id' => $student->id, 'test_id' => $absorbed->test_id, 'status' => 'completed', 'attempt_type' => 'full', 'score_math' => 600, 'score_reading_writing' => 600, 'completed_at' => now()->addMinute()]);
+        UserTestMergeAlias::create([
+            'source_user_test_id' => $absorbed->id,
+            'source_ulid' => $absorbed->ulid,
+            'user_id' => $student->id,
+            'destination_user_test_id' => $full->id,
+            'terminal_module_id' => 1,
+            'receipts' => [],
+        ]);
         foreach ([$foreign, $active, $preview, $absorbed] as $attempt) $this->opening($student, 'student.scores.show', ['userTest' => $attempt]);
         $this->opening($student, 'student.scores.export-pdf', ['userTest' => $own]);
         $this->opening($student, 'student.scores.show', ['userTest' => $own], 403);

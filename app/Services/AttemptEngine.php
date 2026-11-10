@@ -2,18 +2,21 @@
 
 namespace App\Services;
 
+use App\Jobs\ScoreModuleJob;
 use App\Models\Module;
 use App\Models\Question;
 use App\Models\Section;
 use App\Models\Test;
+use App\Models\User;
 use App\Models\UserTest;
 use App\Models\UserTestAnswer;
+use App\Models\UserTestMergeAlias;
 use App\Models\UserTestModuleSubmission;
 use Carbon\CarbonInterface;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -290,6 +293,7 @@ class AttemptEngine
     {
         if ($this->hasActiveControllerLease($attempt)) {
             $this->pausePracticeClock($attempt, $module);
+
             return;
         }
 
@@ -523,7 +527,6 @@ class AttemptEngine
         ])->save();
     }
 
-
     /**
      * @param  array<string, mixed>  $result
      */
@@ -679,7 +682,41 @@ class AttemptEngine
         }
         $attempt = $query->first();
 
-        if (! $attempt || ($attempt->status !== 'in_progress' && ! $allowReceipt)) {
+        if (! $attempt) {
+            if ($allowReceipt) {
+                $alias = UserTestMergeAlias::where('source_user_test_id', $userTestId)->first();
+                if ($alias) {
+                    $isOwner = $userId !== null && (int) $alias->user_id === (int) $userId;
+                    $isAdmin = false;
+                    if ($userId !== null) {
+                        $user = User::find($userId);
+                        $isAdmin = $user && $user->role === 'admin';
+                    }
+                    if ($userId !== null && ! $isOwner && ! $isAdmin) {
+                        throw new AuthorizationException('This test attempt is no longer available.');
+                    }
+                    abort_if($alias->isGuestTrialExpired(), 410, 'This guest practice trial has expired.');
+
+                    $receipts = (array) $alias->receipts;
+                    if (isset($receipts[$moduleId])) {
+                        $module = Module::with(['section.test', 'questions'])->findOrFail($moduleId);
+                        $syntheticAttempt = new UserTest;
+                        $syntheticAttempt->id = $alias->source_user_test_id;
+                        $syntheticAttempt->ulid = $alias->source_ulid;
+                        $syntheticAttempt->user_id = $alias->user_id;
+                        $syntheticAttempt->test_id = (int) ($module->section ? $module->section->test_id : 0);
+                        $syntheticAttempt->status = 'completed';
+                        $syntheticAttempt->exists = false;
+
+                        return [$syntheticAttempt, $module];
+                    }
+                }
+            }
+
+            throw new AuthorizationException('This test attempt is no longer available.');
+        }
+
+        if ($attempt->status !== 'in_progress' && ! $allowReceipt) {
             throw new AuthorizationException('This test attempt is no longer available.');
         }
         abort_if($attempt->isGuestTrialExpired(), 410, 'This guest practice trial has expired.');
@@ -910,20 +947,41 @@ class AttemptEngine
      */
     public function readyResultFor(int $attemptId, int $wantedModuleId): ?array
     {
-        $result = Cache::get("scoring_result_{$attemptId}");
+        try {
+            $receiptQuery = UserTestModuleSubmission::where('user_test_id', $attemptId);
+            if ($wantedModuleId > 0) {
+                $receiptQuery->where('module_id', $wantedModuleId);
+            } else {
+                $receiptQuery->latest('id');
+            }
+            $receiptResult = $receiptQuery->value('result');
 
-        if (is_array($result) && (! isset($result['scored_module_id']) || (int) $result['scored_module_id'] === $wantedModuleId || $wantedModuleId <= 0)) {
-            return $result;
+            if (is_array($receiptResult) && ! isset($receiptResult['error'])) {
+                return $receiptResult;
+            }
+        } catch (\Throwable) {
         }
 
         if ($wantedModuleId > 0) {
-            $receiptResult = UserTestModuleSubmission::where('user_test_id', $attemptId)
-                ->where('module_id', $wantedModuleId)
-                ->value('result');
-
-            if (is_array($receiptResult)) {
-                return $receiptResult;
+            try {
+                $alias = UserTestMergeAlias::where('source_user_test_id', $attemptId)->first();
+                if ($alias && ! empty($alias->receipts)) {
+                    $receipt = $alias->receipts[$wantedModuleId] ?? null;
+                    if (is_array($receipt) && ! isset($receipt['error'])) {
+                        return $receipt;
+                    }
+                }
+            } catch (\Throwable) {
             }
+        }
+
+        try {
+            $result = Cache::get("scoring_result_{$attemptId}");
+
+            if (is_array($result) && (! isset($result['scored_module_id']) || (int) $result['scored_module_id'] === $wantedModuleId || $wantedModuleId <= 0)) {
+                return $result;
+            }
+        } catch (\Throwable) {
         }
 
         return null;
@@ -944,6 +1002,14 @@ class AttemptEngine
     ): array {
         $attemptId = (int) $attempt->id;
         $moduleId = (int) $module->id;
+
+        $alias = UserTestMergeAlias::where('source_user_test_id', $attemptId)->first();
+        if ($alias && ! empty($alias->receipts)) {
+            $receipt = $alias->receipts[$moduleId] ?? null;
+            if ($receipt !== null) {
+                return ['status' => 'completed', 'result' => $receipt];
+            }
+        }
 
         $lockKey = "module_submit_lock_{$attemptId}_{$moduleId}";
         $lock = Cache::lock($lockKey, (int) config('scoring.lock_ttl'));
@@ -1004,6 +1070,16 @@ class AttemptEngine
                     ]);
 
                     throw new ConflictHttpException('This submission is stale because the attempt has already progressed.');
+                }
+
+                $alias = UserTestMergeAlias::where('source_user_test_id', $lockedAttempt->id)->first();
+                if ($alias) {
+                    if (isset($alias->receipts[$module->id])) {
+                        return ['status' => 'completed', 'result' => $alias->receipts[$module->id]];
+                    }
+                    if ((int) $alias->terminal_module_id === (int) $module->id && ! empty($alias->receipts)) {
+                        return ['status' => 'completed', 'result' => reset($alias->receipts)];
+                    }
                 }
 
                 if ($lockedAttempt->status !== 'in_progress') {
@@ -1084,7 +1160,7 @@ class AttemptEngine
                 }
             }
 
-            \App\Jobs\ScoreModuleJob::dispatch(
+            ScoreModuleJob::dispatch(
                 $outcome['user_test_id'],
                 $outcome['module_id'],
                 $outcome['section_id'],
@@ -1109,13 +1185,11 @@ class AttemptEngine
         }
     }
 
-
-
     /**
      * Score a submitted module, advance the attempt, and record the outcome.
      *
-     * Shared between the inline path in submit() and ScoreModuleJob so both
-     * write identical receipts and cached outcomes.
+     * Progression, finalization, merging, receipt persistence, and source deletion
+     * are atomic in one transaction with locks acquired in ascending order.
      *
      * @return array<string, mixed>
      */
@@ -1124,78 +1198,244 @@ class AttemptEngine
         $cacheKey = "scoring_result_{$userTestId}";
         $resultTtl = (int) config('scoring.result_ttl', 900);
 
-        $userTest = UserTest::findOrFail($userTestId);
-        $module = Module::findOrFail($moduleId);
+        // Check durable receipts before mutation. Replays return the recorded outcome without recalculating scores or resetting clocks.
+        try {
+            $durable = $this->readyResultFor($userTestId, $moduleId);
+            if ($durable !== null && ! isset($durable['error'])) {
+                try {
+                    Cache::put($cacheKey, $durable, $resultTtl);
+                    Cache::forget(self::submitMarkerKey($userTestId, $moduleId));
+                } catch (\Throwable) {
+                }
 
-        $result = $this->submitProgression($userTest, $module);
-        $result['timed_out'] = $timedOut;
-        $result['scored_module_id'] = $moduleId;
-
-        if (! empty($result['is_section_break'])) {
-            $breakDurationSeconds = (int) ($result['break_duration_seconds'] ?? 600);
-            $breakAnchor = ($timedOut && $startNextAt) ? $startNextAt->copy() : now();
-            $breakEndsAt = $breakAnchor->copy()->addSeconds($breakDurationSeconds);
-            $result['break_ends_at'] = $breakEndsAt->toIso8601String();
-            $result['remaining_break_seconds'] = max(0, (int) ceil($breakEndsAt->getTimestamp() - now()->getTimestamp()));
-            if ($userTest->runsOnChainedClock()) {
-                $startNextAt = $breakEndsAt;
+                return $durable;
             }
+        } catch (\Throwable) {
         }
 
-        if (! isset($result['error'])) {
-            $result = $this->advanceAndRecord($userTestId, $moduleId, $result, $startNextAt);
-        }
+        // Single transaction for progression, finalization, merging, receipt persistence, and source deletion.
+        $result = DB::transaction(function () use ($userTestId, $moduleId, $timedOut, $startNextAt) {
+            $ownerId = DB::table('user_tests')->where('id', $userTestId)->value('user_id');
+            if (! $ownerId) {
+                $alias = UserTestMergeAlias::where('source_user_test_id', $userTestId)->lockForUpdate()->first();
+                if ($alias && ! empty($alias->receipts)) {
+                    $receipt = $alias->receipts[$moduleId] ?? null;
+                    if ($receipt !== null) {
+                        return $receipt;
+                    }
+                }
 
-        Cache::put($cacheKey, $result, $resultTtl);
-        Cache::forget(self::submitMarkerKey($userTestId, $moduleId));
+                throw new \RuntimeException('Test attempt not found.');
+            }
 
-        return $result;
-    }
+            // Acquire owner lock first
+            User::withTrashed()->whereKey($ownerId)->lockForUpdate()->first();
 
-    /**
-     * Persist the routing decision and a submission receipt. If a duplicate
-     * request raced this one and already recorded a receipt for this module, fall
-     * back to that receipt's result instead of erroring.
-     *
-     * @param  array<string, mixed>  $result
-     * @return array<string, mixed>
-     */
-    private function advanceAndRecord(int $userTestId, int $moduleId, array $result, ?CarbonInterface $startNextAt = null): array
-    {
-        return DB::transaction(function () use ($userTestId, $moduleId, $result, $startNextAt) {
+            // Re-check durable receipt under lock using current reads
             $existing = UserTestModuleSubmission::where('user_test_id', $userTestId)
                 ->where('module_id', $moduleId)
+                ->lockForUpdate()
                 ->first();
-
             if ($existing) {
                 return $existing->result;
             }
 
-            $userTest = UserTest::where('id', $userTestId)->lockForUpdate()->first();
+            $alias = UserTestMergeAlias::where('source_user_test_id', $userTestId)
+                ->lockForUpdate()
+                ->first();
+            if ($alias && ! empty($alias->receipts)) {
+                $receipt = $alias->receipts[$moduleId] ?? null;
+                if ($receipt !== null) {
+                    return $receipt;
+                }
+            }
 
+            $userTest = UserTest::where('id', $userTestId)->lockForUpdate()->first();
             if (! $userTest) {
+                $alias = UserTestMergeAlias::where('source_user_test_id', $userTestId)->lockForUpdate()->first();
+                if ($alias && ! empty($alias->receipts)) {
+                    $receipt = $alias->receipts[$moduleId] ?? null;
+                    if ($receipt !== null) {
+                        return $receipt;
+                    }
+                }
+
+                throw new \RuntimeException('Test attempt not found.');
+            }
+
+            $oppositeId = null;
+            if ($userTest->attempt_type === 'section' && $userTest->section_type) {
+                $oppositeSectionType = $userTest->section_type === 'reading_writing' ? 'math' : 'reading_writing';
+                $oppositeId = UserTest::where('user_id', $userTest->user_id)
+                    ->where('test_id', $userTest->test_id)
+                    ->where('attempt_type', 'section')
+                    ->where('section_type', $oppositeSectionType)
+                    ->where('status', 'completed')
+                    ->where('id', '!=', $userTest->id)
+                    ->whereDoesntHave('mergeAliasAsSource')
+                    ->latest('completed_at')
+                    ->lockForUpdate()
+                    ->value('id');
+            }
+
+            $opposite = null;
+            if ($oppositeId) {
+                $opposite = UserTest::where('id', $oppositeId)->lockForUpdate()->first();
+            }
+
+            $attempt = $userTest;
+
+            if ($attempt->status === 'completed') {
+                $latest = UserTestModuleSubmission::where('user_test_id', $attempt->id)
+                    ->latest('id')
+                    ->lockForUpdate()
+                    ->value('result');
+                if ($latest !== null) {
+                    return $latest;
+                }
+
+                return ['status' => 'success', 'test_completed' => true] + $this->completionDestination($attempt);
+            }
+
+            if ($attempt->status !== 'in_progress') {
+                throw new AuthorizationException('This test attempt is no longer available.');
+            }
+
+            $module = Module::findOrFail($moduleId);
+            $test = Test::with(['sections.modules.questions' => fn ($query) => $query->select([
+                'questions.id',
+                'questions.is_pretest',
+                'questions.irt_a',
+                'questions.irt_b',
+                'questions.irt_c',
+            ])])->findOrFail($attempt->test_id);
+
+            $shape = $this->structures->validate($test);
+            $section = $shape['sections']->first(fn ($candidate) => $candidate->modules->contains('id', $module->id));
+            if (! $section) {
+                throw new \RuntimeException('Submitted module is outside the validated test structure.');
+            }
+
+            $flow = $shape['flows']->get($section->id);
+            $result = null;
+
+            if ($flow === TestStructureService::FLOW_ADAPTIVE && (int) $module->module_number === 1) {
+                $result = $this->routeAdaptive($attempt, $test, $section, $module);
+            } elseif ($flow === TestStructureService::FLOW_LINEAR) {
+                $modules = $this->structures->orderedModules($section);
+                $index = $modules->search(fn ($m) => (int) $m->id === (int) $module->id);
+                if ($index !== false && $modules->has($index + 1)) {
+                    $result = $this->nextModuleResult($modules->get($index + 1), 'Moving to the next module.');
+                }
+            }
+
+            $isTestCompleted = false;
+            $isSectionCompleted = false;
+
+            if ($result === null) {
+                if ($attempt->attempt_type === 'section') {
+                    $isSectionCompleted = true;
+                    $isTestCompleted = true;
+                } else {
+                    $nextSection = $shape['sections']->first(fn ($candidate) => (int) $candidate->order > (int) $section->order);
+                    if ($nextSection) {
+                        $next = $this->structures->orderedModules($nextSection)->first();
+                        $breakMinutes = (int) $test->break_duration_minutes;
+                        $breakDurationSeconds = max(0, $breakMinutes * 60);
+
+                        $result = $this->nextModuleResult(
+                            $next,
+                            'Section completed. Moving to the next section.',
+                            isSectionBreak: true,
+                            breakDurationSeconds: $breakDurationSeconds
+                        );
+                    } else {
+                        $isTestCompleted = true;
+                    }
+                }
+            }
+
+            if ($result === null) {
+                $result = [];
+            }
+
+            $result['timed_out'] = $timedOut;
+            $result['scored_module_id'] = $moduleId;
+
+            if (! empty($result['is_section_break'])) {
+                $breakDurationSeconds = (int) ($result['break_duration_seconds'] ?? 600);
+                $breakAnchor = ($timedOut && $startNextAt) ? $startNextAt->copy() : now();
+                $breakEndsAt = $breakAnchor->copy()->addSeconds($breakDurationSeconds);
+                $result['break_ends_at'] = $breakEndsAt->toIso8601String();
+                $result['remaining_break_seconds'] = max(0, (int) ceil($breakEndsAt->getTimestamp() - now()->getTimestamp()));
+                if ($attempt->runsOnChainedClock()) {
+                    $startNextAt = $breakEndsAt;
+                }
+            }
+
+            if ($isTestCompleted) {
+                $this->finalize($attempt, $test);
+                $result['status'] = 'success';
+                $result['test_completed'] = true;
+                $result['message'] = $isSectionCompleted ? 'Section completed.' : 'Test completed.';
+
+                try {
+                    UserTestModuleSubmission::create([
+                        'user_test_id' => $attempt->id,
+                        'module_id' => $moduleId,
+                        'issued_next_module_id' => null,
+                        'result' => $result + $this->completionDestination($attempt),
+                        'submitted_at' => now(),
+                    ]);
+                } catch (UniqueConstraintViolationException) {
+                }
+
+                $destinationAttempt = $attempt;
+
+                if ($isSectionCompleted && $opposite && $opposite->status === 'completed' && $opposite->attempt_type === 'section'
+                    && ! UserTestMergeAlias::where('source_user_test_id', $opposite->id)->lockForUpdate()->exists()
+                    && ! UserTestMergeAlias::where('source_user_test_id', $attempt->id)->lockForUpdate()->exists()) {
+                    $destinationAttempt = $this->mergeSectionAttempts($attempt, $opposite, $test);
+                }
+
+                $result += $this->completionDestination($destinationAttempt);
+
+                if ($attempt->exists) {
+                    UserTestModuleSubmission::where('user_test_id', $attempt->id)
+                        ->where('module_id', $moduleId)
+                        ->update(['result' => $result]);
+                }
+
                 return $result;
             }
 
-            $nextModule = $this->advance($userTest, $result, $startNextAt);
-
+            $nextModule = $this->advance($attempt, $result, $startNextAt);
             try {
                 UserTestModuleSubmission::create([
-                    'user_test_id' => $userTestId,
+                    'user_test_id' => $attempt->id,
                     'module_id' => $moduleId,
                     'issued_next_module_id' => $nextModule?->id,
                     'result' => $result,
                     'submitted_at' => now(),
                 ]);
             } catch (UniqueConstraintViolationException) {
-                return UserTestModuleSubmission::where('user_test_id', $userTestId)
-                    ->where('module_id', $moduleId)
-                    ->first()
-                    ->result;
             }
 
             return $result;
         });
+
+        // Publish cache results after commit; cache failures cannot override durable success.
+        try {
+            Cache::put($cacheKey, $result, $resultTtl);
+        } catch (\Throwable $e) {
+            Log::warning('Failed to cache scoring result', ['error' => $e->getMessage()]);
+        }
+        try {
+            Cache::forget(self::submitMarkerKey($userTestId, $moduleId));
+        } catch (\Throwable) {
+        }
+
+        return $result;
     }
 
     /**
@@ -1213,6 +1453,11 @@ class AttemptEngine
             'exception' => $e,
         ]);
 
+        $durable = $this->readyResultFor($userTestId, $moduleId);
+        if ($durable !== null && ! isset($durable['error'])) {
+            return $durable;
+        }
+
         $payload = [
             'status' => 'error',
             'error' => 'Server error during submission.',
@@ -1220,8 +1465,14 @@ class AttemptEngine
             'scored_module_id' => $moduleId,
         ];
 
-        Cache::put("scoring_result_{$userTestId}", $payload, (int) config('scoring.result_ttl', 900));
-        Cache::forget(self::submitMarkerKey($userTestId, $moduleId));
+        try {
+            Cache::put("scoring_result_{$userTestId}", $payload, (int) config('scoring.result_ttl', 900));
+        } catch (\Throwable) {
+        }
+        try {
+            Cache::forget(self::submitMarkerKey($userTestId, $moduleId));
+        } catch (\Throwable) {
+        }
 
         return $payload;
     }
@@ -1344,9 +1595,9 @@ class AttemptEngine
      * Candidate attempts for a cascade sweep: running attempts with chained clocks
      * that have an active module with a started clock.
      *
-     * @return \Illuminate\Database\Eloquent\Builder<UserTest>
+     * @return Builder<UserTest>
      */
-    public function candidateCascadeAttemptsQuery(): \Illuminate\Database\Eloquent\Builder
+    public function candidateCascadeAttemptsQuery(): Builder
     {
         return UserTest::query()
             ->where(fn ($q) => $q->whereNotNull('assignment_id')->orWhereNotNull('exam_session_id'))
@@ -1358,47 +1609,6 @@ class AttemptEngine
     // ==========================================
     // Progression & Adaptive Routing
     // ==========================================
-
-    /**
-     * @return array<string, mixed>
-     */
-    public function submitProgression(UserTest $attempt, Module $submitted): array
-    {
-        // Only counts and IRT parameters are ever read off this relation:
-        // TestStructureService::validate() counts questions, and
-        // validateAdaptiveMeasurement() reads is_pretest + irt_a/b/c.
-        // Selecting whole rows pulled every question `stem` in the test (~162
-        // LONGTEXT rows on an adaptive full-length) on EVERY module submit.
-        // TestStructureService uses loadMissing(), so it will not refetch — these
-        // columns must stay present or that validation silently misbehaves.
-        $test = Test::with(['sections.modules.questions' => fn ($query) => $query->select([
-            'questions.id',
-            'questions.is_pretest',
-            'questions.irt_a',
-            'questions.irt_b',
-            'questions.irt_c',
-        ])])->findOrFail($attempt->test_id);
-        $shape = $this->structures->validate($test);
-        $section = $shape['sections']->first(fn ($candidate) => $candidate->modules->contains('id', $submitted->id));
-        if (! $section) {
-            throw new \RuntimeException('Submitted module is outside the validated test structure.');
-        }
-
-        $flow = $shape['flows']->get($section->id);
-        if ($flow === TestStructureService::FLOW_ADAPTIVE && (int) $submitted->module_number === 1) {
-            return $this->routeAdaptive($attempt, $test, $section, $submitted);
-        }
-
-        if ($flow === TestStructureService::FLOW_LINEAR) {
-            $modules = $this->structures->orderedModules($section);
-            $index = $modules->search(fn ($module) => (int) $module->id === (int) $submitted->id);
-            if ($index !== false && $modules->has($index + 1)) {
-                return $this->nextModuleResult($modules->get($index + 1), 'Moving to the next module.');
-            }
-        }
-
-        return $this->advanceSectionOrComplete($attempt, $test, $section, $shape['sections']);
-    }
 
     /**
      * @return array<string, mixed>
@@ -1428,47 +1638,6 @@ class AttemptEngine
         }
 
         return $result;
-    }
-
-    /**
-     * @param  \Illuminate\Support\Collection<int, Section>  $sections
-     * @return array<string, mixed>
-     */
-    protected function advanceSectionOrComplete(UserTest $attempt, Test $test, Section $section, Collection $sections): array
-    {
-        if ($attempt->attempt_type === 'section') {
-            $this->finalize($attempt, $test);
-            $finalAttempt = $this->autoMergeIfEligible($attempt, $test);
-
-            return [
-                'status' => 'success',
-                'test_completed' => true,
-                'message' => 'Section completed.',
-            ] + $this->completionDestination($finalAttempt);
-        }
-
-        $nextSection = $sections->first(fn ($candidate) => (int) $candidate->order > (int) $section->order);
-        if ($nextSection) {
-            $next = $this->structures->orderedModules($nextSection)->first();
-
-            $breakMinutes = (int) $test->break_duration_minutes;
-            $breakDurationSeconds = max(0, $breakMinutes * 60);
-
-            return $this->nextModuleResult(
-                $next,
-                'Section completed. Moving to the next section.',
-                isSectionBreak: true,
-                breakDurationSeconds: $breakDurationSeconds
-            );
-        }
-
-        $this->finalize($attempt, $test);
-
-        return [
-            'status' => 'success',
-            'test_completed' => true,
-            'message' => 'Test completed.',
-        ] + $this->completionDestination($attempt);
     }
 
     /**
@@ -1516,140 +1685,142 @@ class AttemptEngine
         return $result;
     }
 
-    protected function autoMergeIfEligible(UserTest $attempt, Test $test): UserTest
+    protected function mergeSectionAttempts(UserTest $attempt, UserTest $opposite, Test $test): UserTest
     {
-        if ($attempt->attempt_type !== 'section' || ! $attempt->section_type) {
-            return $attempt;
-        }
-
-        $oppositeSectionType = $attempt->section_type === 'reading_writing' ? 'math' : 'reading_writing';
-
-        $oppositeAttempt = UserTest::where('user_id', $attempt->user_id)
-            ->where('test_id', $attempt->test_id)
-            ->where('attempt_type', 'section')
-            ->where('section_type', $oppositeSectionType)
-            ->where('status', 'completed')
-            ->where('id', '!=', $attempt->id)
-            ->latest('completed_at')
-            ->first();
-
-        if (! $oppositeAttempt) {
-            return $attempt;
-        }
-
-        $firstAttempt = ($attempt->completed_at && $oppositeAttempt->completed_at && $attempt->completed_at->lt($oppositeAttempt->completed_at))
+        $first = ($attempt->completed_at && $opposite->completed_at && $attempt->completed_at->lt($opposite->completed_at))
             ? $attempt
-            : $oppositeAttempt;
-        $secondAttempt = $firstAttempt->id === $attempt->id ? $oppositeAttempt : $attempt;
+            : $opposite;
+        $second = $first->id === $attempt->id ? $opposite : $attempt;
 
-        return DB::transaction(function () use ($firstAttempt, $secondAttempt, $test) {
-            $first = UserTest::where('id', $firstAttempt->id)->lockForUpdate()->first();
-            $second = UserTest::where('id', $secondAttempt->id)->lockForUpdate()->first();
+        $rwAttempt = $first->section_type === 'reading_writing' ? $first : $second;
+        $mathAttempt = $first->section_type === 'math' ? $first : $second;
 
-            if (! $first || ! $second) {
-                return $firstAttempt;
+        $rwScore = $rwAttempt->score_reading_writing;
+        $mathScore = $mathAttempt->score_math;
+
+        $totalScore = ($rwScore !== null && $mathScore !== null) ? ($rwScore + $mathScore) : null;
+        $totalLower = null;
+        $totalUpper = null;
+
+        if ($test->test_type === Test::TYPE_ADAPTIVE_FULL) {
+            $range = $this->pipeline->combinedTotalRange($rwAttempt, $mathAttempt, $totalScore);
+            $totalLower = $range['lower'];
+            $totalUpper = $range['upper'];
+        }
+
+        $existingAnswerKeys = UserTestAnswer::where('user_test_id', $first->id)
+            ->get(['module_id', 'question_id'])
+            ->map(fn ($answer) => $answer->module_id.':'.$answer->question_id)
+            ->flip();
+
+        $answerRows = [];
+        foreach (UserTestAnswer::where('user_test_id', $second->id)->cursor() as $ans) {
+            if ($existingAnswerKeys->has($ans->module_id.':'.$ans->question_id)) {
+                continue;
             }
 
-            $rwAttempt = $first->section_type === 'reading_writing' ? $first : $second;
-            $mathAttempt = $first->section_type === 'math' ? $first : $second;
+            $answerRows[] = [
+                'user_test_id' => $first->id,
+                'module_id' => $ans->module_id,
+                'question_id' => $ans->question_id,
+                'selected_answer' => $ans->selected_answer,
+                'is_correct' => $ans->is_correct,
+                'time_spent' => $ans->time_spent,
+                'question_snapshot' => $ans->getRawOriginal('question_snapshot'),
+                'created_at' => $ans->created_at,
+                'updated_at' => $ans->updated_at,
+            ];
+        }
 
-            $rwScore = $rwAttempt->score_reading_writing;
-            $mathScore = $mathAttempt->score_math;
+        foreach (array_chunk($answerRows, 200) as $chunk) {
+            UserTestAnswer::insert($chunk);
+        }
 
-            $totalScore = ($rwScore !== null && $mathScore !== null) ? ($rwScore + $mathScore) : null;
-            $totalLower = null;
-            $totalUpper = null;
+        $first->forceFill([
+            'attempt_type' => 'full',
+            'section_type' => null,
+            'score_reading_writing' => $rwAttempt->score_reading_writing,
+            'score_reading_writing_lower' => $rwAttempt->score_reading_writing_lower,
+            'score_reading_writing_upper' => $rwAttempt->score_reading_writing_upper,
+            'score_math' => $mathAttempt->score_math,
+            'score_math_lower' => $mathAttempt->score_math_lower,
+            'score_math_upper' => $mathAttempt->score_math_upper,
+            'total_score' => $totalScore,
+            'total_score_lower' => $totalLower,
+            'total_score_upper' => $totalUpper,
+            'rw_theta' => $rwAttempt->rw_theta,
+            'math_theta' => $mathAttempt->math_theta,
+            'rw_theta_se' => $rwAttempt->rw_theta_se,
+            'math_theta_se' => $mathAttempt->math_theta_se,
+            'rw_m2_path' => $rwAttempt->rw_m2_path,
+            'math_m2_path' => $mathAttempt->math_m2_path,
+            'scoring_method' => $rwAttempt->scoring_method ?? $mathAttempt->scoring_method,
+            'score_conversion_set_id' => $rwAttempt->score_conversion_set_id ?? $mathAttempt->score_conversion_set_id,
+            'score_conversion_version' => $rwAttempt->score_conversion_version ?? $mathAttempt->score_conversion_version,
+            'score_estimate_kind' => $rwAttempt->score_estimate_kind ?? $mathAttempt->score_estimate_kind,
+            'completed_at' => now(),
+        ])->save();
 
-            if ($test->test_type === Test::TYPE_ADAPTIVE_FULL) {
-                $range = $this->pipeline->combinedTotalRange($rwAttempt, $mathAttempt, $totalScore);
-                $totalLower = $range['lower'];
-                $totalUpper = $range['upper'];
+        $canonicalDestination = $this->completionDestination($first);
+        foreach (UserTestModuleSubmission::whereIn('user_test_id', [$first->id, $second->id])->get() as $sub) {
+            $subResult = $sub->result;
+            if (! empty($subResult['test_completed']) || isset($subResult['results_url'])) {
+                $sub->update(['result' => array_merge($subResult, $canonicalDestination)]);
+            }
+        }
+
+        $existingSubmissionModuleIds = UserTestModuleSubmission::where('user_test_id', $first->id)
+            ->pluck('module_id')
+            ->flip();
+
+        $submissionRows = [];
+        foreach (UserTestModuleSubmission::where('user_test_id', $second->id)->cursor() as $sub) {
+            if ($existingSubmissionModuleIds->has($sub->module_id)) {
+                continue;
             }
 
-            $existingAnswerKeys = UserTestAnswer::where('user_test_id', $first->id)
-                ->get(['module_id', 'question_id'])
-                ->map(fn ($answer) => $answer->module_id.':'.$answer->question_id)
-                ->flip();
+            $submissionRows[] = [
+                'user_test_id' => $first->id,
+                'module_id' => $sub->module_id,
+                'issued_next_module_id' => $sub->issued_next_module_id,
+                'result' => $sub->getRawOriginal('result'),
+                'submitted_at' => $sub->submitted_at,
+                'created_at' => $sub->created_at,
+                'updated_at' => $sub->updated_at,
+            ];
+        }
 
-            $answerRows = [];
-            foreach (UserTestAnswer::where('user_test_id', $second->id)->cursor() as $ans) {
-                if ($existingAnswerKeys->has($ans->module_id.':'.$ans->question_id)) {
-                    continue;
-                }
+        foreach (array_chunk($submissionRows, 200) as $chunk) {
+            UserTestModuleSubmission::insert($chunk);
+        }
 
-                $answerRows[] = [
-                    'user_test_id' => $first->id,
-                    'module_id' => $ans->module_id,
-                    'question_id' => $ans->question_id,
-                    'selected_answer' => $ans->selected_answer,
-                    'is_correct' => $ans->is_correct,
-                    'time_spent' => $ans->time_spent,
-                    'question_snapshot' => $ans->getRawOriginal('question_snapshot'),
-                    'created_at' => $ans->created_at,
-                    'updated_at' => $ans->updated_at,
-                ];
-            }
+        $secondReceipts = UserTestModuleSubmission::where('user_test_id', $second->id)
+            ->pluck('result', 'module_id')
+            ->all();
 
-            foreach (array_chunk($answerRows, 200) as $chunk) {
-                UserTestAnswer::insert($chunk);
-            }
+        $secondTerminalModuleId = UserTestModuleSubmission::where('user_test_id', $second->id)
+            ->latest('id')
+            ->value('module_id') ?? 0;
 
-            $existingSubmissionModuleIds = UserTestModuleSubmission::where('user_test_id', $first->id)
-                ->pluck('module_id')
-                ->flip();
+        UserTestMergeAlias::updateOrCreate(
+            ['source_user_test_id' => $second->id],
+            [
+                'source_ulid' => $second->ulid,
+                'user_id' => $second->user_id,
+                'destination_user_test_id' => $first->id,
+                'terminal_module_id' => (int) $secondTerminalModuleId,
+                'receipts' => $secondReceipts,
+                'exam_session_id' => $second->exam_session_id,
+                'guest_trial_expires_at' => $second->guest_trial_expires_at,
+                'guest_trial_absolute_expires_at' => $second->guest_trial_absolute_expires_at,
+            ]
+        );
 
-            $submissionRows = [];
-            foreach (UserTestModuleSubmission::where('user_test_id', $second->id)->cursor() as $sub) {
-                if ($existingSubmissionModuleIds->has($sub->module_id)) {
-                    continue;
-                }
+        if (! $second->assignment_id) {
+            $second->delete();
+        }
 
-                $submissionRows[] = [
-                    'user_test_id' => $first->id,
-                    'module_id' => $sub->module_id,
-                    'issued_next_module_id' => $sub->issued_next_module_id,
-                    'result' => $sub->getRawOriginal('result'),
-                    'submitted_at' => $sub->submitted_at,
-                    'created_at' => $sub->created_at,
-                    'updated_at' => $sub->updated_at,
-                ];
-            }
-
-            foreach (array_chunk($submissionRows, 200) as $chunk) {
-                UserTestModuleSubmission::insert($chunk);
-            }
-
-            $first->forceFill([
-                'attempt_type' => 'full',
-                'section_type' => null,
-                'score_reading_writing' => $rwAttempt->score_reading_writing,
-                'score_reading_writing_lower' => $rwAttempt->score_reading_writing_lower,
-                'score_reading_writing_upper' => $rwAttempt->score_reading_writing_upper,
-                'score_math' => $mathAttempt->score_math,
-                'score_math_lower' => $mathAttempt->score_math_lower,
-                'score_math_upper' => $mathAttempt->score_math_upper,
-                'total_score' => $totalScore,
-                'total_score_lower' => $totalLower,
-                'total_score_upper' => $totalUpper,
-                'rw_theta' => $rwAttempt->rw_theta,
-                'math_theta' => $mathAttempt->math_theta,
-                'rw_theta_se' => $rwAttempt->rw_theta_se,
-                'math_theta_se' => $mathAttempt->math_theta_se,
-                'rw_m2_path' => $rwAttempt->rw_m2_path,
-                'math_m2_path' => $mathAttempt->math_m2_path,
-                'scoring_method' => $rwAttempt->scoring_method ?? $mathAttempt->scoring_method,
-                'score_conversion_set_id' => $rwAttempt->score_conversion_set_id ?? $mathAttempt->score_conversion_set_id,
-                'score_conversion_version' => $rwAttempt->score_conversion_version ?? $mathAttempt->score_conversion_version,
-                'score_estimate_kind' => $rwAttempt->score_estimate_kind ?? $mathAttempt->score_estimate_kind,
-                'completed_at' => now(),
-            ])->save();
-
-            if (! $second->assignment_id) {
-                $second->delete();
-            }
-
-            return $first;
-        });
+        return $first;
     }
 
     protected function finalize(UserTest $attempt, Test $test): void

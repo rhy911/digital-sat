@@ -140,7 +140,11 @@ class TestStructureService
             if ($choices->count() !== 4) {
                 $this->fail("{$label} requires exactly 4 answer choices (A, B, C, D).");
             }
-            if ($choices->contains(fn ($c) => trim((string) $c->content) === '')) {
+            $labels = $choices->map(fn ($c) => strtoupper(trim((string) ($c->label ?? ''))))->sort()->values()->all();
+            if ($labels !== ['A', 'B', 'C', 'D']) {
+                $this->fail("{$label} must have four distinct answer choices (A, B, C, D).");
+            }
+            if ($choices->contains(fn ($c) => trim(strip_tags((string) $c->content, '<img><svg><math><picture><audio><video>')) === '')) {
                 $this->fail("{$label} has empty answer choice content.");
             }
             $correctCount = $choices->where('is_correct', true)->count();

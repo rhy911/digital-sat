@@ -91,6 +91,7 @@ class AttemptController extends Controller
         return response()->json([
             'user_test_id' => $attempt->id,
             'user_test_ulid' => $attempt->ulid,
+            'module_id' => (int) $attempt->current_module_id,
             'first_module_ulid' => $attempt->currentModule->ulid,
             'redirect_url' => route('engine.session', ['ulid' => $attempt->currentModule->ulid]).'?attempt='.$attempt->ulid,
         ]);

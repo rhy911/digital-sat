@@ -64,10 +64,25 @@ class QueueHealthCommand extends Command
      */
     private function submitLockCount(): ?int
     {
-        if (config('cache.default') !== 'database' || ! Schema::hasTable('cache_locks')) {
+        if (config('cache.default') !== 'database') {
             return null;
         }
 
-        return DB::table('cache_locks')->where('key', 'like', 'module_submit_lock_%')->count();
+        $connectionName = config('cache.stores.database.lock_connection')
+            ?? config('cache.stores.database.connection');
+        $table = config('cache.stores.database.lock_table', 'cache_locks') ?: 'cache_locks';
+
+        $connection = DB::connection($connectionName);
+        if (! $connection->getSchemaBuilder()->hasTable($table)) {
+            return null;
+        }
+
+        $prefix = (string) (config('cache.stores.database.prefix') ?? config('cache.prefix', ''));
+        $pattern = $prefix.'module_submit_lock_%';
+
+        return $connection->table($table)
+            ->where('key', 'like', $pattern)
+            ->where('expiration', '>', now()->timestamp)
+            ->count();
     }
 }

@@ -233,6 +233,32 @@ class SubmitStatusResilienceTest extends TestCase
             ->assertJsonPath('status', 'success');
     }
 
+    public function test_late_job_failure_does_not_mask_durable_receipt_without_module_id(): void
+    {
+        $attempt = $this->attempt();
+        $receipt = [
+            'status' => 'success',
+            'scored_module_id' => $this->moduleOne->id,
+            'next_module_id' => $this->easyModule->ulid,
+        ];
+        UserTestModuleSubmission::create([
+            'user_test_id' => $attempt->id,
+            'module_id' => $this->moduleOne->id,
+            'issued_next_module_id' => $this->easyModule->id,
+            'result' => $receipt,
+            'submitted_at' => now(),
+        ]);
+
+        (new ScoreModuleJob($attempt->id, $this->moduleOne->id, $this->moduleOne->section_id))
+            ->failed(new \RuntimeException('late queue failure'));
+
+        $this->actingAs($this->student)->withAttemptController($attempt)
+            ->getJson(route('engine.submit-status', $attempt))
+            ->assertOk()
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('scored_module_id', $this->moduleOne->id);
+    }
+
     /**
      * Nothing cached and nothing recorded is the only case that should keep the
      * client waiting.
