@@ -12,6 +12,7 @@ import {
     refreshEditMediaList, getEditStemEditor, getEditPassageEditor, getEditExplanationEditor
 } from '../ui/editors.js';
 import { icon } from '../../../shared/icons.js';
+import { stepQuestionsPage } from '../dashboard-data.js';
 
 export function questionsListFetchUrl() {
     let u;
@@ -187,11 +188,10 @@ export function renderQuestionsPagination(meta, refreshCallback) {
                 return;
             }
             const dir = btn.getAttribute('data-q-page');
-            const curPage = window.__tdQuestionsPage || 1;
             if (dir === 'prev') {
-                window.__tdQuestionsPage = Math.max(1, curPage - 1);
+                stepQuestionsPage(-1);
             } else if (dir === 'next') {
-                window.__tdQuestionsPage = curPage + 1;
+                stepQuestionsPage(1);
             }
             if (refreshCallback) await refreshCallback();
         });

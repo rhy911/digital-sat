@@ -55,12 +55,46 @@ class UserTestMergeAlias extends Model
 
     public function isGuestTrialExpired(): bool
     {
-        if ($this->guest_trial_expires_at && $this->guest_trial_expires_at->isPast()) {
+        return (bool) ($this->guest_trial_expires_at?->isPast() || $this->guest_trial_absolute_expires_at?->isPast());
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function receiptFor(int $moduleId, bool $fallbackTerminal = false): ?array
+    {
+        $receipts = (array) $this->receipts;
+        if ($moduleId > 0 && isset($receipts[$moduleId]) && is_array($receipts[$moduleId])) {
+            return $receipts[$moduleId];
+        }
+
+        if ($fallbackTerminal) {
+            $terminalId = (int) $this->terminal_module_id;
+            if ($terminalId > 0 && isset($receipts[$terminalId]) && is_array($receipts[$terminalId])) {
+                return $receipts[$terminalId];
+            }
+            if (! empty($receipts)) {
+                $first = reset($receipts);
+
+                return is_array($first) ? $first : null;
+            }
+        }
+
+        return null;
+    }
+
+    public function canBeViewedBy(?User $user, bool $allowExamTeacher = false): bool
+    {
+        if (! $user) {
+            return false;
+        }
+
+        if ((int) $user->id === (int) $this->user_id || $user->role === 'admin') {
             return true;
         }
 
-        if ($this->guest_trial_absolute_expires_at && $this->guest_trial_absolute_expires_at->isPast()) {
-            return true;
+        if ($allowExamTeacher && $user->role === 'teacher' && $this->exam_session_id) {
+            return $this->examSession()->where('teacher_id', $user->id)->exists();
         }
 
         return false;

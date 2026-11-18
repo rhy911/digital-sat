@@ -273,12 +273,6 @@ class UserTest extends Model
         return $this->hasOne(UserTestMergeAlias::class, 'source_user_test_id');
     }
 
-    /** @return HasMany<UserTestMergeAlias, $this> */
-    public function mergeAliasesAsDestination(): HasMany
-    {
-        return $this->hasMany(UserTestMergeAlias::class, 'destination_user_test_id');
-    }
-
     /**
      * Scope out section attempts that have already been absorbed into a merged
      * full attempt (see AttemptEngine::autoMergeIfEligible).

@@ -684,27 +684,24 @@ class AttemptEngine
 
         if (! $attempt) {
             if ($allowReceipt) {
-                $alias = UserTestMergeAlias::where('source_user_test_id', $userTestId)->first();
+                $aliasQuery = UserTestMergeAlias::where('source_user_test_id', $userTestId);
+                if ($userId !== null) {
+                    $aliasQuery->where(function ($q) use ($userId) {
+                        $q->where('user_id', $userId)
+                            ->orWhereExists(fn ($sub) => $sub->selectRaw('1')->from('users')->where('id', $userId)->where('role', 'admin'));
+                    });
+                }
+                $alias = $aliasQuery->first();
                 if ($alias) {
-                    $isOwner = $userId !== null && (int) $alias->user_id === (int) $userId;
-                    $isAdmin = false;
-                    if ($userId !== null) {
-                        $user = User::find($userId);
-                        $isAdmin = $user && $user->role === 'admin';
-                    }
-                    if ($userId !== null && ! $isOwner && ! $isAdmin) {
-                        throw new AuthorizationException('This test attempt is no longer available.');
-                    }
                     abort_if($alias->isGuestTrialExpired(), 410, 'This guest practice trial has expired.');
 
-                    $receipts = (array) $alias->receipts;
-                    if (isset($receipts[$moduleId])) {
+                    if ($alias->receiptFor($moduleId) !== null) {
                         $module = Module::with(['section.test', 'questions'])->findOrFail($moduleId);
                         $syntheticAttempt = new UserTest;
                         $syntheticAttempt->id = $alias->source_user_test_id;
                         $syntheticAttempt->ulid = $alias->source_ulid;
                         $syntheticAttempt->user_id = $alias->user_id;
-                        $syntheticAttempt->test_id = (int) ($module->section ? $module->section->test_id : 0);
+                        $syntheticAttempt->test_id = (int) ($module->relationLoaded('section') && $module->section ? $module->section->test_id : 0);
                         $syntheticAttempt->status = 'completed';
                         $syntheticAttempt->exists = false;
 
@@ -965,11 +962,9 @@ class AttemptEngine
         if ($wantedModuleId > 0) {
             try {
                 $alias = UserTestMergeAlias::where('source_user_test_id', $attemptId)->first();
-                if ($alias && ! empty($alias->receipts)) {
-                    $receipt = $alias->receipts[$wantedModuleId] ?? null;
-                    if (is_array($receipt) && ! isset($receipt['error'])) {
-                        return $receipt;
-                    }
+                $receipt = $alias?->receiptFor($wantedModuleId);
+                if (is_array($receipt) && ! isset($receipt['error'])) {
+                    return $receipt;
                 }
             } catch (\Throwable) {
             }
@@ -1004,11 +999,8 @@ class AttemptEngine
         $moduleId = (int) $module->id;
 
         $alias = UserTestMergeAlias::where('source_user_test_id', $attemptId)->first();
-        if ($alias && ! empty($alias->receipts)) {
-            $receipt = $alias->receipts[$moduleId] ?? null;
-            if ($receipt !== null) {
-                return ['status' => 'completed', 'result' => $receipt];
-            }
+        if ($alias && ($receipt = $alias->receiptFor($moduleId, fallbackTerminal: true)) !== null) {
+            return ['status' => 'completed', 'result' => $receipt];
         }
 
         $lockKey = "module_submit_lock_{$attemptId}_{$moduleId}";
@@ -1073,13 +1065,8 @@ class AttemptEngine
                 }
 
                 $alias = UserTestMergeAlias::where('source_user_test_id', $lockedAttempt->id)->first();
-                if ($alias) {
-                    if (isset($alias->receipts[$module->id])) {
-                        return ['status' => 'completed', 'result' => $alias->receipts[$module->id]];
-                    }
-                    if ((int) $alias->terminal_module_id === (int) $module->id && ! empty($alias->receipts)) {
-                        return ['status' => 'completed', 'result' => reset($alias->receipts)];
-                    }
+                if ($alias && ($receipt = $alias->receiptFor($module->id, fallbackTerminal: true)) !== null) {
+                    return ['status' => 'completed', 'result' => $receipt];
                 }
 
                 if ($lockedAttempt->status !== 'in_progress') {
@@ -1218,11 +1205,9 @@ class AttemptEngine
             $ownerId = DB::table('user_tests')->where('id', $userTestId)->value('user_id');
             if (! $ownerId) {
                 $alias = UserTestMergeAlias::where('source_user_test_id', $userTestId)->lockForUpdate()->first();
-                if ($alias && ! empty($alias->receipts)) {
-                    $receipt = $alias->receipts[$moduleId] ?? null;
-                    if ($receipt !== null) {
-                        return $receipt;
-                    }
+                $receipt = $alias?->receiptFor($moduleId, fallbackTerminal: true);
+                if ($receipt !== null) {
+                    return $receipt;
                 }
 
                 throw new \RuntimeException('Test attempt not found.');
@@ -1243,23 +1228,13 @@ class AttemptEngine
             $alias = UserTestMergeAlias::where('source_user_test_id', $userTestId)
                 ->lockForUpdate()
                 ->first();
-            if ($alias && ! empty($alias->receipts)) {
-                $receipt = $alias->receipts[$moduleId] ?? null;
-                if ($receipt !== null) {
-                    return $receipt;
-                }
+            $receipt = $alias?->receiptFor($moduleId, fallbackTerminal: true);
+            if ($receipt !== null) {
+                return $receipt;
             }
 
             $userTest = UserTest::where('id', $userTestId)->lockForUpdate()->first();
             if (! $userTest) {
-                $alias = UserTestMergeAlias::where('source_user_test_id', $userTestId)->lockForUpdate()->first();
-                if ($alias && ! empty($alias->receipts)) {
-                    $receipt = $alias->receipts[$moduleId] ?? null;
-                    if ($receipt !== null) {
-                        return $receipt;
-                    }
-                }
-
                 throw new \RuntimeException('Test attempt not found.');
             }
 

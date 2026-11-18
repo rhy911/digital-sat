@@ -93,6 +93,28 @@ export async function renderActiveTab(targetId = null) {
     }
 }
 
+export function updateQuestionsFilter(patch = {}) {
+    if ('query' in patch) window.__tdQuestionsQuery = patch.query;
+    if ('section' in patch) window.__tdQuestionsSection = patch.section;
+    if ('status' in patch) window.__tdQuestionsStatus = patch.status;
+    if ('module' in patch) window.__tdQuestionsModule = patch.module;
+    window.__tdQuestionsPage = 'page' in patch ? patch.page : 1;
+}
+
+export function resetQuestionsFilter() {
+    window.__tdQuestionsQuery = '';
+    window.__tdQuestionsSection = '';
+    window.__tdQuestionsStatus = '';
+    window.__tdQuestionsModule = '';
+    window.__tdQuestionsPage = 1;
+}
+
+export function stepQuestionsPage(delta) {
+    const curPage = window.__tdQuestionsPage || 1;
+    window.__tdQuestionsPage = Math.max(1, curPage + delta);
+    return window.__tdQuestionsPage;
+}
+
 let activeQuestionsRequestId = 0;
 let activeQuestionsAbortController = null;
 
@@ -174,9 +196,26 @@ export async function refreshTestDashboardData(preserveTomSelects) {
     }
     snapUrl.searchParams.set('all', '1');
 
+    const requestId = ++activeQuestionsRequestId;
+    if (activeQuestionsAbortController) {
+        activeQuestionsAbortController.abort();
+    }
+    const controller = new AbortController();
+    activeQuestionsAbortController = controller;
+
     const [snapRes, listRes] = await Promise.all([
-        fetch(snapUrl.toString(), { headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' }),
-        fetch(questionsListFetchUrl(), { headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' })
+        fetch(snapUrl.toString(), {
+            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+            credentials: 'same-origin'
+        }),
+        fetch(questionsListFetchUrl(), {
+            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+            credentials: 'same-origin',
+            signal: controller.signal
+        }).catch(err => {
+            if (err.name === 'AbortError') return null;
+            throw err;
+        })
     ]);
     if (!snapRes.ok) throw new Error('Snapshot request failed (' + snapRes.status + ')');
 
@@ -186,16 +225,18 @@ export async function refreshTestDashboardData(preserveTomSelects) {
     window.__tdLatestTests = payload.tests ? (payload.tests.data || payload.tests) : [];
     window.__tdLatestPayload = payload;
 
-    let listJson = { data: [], total: 0, current_page: 1, last_page: 1 };
-    if (listRes.ok) { try { listJson = await listRes.json(); } catch (e) { } }
+    if (requestId === activeQuestionsRequestId && listRes) {
+        let listJson = { data: [], total: 0, current_page: 1, last_page: 1 };
+        if (listRes.ok) { try { listJson = await listRes.json(); } catch (e) { } }
 
-    const last = listJson.last_page || 1;
-    if ((listJson.current_page || 1) > last) {
-        window.__tdQuestionsPage = last;
-        await refreshQuestionsTableOnly();
-    } else {
-        window.__tdLatestListJson = listJson;
-        await renderActiveTab();
+        const last = listJson.last_page || 1;
+        if ((listJson.current_page || 1) > last) {
+            window.__tdQuestionsPage = last;
+            await refreshQuestionsTableOnly();
+        } else {
+            window.__tdLatestListJson = listJson;
+            await renderActiveTab();
+        }
     }
     rebuildAllTomSelects(payload, preserveTomSelects);
 }

@@ -13,7 +13,10 @@ import {
 import { initQuickAuthorWizard } from './components/wizard.js';
 import * as BulkImport from './components/bulk-import.js';
 import './ui/sidebar.js';
-import { rememberTestDashboardTab, renderActiveTab, refreshQuestionsTableOnly, refreshTestDashboardData } from './dashboard-data.js';
+import {
+    rememberTestDashboardTab, renderActiveTab, refreshQuestionsTableOnly,
+    refreshTestDashboardData, updateQuestionsFilter, resetQuestionsFilter
+} from './dashboard-data.js';
 import { initTestDashboardDelegatedActions } from './dashboard-crud-actions.js';
 import { initRecycleBin } from './components/recycle-bin.js';
 import { initEditQuestionModal } from './edit-question-modal.js';
@@ -233,18 +236,16 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     if (applyFilterBtn) {
         applyFilterBtn.addEventListener('click', async function () {
-            window.__tdQuestionsQuery = document.getElementById('questionsTableFilter')?.value || '';
-            window.__tdQuestionsSection = document.getElementById('questionsTableSectionFilter')?.value || '';
-            window.__tdQuestionsStatus = document.getElementById('questionsTableStatusFilter')?.value || '';
+            const query = document.getElementById('questionsTableFilter')?.value || '';
+            const section = document.getElementById('questionsTableSectionFilter')?.value || '';
+            const status = document.getElementById('questionsTableStatusFilter')?.value || '';
 
             const moduleFilterEl = document.getElementById('questionsTableModuleFilter');
-            if (moduleFilterEl) {
-                window.__tdQuestionsModule = moduleFilterEl.tomselect ? moduleFilterEl.tomselect.getValue() : moduleFilterEl.value;
-            } else {
-                window.__tdQuestionsModule = '';
-            }
+            const module = moduleFilterEl
+                ? (moduleFilterEl.tomselect ? moduleFilterEl.tomselect.getValue() : moduleFilterEl.value)
+                : '';
 
-            window.__tdQuestionsPage = 1;
+            updateQuestionsFilter({ query, section, status, module, page: 1 });
             try {
                 await refreshQuestionsTableOnly();
             } catch (err) {
@@ -268,11 +269,7 @@ document.addEventListener('DOMContentLoaded', async function () {
                 else modFilter.value = '';
             }
 
-            window.__tdQuestionsQuery = '';
-            window.__tdQuestionsSection = '';
-            window.__tdQuestionsStatus = '';
-            window.__tdQuestionsModule = '';
-            window.__tdQuestionsPage = 1;
+            resetQuestionsFilter();
 
             try {
                 await refreshQuestionsTableOnly();
@@ -283,7 +280,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     }
 
     document.getElementById('questionsShowSharedToggle')?.addEventListener('change', async function () {
-        window.__tdQuestionsPage = 1;
+        updateQuestionsFilter({ page: 1 });
         try {
             await refreshQuestionsTableOnly();
         } catch (err) {

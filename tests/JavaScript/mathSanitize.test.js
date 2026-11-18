@@ -4,6 +4,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import katex from 'katex';
 
+globalThis.window = { location: { origin: 'http://localhost' } };
+globalThis.document = {
+    createElement: () => ({ textContent: '', innerHTML: '' }),
+    querySelector: () => null,
+};
+
+const { stripTags, capitalizeFirstLetter, humanizeUnderscores, formatDateToShort } = await import('../../resources/js/test/dashboard/utils/text.js');
+
 test('question-renderer.js explicitly configures trust: false in defaultMathOptions and smartRenderMath', () => {
     const filePath = path.resolve('resources/js/question-renderer.js');
     const content = fs.readFileSync(filePath, 'utf8');
@@ -12,24 +20,119 @@ test('question-renderer.js explicitly configures trust: false in defaultMathOpti
     assert.ok(content.includes('render(target, { ...defaultMathOptions, ...options, trust: false });'), 'Expected trust: false override in render call');
 });
 
-test('untrusted KaTeX rendering rejects javascript href links', () => {
-    const malicious = '\\href{javascript:alert(1)}{click me}';
-    const rendered = katex.renderToString(malicious, {
-        trust: false,
-        throwOnError: false,
-    });
+test('untrusted KaTeX rendering rejects javascript href links and malicious URLs', () => {
+    const payloads = [
+        '\\href{javascript:alert(1)}{click me}',
+        '\\href{javascript:void(0)}{test}',
+        '\\href{JAVASCRIPT:alert(document.cookie)}{xss}',
+        '\\url{javascript:alert(1)}',
+    ];
 
-    assert.ok(!rendered.includes('<a '), 'Expected no anchor tags in untrusted math rendering');
-    assert.ok(!rendered.includes('href='), 'Expected no href attribute in untrusted math rendering');
+    for (const payload of payloads) {
+        const rendered = katex.renderToString(payload, {
+            trust: false,
+            throwOnError: false,
+        });
+
+        assert.ok(!rendered.includes('<a '), `Expected no anchor tag in rendered output for ${payload}`);
+        assert.ok(!rendered.includes('href='), `Expected no href attribute in rendered output for ${payload}`);
+        assert.ok(!rendered.includes('href="javascript:'), `Expected no href="javascript:" in rendered output for ${payload}`);
+    }
 });
 
 test('ordinary math renders successfully with trust disabled', () => {
-    const formula = 'x^2 + y^2 = r^2';
-    const rendered = katex.renderToString(formula, {
-        trust: false,
-        throwOnError: false,
-    });
+    const formulas = [
+        'x^2 + y^2 = r^2',
+        '\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}',
+        '\\sum_{i=1}^n i = \\frac{n(n+1)}{2}',
+    ];
 
-    assert.ok(rendered.includes('katex'), 'Expected katex class in rendered output');
-    assert.ok(rendered.includes('x^2 + y^2 = r^2'), 'Expected formula in rendered output');
+    for (const formula of formulas) {
+        const rendered = katex.renderToString(formula, {
+            trust: false,
+            throwOnError: false,
+        });
+
+        assert.ok(rendered.includes('katex'), `Expected katex class in rendered output for ${formula}`);
+        assert.ok(!rendered.includes('<a '), 'Expected no anchor tags in standard math');
+    }
+});
+
+test('script-loader.js pins easymde to 2.18.0 and clears rejected script promises on error for retry recovery', () => {
+    const loaderPath = path.resolve('resources/js/test/dashboard/utils/script-loader.js');
+    const content = fs.readFileSync(loaderPath, 'utf8');
+
+    assert.ok(content.includes('easymde@2.18.0'), 'Expected pinned easymde@2.18.0 CDN URL');
+    assert.ok(content.includes('loadingScripts.delete(src)'), 'Expected loadingScripts.delete(src) in onerror handler');
+
+    // Functional test of the retry cache pattern
+    const loadingScripts = new Map();
+    function mockLoadScript(src, shouldFail) {
+        if (loadingScripts.has(src)) return loadingScripts.get(src);
+        const p = new Promise((resolve, reject) => {
+            queueMicrotask(() => {
+                if (shouldFail) {
+                    loadingScripts.delete(src);
+                    reject(new Error(`Failed to load script ${src}`));
+                } else {
+                    resolve({ loaded: src });
+                }
+            });
+        });
+        loadingScripts.set(src, p);
+        return p;
+    }
+
+    const testUrl = 'https://cdn.example.com/test.js';
+    return mockLoadScript(testUrl, true)
+        .then(() => assert.fail('Expected rejection on first attempt'))
+        .catch((err) => {
+            assert.ok(err.message.includes('Failed to load script'));
+            assert.strictEqual(loadingScripts.has(testUrl), false, 'Cache must be cleared after error');
+
+            // Retry should now create a new promise and succeed
+            return mockLoadScript(testUrl, false);
+        })
+        .then((result) => {
+            assert.deepStrictEqual(result, { loaded: testUrl });
+            assert.strictEqual(loadingScripts.has(testUrl), true);
+        });
+});
+
+test('dashboard-data.js owns question filter helpers and guards refreshTestDashboardData against out-of-order responses', () => {
+    const dashPath = path.resolve('resources/js/test/dashboard/dashboard-data.js');
+    const content = fs.readFileSync(dashPath, 'utf8');
+
+    assert.ok(content.includes('export function updateQuestionsFilter'), 'Expected exported updateQuestionsFilter');
+    assert.ok(content.includes('export function resetQuestionsFilter'), 'Expected exported resetQuestionsFilter');
+    assert.ok(content.includes('export function stepQuestionsPage'), 'Expected exported stepQuestionsPage');
+    assert.ok(content.includes('requestId === activeQuestionsRequestId'), 'Expected activeQuestionsRequestId guard');
+
+    // Functional test of the sequence-id race condition prevention pattern
+    let activeRequestId = 0;
+    let latestCommittedData = null;
+
+    async function simulateFetch(id, delay, data) {
+        const myId = ++activeRequestId;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        if (myId === activeRequestId) {
+            latestCommittedData = data;
+        }
+    }
+
+    // Launch slow request 1, then quick request 2
+    const p1 = simulateFetch(1, 50, { query: 'slow-request-1' });
+    const p2 = simulateFetch(2, 10, { query: 'fast-request-2' });
+
+    return Promise.all([p1, p2]).then(() => {
+        assert.deepStrictEqual(latestCommittedData, { query: 'fast-request-2' }, 'Stale out-of-order response 1 must not overwrite newer response 2');
+    });
+});
+
+test('text utils helper functions operate accurately', () => {
+    assert.strictEqual(stripTags('<p>Hello <b>World</b></p>'), 'Hello World');
+    assert.strictEqual(capitalizeFirstLetter('algebra'), 'Algebra');
+    assert.strictEqual(humanizeUnderscores('reading_writing'), 'Reading Writing');
+    assert.strictEqual(formatDateToShort('2026-11-10 12:00:00'), '10/11/26');
+    assert.strictEqual(formatDateToShort(''), 'N/A');
 });

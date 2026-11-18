@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Admin;
 
+use App\Services\TestStructureService;
 use App\Support\SatTaxonomy;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -90,32 +91,16 @@ class UpdateQuestionRequest extends FormRequest
             } elseif ($questionType === \App\Models\Question::TYPE_MCQ) {
                 $choices = $this->input('choices');
                 if (is_array($choices)) {
-                    $labels = [];
-                    $hasEmptyContent = false;
-                    foreach ($choices as $choice) {
-                        if (! is_array($choice)) {
-                            continue;
-                        }
-                        $label = strtoupper(trim((string) ($choice['label'] ?? '')));
-                        $content = trim(strip_tags((string) ($choice['content'] ?? ''), '<img><svg><math><picture><audio><video>'));
-                        if ($content === '') {
-                            $hasEmptyContent = true;
-                        }
-                        if ($label !== '') {
-                            $labels[] = $label;
-                        }
-                    }
-
-                    sort($labels);
-                    if ($labels !== ['A', 'B', 'C', 'D']) {
+                    $inspection = TestStructureService::inspectMcqChoices($choices);
+                    if (! $inspection['is_valid_abcd']) {
                         $validator->errors()->add('choices', 'Multiple choice questions must have four distinct choices (A, B, C, D).');
                     }
-                    if ($hasEmptyContent) {
+                    if ($inspection['has_empty_content']) {
                         $validator->errors()->add('choices', 'Answer choice content cannot be empty.');
                     }
 
                     $correctChoice = strtoupper(trim((string) $this->input('correct_choice', '')));
-                    if (! in_array($correctChoice, ['A', 'B', 'C', 'D'], true) || ! in_array($correctChoice, $labels, true)) {
+                    if (! in_array($correctChoice, ['A', 'B', 'C', 'D'], true) || ! in_array($correctChoice, $inspection['labels'], true)) {
                         $validator->errors()->add('correct_choice', 'The correct choice must match one of the choices (A, B, C, D).');
                     }
                 }

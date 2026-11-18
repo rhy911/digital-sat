@@ -83,10 +83,20 @@ class ExamSessionService
         });
     }
 
-    public function findJoinable(string $code): ExamSession
+    public function findJoinable(string $code, ?User $user = null): ExamSession
     {
         $session = ExamSession::byCode($code)->with('test')->firstOrFail();
-        abort_unless($session->canJoin(), 409, 'This exam session is not currently open.');
+
+        $isResuming = $user && UserTest::where('user_id', $user->id)
+            ->where('exam_session_id', $session->id)
+            ->where('status', 'in_progress')
+            ->exists();
+
+        if ($isResuming) {
+            abort_if($session->status === ExamSession::STATUS_CLOSED || $session->isExpired(), 409, 'This exam session has closed.');
+        } else {
+            abort_unless($session->canJoin(), 409, 'This exam session is not currently open.');
+        }
 
         return $session;
     }
@@ -146,31 +156,43 @@ class ExamSessionService
         return $user;
     }
 
-    public function startOrResumeAttempt(ExamSession $session, User $user, ?string $guestName = null): UserTest
+    public function startOrResumeAttempt(ExamSession $session, ?User $user = null, ?string $guestName = null): UserTest
     {
         return DB::transaction(function () use ($session, $user, $guestName) {
             $session = ExamSession::with('test')->lockForUpdate()->findOrFail($session->id);
-            User::where('id', $user->id)->lockForUpdate()->first();
 
-            // Scoped by (user, test), not (user, session): the DB enforces at most
-            // one in-progress, non-assignment attempt per (test_id, user_id) via
-            // uq_user_test_active_practice, so a signed-in user who already has an
-            // in-progress attempt on this exact test — independent practice, or a
-            // different exam session — collides with that constraint otherwise.
-            $existing = UserTest::where('user_id', $user->id)
-                ->where('test_id', $session->test_id)
-                ->where('status', 'in_progress')
-                ->whereNull('assignment_id')
-                ->latest('updated_at')
-                ->first();
+            if ($user) {
+                User::where('id', $user->id)->lockForUpdate()->first();
 
-            if ($existing && (int) $existing->exam_session_id === (int) $session->id) {
-                $this->engine->issueInitialModule($existing, $session->test);
+                // Scoped by (user, test), not (user, session): the DB enforces at most
+                // one in-progress, non-assignment attempt per (test_id, user_id) via
+                // uq_user_test_active_practice, so a signed-in user who already has an
+                // in-progress attempt on this exact test — independent practice, or a
+                // different exam session — collides with that constraint otherwise.
+                $existing = UserTest::where('user_id', $user->id)
+                    ->where('test_id', $session->test_id)
+                    ->where('status', 'in_progress')
+                    ->whereNull('assignment_id')
+                    ->latest('updated_at')
+                    ->first();
 
-                return $existing;
+                if ($existing && (int) $existing->exam_session_id === (int) $session->id) {
+                    abort_if($session->status === ExamSession::STATUS_CLOSED || $session->isExpired(), 409, 'This exam session has closed.');
+
+                    $this->engine->issueInitialModule($existing, $session->test);
+
+                    return $existing;
+                }
+            } else {
+                $existing = null;
             }
 
             abort_unless($session->canJoin(), 409, 'This exam session is not currently open.');
+
+            if (! $user) {
+                $user = $this->provisionGuest((string) $guestName);
+                User::where('id', $user->id)->lockForUpdate()->first();
+            }
 
             if ($existing) {
                 // Same precedent as AttemptController::startTest's 'fresh' mode:
@@ -182,10 +204,11 @@ class ExamSessionService
                 'user_id' => $user->id,
                 'test_id' => $session->test_id,
                 'exam_session_id' => $session->id,
-                'guest_name' => $guestName,
+                'guest_name' => $user->is_guest ? ($guestName ?: $user->name) : null,
                 'status' => 'in_progress',
             ]);
 
+            $attempt->setRelation('user', $user);
             $this->engine->issueInitialModule($attempt, $session->test);
 
             return $attempt;

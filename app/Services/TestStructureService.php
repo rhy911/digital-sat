@@ -136,22 +136,80 @@ class TestStructureService
                 $this->fail("{$label} is a Student Produced Response question and requires at least one accepted answer.");
             }
         } elseif ($question->question_type === \App\Models\Question::TYPE_MCQ) {
-            $choices = $question->answerChoices;
-            if ($choices->count() !== 4) {
+            $inspection = self::inspectMcqChoices($question->answerChoices);
+            if ($inspection['count'] !== 4) {
                 $this->fail("{$label} requires exactly 4 answer choices (A, B, C, D).");
             }
-            $labels = $choices->map(fn ($c) => strtoupper(trim((string) ($c->label ?? ''))))->sort()->values()->all();
-            if ($labels !== ['A', 'B', 'C', 'D']) {
+            if (! $inspection['is_valid_abcd']) {
                 $this->fail("{$label} must have four distinct answer choices (A, B, C, D).");
             }
-            if ($choices->contains(fn ($c) => trim(strip_tags((string) $c->content, '<img><svg><math><picture><audio><video>')) === '')) {
+            if ($inspection['has_empty_content']) {
                 $this->fail("{$label} has empty answer choice content.");
             }
-            $correctCount = $choices->where('is_correct', true)->count();
+            $correctCount = count($inspection['correct_labels']);
             if ($correctCount !== 1) {
                 $this->fail("{$label} must have exactly one correct answer choice, found {$correctCount}.");
             }
         }
+    }
+
+    /**
+     * Inspect and normalize multiple-choice options across request, import, and test structure checks.
+     *
+     * @param  iterable<mixed>  $choices
+     * @return array{
+     *     count: int,
+     *     labels: list<string>,
+     *     has_empty_content: bool,
+     *     correct_labels: list<string>,
+     *     is_valid_abcd: bool
+     * }
+     */
+    public static function inspectMcqChoices(iterable $choices): array
+    {
+        $count = 0;
+        $labels = [];
+        $hasEmptyContent = false;
+        $correctLabels = [];
+
+        foreach ($choices as $choice) {
+            $count++;
+            if (is_array($choice)) {
+                $rawLabel = (string) ($choice['label'] ?? '');
+                $rawContent = (string) ($choice['content'] ?? '');
+                $isCorrect = ! empty($choice['is_correct']);
+            } elseif (is_object($choice)) {
+                $rawLabel = (string) ($choice->label ?? '');
+                $rawContent = (string) ($choice->content ?? '');
+                $isCorrect = ! empty($choice->is_correct);
+            } else {
+                continue;
+            }
+
+            $label = strtoupper(trim($rawLabel));
+            $content = trim(strip_tags($rawContent, '<img><svg><math><picture><audio><video>'));
+
+            if ($content === '') {
+                $hasEmptyContent = true;
+            }
+            if ($label !== '') {
+                $labels[] = $label;
+                if ($isCorrect) {
+                    $correctLabels[] = $label;
+                }
+            }
+        }
+
+        sort($labels);
+        $isValidAbcd = $count === 4 && $labels === ['A', 'B', 'C', 'D'];
+
+        return [
+            'count' => $count,
+            'labels' => $labels,
+            'has_empty_content' => $hasEmptyContent,
+            'correct_labels' => $correctLabels,
+            'is_valid_abcd' => $isValidAbcd,
+        ];
     }
 
     /**

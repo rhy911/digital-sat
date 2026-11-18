@@ -53,16 +53,7 @@ class GuestExamController extends Controller
 
     public function showJoinForm(string $code): View
     {
-        $session = \App\Models\ExamSession::byCode($code)->with('test')->firstOrFail();
-        $user = Auth::user();
-        $isResuming = $user && \App\Models\UserTest::where('user_id', $user->id)
-            ->where('exam_session_id', $session->id)
-            ->where('status', 'in_progress')
-            ->exists();
-
-        if (! $isResuming) {
-            abort_unless($session->canJoin(), 409, 'This exam session is not currently open.');
-        }
+        $session = $this->service->findJoinable($code, Auth::user());
 
         return view('guest.join', [
             'session' => $session,
@@ -72,29 +63,21 @@ class GuestExamController extends Controller
 
     public function processJoin(Request $request, string $code): RedirectResponse
     {
-        $session = \App\Models\ExamSession::byCode($code)->with('test')->firstOrFail();
+        $session = $this->service->findJoinable($code, Auth::user());
         $user = Auth::user();
 
-        $isResuming = $user && \App\Models\UserTest::where('user_id', $user->id)
-            ->where('exam_session_id', $session->id)
-            ->where('status', 'in_progress')
-            ->exists();
-
-        if (! $isResuming) {
-            abort_unless($session->canJoin(), 409, 'This exam session is not currently open.');
-        }
-
+        $displayName = null;
         if (! $user) {
             $validated = $request->validate([
                 'display_name' => 'required|string|max:100',
             ]);
-
-            $user = $this->service->provisionGuest($validated['display_name']);
-            Auth::login($user);
+            $displayName = $validated['display_name'];
         }
 
-        $guestName = $user->is_guest ? $user->name : null;
-        $attempt = $this->service->startOrResumeAttempt($session, $user, $guestName);
+        $attempt = $this->service->startOrResumeAttempt($session, $user, $displayName);
+        if (! Auth::check()) {
+            Auth::login($attempt->user);
+        }
 
         return redirect()->to(
             route('engine.session', ['ulid' => $attempt->currentModule->ulid]).'?attempt='.$attempt->ulid

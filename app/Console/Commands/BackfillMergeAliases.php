@@ -67,18 +67,7 @@ class BackfillMergeAliases extends Command
             if ($sourceAnswers->isEmpty()) {
                 continue;
             }
-            $answersHaveEvidence = $sourceAnswers->every(function ($answer) {
-                $snapshot = $answer->question_snapshot;
-
-                return is_array($snapshot)
-                    && isset($snapshot['section_type'], $snapshot['question_type'])
-                    && is_string($snapshot['stem'] ?? null)
-                    && trim($snapshot['stem']) !== ''
-                    && is_bool($snapshot['is_pretest'] ?? null)
-                    && $answer->getRawOriginal('is_correct') !== null
-                    && $answer->getRawOriginal('time_spent') !== null
-                    && $answer->getRawOriginal('created_at') !== null;
-            });
+            $answersHaveEvidence = $sourceAnswers->every(fn ($a) => $this->hasAnswerEvidence($a));
             if (! $answersHaveEvidence) {
                 continue;
             }
@@ -104,14 +93,7 @@ class BackfillMergeAliases extends Command
                 $answersMatch = true;
                 foreach ($sourceAnswers as $sa) {
                     $ca = $candidateAnswers->get($sa->module_id.':'.$sa->question_id);
-                    if (! $ca || ! is_array($ca->question_snapshot)
-                        || ! isset($ca->question_snapshot['section_type'], $ca->question_snapshot['question_type'])
-                        || ! is_string($ca->question_snapshot['stem'] ?? null)
-                        || trim($ca->question_snapshot['stem']) === ''
-                        || ! is_bool($ca->question_snapshot['is_pretest'] ?? null)
-                        || $ca->getRawOriginal('is_correct') === null
-                        || $ca->getRawOriginal('time_spent') === null
-                        || $ca->getRawOriginal('created_at') === null) {
+                    if (! $ca || ! $this->hasAnswerEvidence($ca)) {
                         $answersMatch = false;
                         break;
                     }
@@ -189,8 +171,10 @@ class BackfillMergeAliases extends Command
             }
 
             $destination = $matchingDestinations[0];
-            $terminalModuleId = UserTestModuleSubmission::where('user_test_id', $source->id)->latest('id')->value('module_id')
-                ?? (int) $sourceAnswers->last()->module_id;
+            $firstSubmission = $sourceSubmissionsList->sortByDesc('id')->first();
+            $terminalModuleId = $firstSubmission instanceof UserTestModuleSubmission
+                ? $firstSubmission->module_id
+                : (int) $sourceAnswers->last()->module_id;
 
             if ($dryRun) {
                 $this->line("[DRY-RUN] Would link source Attempt {$source->id} ({$source->ulid}) -> destination {$destination->id} ({$destination->ulid})");
@@ -217,5 +201,19 @@ class BackfillMergeAliases extends Command
         $this->info("Done. Processed: {$processed}, Linked: {$linked}, Ambiguous: {$ambiguous}. Next cursor: {$lastId}");
 
         return 0;
+    }
+
+    private function hasAnswerEvidence(UserTestAnswer $answer): bool
+    {
+        $snapshot = $answer->question_snapshot;
+
+        return is_array($snapshot)
+            && isset($snapshot['section_type'], $snapshot['question_type'])
+            && is_string($snapshot['stem'] ?? null)
+            && trim($snapshot['stem']) !== ''
+            && is_bool($snapshot['is_pretest'] ?? null)
+            && $answer->getRawOriginal('is_correct') !== null
+            && $answer->getRawOriginal('time_spent') !== null
+            && $answer->getRawOriginal('created_at') !== null;
     }
 }

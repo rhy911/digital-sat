@@ -17,16 +17,7 @@ class AssignmentController extends Controller
     public function index(Request $request): View
     {
         $user = $request->user();
-        $classroom = null;
-
-        if ($request->filled('classroom') && $request->input('classroom') !== 'all') {
-            $classroom = Classroom::query()
-                ->whereKey($request->integer('classroom'))
-                ->whereHas('memberships', fn ($query) => $query
-                    ->where('student_id', $user->id)
-                    ->where('status', 'active'))
-                ->firstOrFail();
-        }
+        $classroom = $this->resolveClassroom($request, $user->id);
 
         $classrooms = Classroom::whereHas('memberships', fn ($query) => $query
             ->where('student_id', $user->id)
@@ -55,16 +46,7 @@ class AssignmentController extends Controller
         $this->authorize('view', $assignment);
 
         $user = $request->user();
-        $classroom = null;
-
-        if ($request->filled('classroom')) {
-            $classroom = Classroom::query()
-                ->whereKey($request->integer('classroom'))
-                ->whereHas('memberships', fn ($query) => $query
-                    ->where('student_id', $user->id)
-                    ->where('status', 'active'))
-                ->firstOrFail();
-        }
+        $classroom = $this->resolveClassroom($request, $user->id);
 
         $classrooms = Classroom::whereHas('memberships', fn ($query) => $query
             ->where('student_id', $user->id)
@@ -134,5 +116,19 @@ class AssignmentController extends Controller
             'recipients' => fn ($q) => $q->where('student_id', $userId),
             'attempts' => fn ($q) => $q->where('user_id', $userId)->with('feedbackAuthor')->latest(),
         ];
+    }
+
+    private function resolveClassroom(Request $request, int $userId): ?Classroom
+    {
+        if (! $request->filled('classroom') || $request->input('classroom') === 'all') {
+            return null;
+        }
+
+        return Classroom::query()
+            ->whereKey($request->integer('classroom'))
+            ->whereHas('memberships', fn ($query) => $query
+                ->where('student_id', $userId)
+                ->where('status', 'active'))
+            ->firstOrFail();
     }
 }

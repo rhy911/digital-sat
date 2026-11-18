@@ -48,6 +48,7 @@ class DigitalSatMockSeeder extends Seeder
             $mathM1 = Module::create(['ulid' => Str::ulid()->toString(), 'section_id' => $mathSection->id, 'module_number' => 1, 'difficulty_level' => 'standard', 'duration_minutes' => 0, 'total_questions' => 6, 'order' => 1, 'is_public' => true]);
 
             // --- R&W QUESTIONS (MODULE 1) ---
+            /** @var list<array{string, string, string, string, list<string>, int}> $rw_data */
             $rw_data = [
                 [
                     'Craft and Structure',
@@ -104,11 +105,12 @@ class DigitalSatMockSeeder extends Seeder
                     'section_type' => 'reading_writing',
                     'skill_domain' => str_replace(' ', '_', strtolower($data[0])),
                 ]);
-                $choices = array_map(fn ($idx, $label) => [
-                    $label,
-                    $data[4][$idx],
-                    (int) $data[5] === $idx,
-                ], [0, 1, 2, 3], ['A', 'B', 'C', 'D']);
+                $choices = [
+                    ['A', $data[4][0], (int) $data[5] === 0],
+                    ['B', $data[4][1], (int) $data[5] === 1],
+                    ['C', $data[4][2], (int) $data[5] === 2],
+                    ['D', $data[4][3], (int) $data[5] === 3],
+                ];
                 $this->createChoices($q->id, $choices);
                 $rwM1->questions()->attach($q->id, ['position' => $i + 1]);
             }

@@ -8,6 +8,7 @@ use App\Models\Classroom;
 use App\Models\ClassroomMembership;
 use App\Models\ExamSession;
 use App\Models\Module;
+use App\Models\Passage;
 use App\Models\Question;
 use App\Models\Section;
 use App\Models\Test;
@@ -72,9 +73,13 @@ class AuditResolutionsTest extends TestCase
         $response = $this->actingAs($student)->get(route('student.assignments.index'));
         $response->assertStatus(200);
 
-        // Filter by classroom
-        $responseFiltered = $this->actingAs($student)->get(route('student.assignments.index', ['classroom_id' => $classroom->id]));
-        $responseFiltered->assertStatus(200);
+        // Filter by classroom using canonical 'classroom' parameter
+        $responseClassroom = $this->actingAs($student)->get(route('student.assignments.index', ['classroom' => $classroom->id]));
+        $responseClassroom->assertStatus(200);
+
+        // Filter by 'all'
+        $responseAll = $this->actingAs($student)->get(route('student.assignments.index', ['classroom' => 'all']));
+        $responseAll->assertStatus(200);
     }
 
     public function test_update_question_rejects_non_math_spr(): void
@@ -286,14 +291,26 @@ class AuditResolutionsTest extends TestCase
             'duration_minutes' => 32,
         ]);
 
-        $payload = [
+        $passageA = Passage::create(['content' => 'Passage A content', 'passage_type' => 'single', 'genre' => 'humanities']);
+        $passageB = Passage::create(['content' => 'Passage B content', 'passage_type' => 'single', 'genre' => 'humanities']);
+
+        $pairedPassageId = DB::table('paired_passages')->insertGetId([
+            'passage_a_id' => $passageA->id,
+            'passage_b_id' => $passageB->id,
+            'relationship' => 'contrasting',
+            'created_at' => now(),
+        ]);
+
+        $invalidPairedId = $passageA->id === $pairedPassageId ? $passageB->id : $passageA->id;
+
+        $payloadInvalid = [
             'module_id' => $module->id,
             'items' => [
                 [
                     'stem' => 'Question stem',
                     'question_type' => 'multiple_choice',
                     'order' => 1,
-                    'paired_passage_id' => 999999, // non-existent
+                    'paired_passage_id' => $invalidPairedId,
                     'choices' => [
                         ['label' => 'A', 'content' => '1'],
                         ['label' => 'B', 'content' => '2'],
@@ -305,8 +322,17 @@ class AuditResolutionsTest extends TestCase
             ],
         ];
 
-        $this->expectException(ValidationException::class);
-        $importer->validate($payload);
+        try {
+            $importer->validate($payloadInvalid);
+            $this->fail('Expected ValidationException when passing standard passage id as paired_passage_id.');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('items.0.paired_passage_id', $e->errors());
+        }
+
+        $payloadValid = $payloadInvalid;
+        $payloadValid['items'][0]['paired_passage_id'] = $pairedPassageId;
+        $validated = $importer->validate($payloadValid);
+        $this->assertEquals($pairedPassageId, $validated['items'][0]['paired_passage_id']);
     }
 
     public function test_progress_dossier_rolling_average_is_bounded_at_current_attempt(): void
@@ -367,7 +393,7 @@ class AuditResolutionsTest extends TestCase
             'created_by' => $teacher->id,
         ]);
 
-        // Section assignment (Math)
+        // Section assignment (Math) with due date
         $assignment = Assignment::create([
             'classroom_id' => $classroom->id,
             'teacher_id' => $teacher->id,
@@ -375,16 +401,17 @@ class AuditResolutionsTest extends TestCase
             'assign_type' => 'section',
             'section_type' => 'math',
             'title' => 'Math Assignment',
+            'due_at' => now()->subHours(2),
         ]);
 
         $recipient = AssignmentRecipient::create([
             'assignment_id' => $assignment->id,
             'student_id' => $student->id,
-            'status' => 'assigned',
-            'assigned_at' => now(),
+            'status' => 'active',
+            'assigned_at' => now()->subDays(2),
         ]);
 
-        // Attempt 1: Math score 700, total 1300
+        // Attempt 1: Math score 620, total_score null
         UserTest::create([
             'user_id' => $student->id,
             'test_id' => $test->id,
@@ -392,35 +419,84 @@ class AuditResolutionsTest extends TestCase
             'attempt_type' => 'section',
             'section_type' => 'math',
             'status' => 'completed',
-            'score_math' => 700,
-            'total_score' => 1300,
+            'score_math' => 620,
+            'total_score' => null,
             'completed_at' => now()->subDay(),
         ]);
 
-        // Attempt 2: Math score 700, total 1200 (same math score, newer ID)
-        $attempt2 = UserTest::create([
+        // Attempt 2: Math score 690, total_score null
+        UserTest::create([
             'user_id' => $student->id,
             'test_id' => $test->id,
             'assignment_id' => $assignment->id,
             'attempt_type' => 'section',
             'section_type' => 'math',
             'status' => 'completed',
-            'score_math' => 700,
-            'total_score' => 1200,
+            'score_math' => 690,
+            'total_score' => null,
+            'completed_at' => now()->subHours(3),
+        ]);
+
+        // Attempt 3: Math score 690, total_score null (tie on math score with higher id, submitted after due_at)
+        $attempt3 = UserTest::create([
+            'user_id' => $student->id,
+            'test_id' => $test->id,
+            'assignment_id' => $assignment->id,
+            'attempt_type' => 'section',
+            'section_type' => 'math',
+            'status' => 'completed',
+            'score_math' => 690,
+            'total_score' => null,
             'completed_at' => now(),
         ]);
 
         $reportService = app(AssignmentReportService::class);
         $detail = $reportService->buildRecipient($assignment, $recipient);
 
-        // Tied score resolves to higher (descending) attempt ID: $attempt2
-        $this->assertEquals($attempt2->id, $detail['best']?->id);
+        // Tied score resolves to higher (descending) attempt ID: $attempt3
+        $this->assertEquals($attempt3->id, $detail['best']?->id);
+        $this->assertTrue($detail['late']);
+
+        // build() roster view reflects consistent calculation
+        $roster = $reportService->build($assignment, perPage: 10, page: 1);
+        $this->assertEquals(690, $roster['metrics']['average_score']);
+        $this->assertEquals(690, $roster['metrics']['average_math']);
+        $this->assertEquals(1, $roster['metrics']['completed']);
     }
 
     public function test_queue_health_command_counts_unexpired_locks_with_prefix(): void
     {
-        $this->artisan('sat:queue-health')
-            ->assertExitCode(0);
+        config([
+            'cache.default' => 'database',
+            'cache.stores.database.prefix' => 'sat_prefix_',
+        ]);
+
+        $table = config('cache.stores.database.lock_table', 'cache_locks') ?: 'cache_locks';
+
+        // 1. Unexpired prefixed lock (should be counted)
+        DB::table($table)->insert([
+            'key' => 'sat_prefix_module_submit_lock_123',
+            'owner' => 'owner-1',
+            'expiration' => now()->addMinutes(5)->timestamp,
+        ]);
+
+        // 2. Expired prefixed lock (should not be counted)
+        DB::table($table)->insert([
+            'key' => 'sat_prefix_module_submit_lock_456',
+            'owner' => 'owner-2',
+            'expiration' => now()->subMinutes(5)->timestamp,
+        ]);
+
+        // 3. Unprefixed lock (should not be counted)
+        DB::table($table)->insert([
+            'key' => 'module_submit_lock_789',
+            'owner' => 'owner-3',
+            'expiration' => now()->addMinutes(5)->timestamp,
+        ]);
+
+        $this->artisan('sat:queue-health', ['--json' => true])
+            ->assertExitCode(0)
+            ->expectsOutputToContain('"submit_locks":1');
     }
 
     public function test_profile_update_retains_changes_when_verification_mail_fails(): void
@@ -485,7 +561,17 @@ class AuditResolutionsTest extends TestCase
         $student = User::factory()->student()->create();
         $service = app(ExamSessionService::class);
 
-        // Attempting to join a paused session for the first time must abort 409
+        // Attempting to join a paused session as guest must abort 409 without creating an orphan user row
+        $userCountBefore = User::count();
+        try {
+            $service->startOrResumeAttempt($session, guestName: 'Orphan Guest');
+            $this->fail('Expected 409 conflict when guest tries to join paused session.');
+        } catch (HttpException $e) {
+            $this->assertEquals(409, $e->getStatusCode());
+        }
+        $this->assertEquals($userCountBefore, User::count());
+
+        // Attempting to join a paused session for the first time as student must abort 409
         try {
             $service->startOrResumeAttempt($session, $student);
             $this->fail('Expected 409 conflict when session cannot be joined.');
@@ -504,6 +590,24 @@ class AuditResolutionsTest extends TestCase
 
         $resumed = $service->startOrResumeAttempt($session, $student);
         $this->assertEquals($attempt->id, $resumed->id);
+
+        // Resumption on a closed session aborts 409
+        $session->update(['status' => 'closed']);
+        try {
+            $service->startOrResumeAttempt($session->fresh(), $student);
+            $this->fail('Expected 409 conflict when resuming closed session.');
+        } catch (HttpException $e) {
+            $this->assertEquals(409, $e->getStatusCode());
+        }
+
+        // Resumption on an expired session aborts 409
+        $session->update(['status' => 'active', 'expires_at' => now()->subMinutes(5)]);
+        try {
+            $service->startOrResumeAttempt($session->fresh(), $student);
+            $this->fail('Expected 409 conflict when resuming expired session.');
+        } catch (HttpException $e) {
+            $this->assertEquals(409, $e->getStatusCode());
+        }
     }
 
     public function test_merge_alias_creation_atomic_submission_and_deleted_source_replay(): void
@@ -1567,6 +1671,13 @@ class AuditResolutionsTest extends TestCase
         // Student show page
         $showResponse = $this->actingAs($student)->get(route('student.assignments.show', $assignment));
         $showResponse->assertStatus(200);
+
+        // Student show page with classroom=all and classroom=id
+        $showResponseAll = $this->actingAs($student)->get(route('student.assignments.show', [$assignment, 'classroom' => 'all']));
+        $showResponseAll->assertStatus(200);
+
+        $showResponseClassroom = $this->actingAs($student)->get(route('student.assignments.show', [$assignment, 'classroom' => $classroom->id]));
+        $showResponseClassroom->assertStatus(200);
     }
 
     public function test_update_question_request_subdomain_and_spr_validations(): void
@@ -1659,5 +1770,88 @@ class AuditResolutionsTest extends TestCase
         ]);
         $this->assertFalse($res2['mailSent']);
         $this->assertNull($user->fresh()->email_verified_at);
+    }
+
+    public function test_score_and_advance_atomic_rollback_on_failure_and_retry_succeeds(): void
+    {
+        $student = User::factory()->student()->create();
+        $test = Test::create([
+            'title' => 'Atomic Test',
+            'test_type' => 'custom_test',
+            'status' => 'active',
+        ]);
+        $section = Section::create([
+            'test_id' => $test->id,
+            'name' => 'Math',
+            'type' => Section::TYPE_MATH,
+            'order' => 1,
+        ]);
+        $module = Module::create([
+            'section_id' => $section->id,
+            'module_number' => 1,
+            'order' => 1,
+            'duration_minutes' => 35,
+        ]);
+        $q = Question::create([
+            'created_by' => $student->id,
+            'section_type' => Section::TYPE_MATH,
+            'skill_domain' => 'algebra',
+            'question_type' => Question::TYPE_MCQ,
+            'stem' => 'Algebra Q',
+            'is_complete' => true,
+        ]);
+        $module->questions()->attach($q->id, ['position' => 1]);
+
+        $attempt = UserTest::create([
+            'user_id' => $student->id,
+            'test_id' => $test->id,
+            'attempt_type' => 'full',
+            'status' => 'in_progress',
+            'current_module_id' => $module->id,
+        ]);
+
+        $this->mock(SatScoringPipeline::class, function ($mock) {
+            $mock->shouldReceive('scoreAttempt')->andReturn(['score_math' => 600, 'total_score' => 600]);
+        });
+
+        // Inject one-shot failure on UserTestModuleSubmission::creating
+        $failOnce = true;
+        UserTestModuleSubmission::creating(function () use (&$failOnce) {
+            if ($failOnce) {
+                $failOnce = false;
+                throw new \RuntimeException('Simulated database failure during module submission creation.');
+            }
+        });
+
+        $engine = app(AttemptEngine::class);
+
+        try {
+            $engine->scoreAndAdvance($attempt->id, $module->id, false);
+            $this->fail('Expected RuntimeException on first attempt');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Simulated database failure', $e->getMessage());
+        }
+
+        // Assert attempt was rolled back and is STILL in_progress
+        $attempt->refresh();
+        $this->assertEquals('in_progress', $attempt->status);
+        $this->assertNull($attempt->total_score);
+        $this->assertNull($attempt->completed_at);
+        $this->assertDatabaseMissing('user_test_module_submissions', [
+            'user_test_id' => $attempt->id,
+            'module_id' => $module->id,
+        ]);
+
+        // Retry now succeeds atomically
+        $engine->scoreAndAdvance($attempt->id, $module->id, false);
+
+        $attempt->refresh();
+        $this->assertEquals('completed', $attempt->status);
+        $this->assertEquals(600, $attempt->total_score);
+        $this->assertNotNull($attempt->completed_at);
+        $this->assertDatabaseHas('user_test_module_submissions', [
+            'user_test_id' => $attempt->id,
+            'module_id' => $module->id,
+        ]);
     }
 }

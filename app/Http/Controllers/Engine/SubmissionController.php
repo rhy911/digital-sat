@@ -108,33 +108,14 @@ class SubmissionController extends Controller
             abort(404, 'Attempt not found.');
         }
 
-        $user = $request->user();
-        if (! $user) {
-            abort(403, 'Unauthorized attempt access.');
-        }
-
-        $isOwner = (int) $user->id === (int) $alias->user_id;
-        $isAdmin = $user->role === 'admin';
-        $isExamTeacher = $user->role === 'teacher' && $alias->exam_session_id && $alias->examSession()->where('teacher_id', $user->id)->exists();
-        abort_unless($isOwner || $isAdmin || $isExamTeacher, 403, 'Unauthorized attempt access.');
+        abort_unless($alias->canBeViewedBy($request->user(), allowExamTeacher: true), 403, 'Unauthorized attempt access.');
         abort_if($alias->isGuestTrialExpired(), 410, 'This guest practice trial has expired.');
 
-        $receipts = (array) $alias->receipts;
         $moduleId = (int) $request->query('module_id', 0);
-        if ($moduleId > 0) {
-            if (isset($receipts[$moduleId])) {
-                return response()->json($receipts[$moduleId]);
-            }
+        $receipt = $alias->receiptFor($moduleId, fallbackTerminal: $moduleId <= 0);
 
-            return response()->json([
-                'status' => 'scoring',
-                'message' => 'Scoring in progress...',
-            ]);
-        }
-
-        $terminalModuleId = (int) $alias->terminal_module_id;
-        if ($terminalModuleId > 0 && isset($receipts[$terminalModuleId])) {
-            return response()->json($receipts[$terminalModuleId]);
+        if ($receipt !== null) {
+            return response()->json($receipt);
         }
 
         return response()->json([

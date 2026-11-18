@@ -54,7 +54,7 @@ return [
 
         'stack' => [
             'driver' => 'stack',
-            'channels' => explode(',', (string) env('LOG_STACK', 'single')),
+            'channels' => explode(',', (string) env('LOG_STACK', 'daily')),
             'ignore_exceptions' => false,
         ],
 
@@ -74,9 +74,8 @@ return [
         ],
 
         // Queue/scoring telemetry: job wall time, queue wait, and the reason a
-        // module submission was rejected as a conflict. Kept off `laravel.log`
-        // because `logs:clear` truncates that file and this data is what sizes
-        // the timing invariants in config/scoring.php after a load test.
+        // module submission was rejected as a conflict. Kept on a dedicated channel
+        // so this data sizes the timing invariants in config/scoring.php after a load test.
         'queue' => [
             'driver' => 'daily',
             'path' => storage_path('logs/queue.log'),

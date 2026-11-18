@@ -810,37 +810,25 @@ class BulkQuestionImportService
                 ]);
             }
 
-            $labels = [];
-            foreach ($choices as $choice) {
-                if (! is_array($choice)) {
-                    continue;
-                }
-                $choiceLabel = strtoupper(trim((string) ($choice['label'] ?? '')));
-                $content = trim(strip_tags((string) ($choice['content'] ?? ''), '<img><svg><math><picture><audio><video>'));
-                if ($content === '') {
-                    throw ValidationException::withMessages([
-                        $path.'.choices' => ["{$label} has empty answer choice content."],
-                    ]);
-                }
-                if ($choiceLabel !== '') {
-                    $labels[] = $choiceLabel;
-                }
+            $inspection = TestStructureService::inspectMcqChoices($choices);
+            if ($inspection['has_empty_content']) {
+                throw ValidationException::withMessages([
+                    $path.'.choices' => ["{$label} has empty answer choice content."],
+                ]);
             }
-
-            sort($labels);
-            if ($labels !== ['A', 'B', 'C', 'D']) {
+            if (! $inspection['is_valid_abcd']) {
                 throw ValidationException::withMessages([
                     $path.'.choices' => ["{$label} must have four distinct answer choices labeled A, B, C, and D."],
                 ]);
             }
 
-            $correct = array_filter($choices, fn ($choice) => is_array($choice) && ! empty($choice['is_correct']));
-            if (count($correct) !== 1) {
+            $correctCount = count($inspection['correct_labels']);
+            if ($correctCount !== 1) {
                 throw ValidationException::withMessages([
                     $path.'.correct_choice' => [
-                        count($correct) === 0
+                        $correctCount === 0
                             ? "{$label}: no answer choice is marked correct — check that correct_choice matches one of: A, B, C, D."
-                            : "{$label}: exactly one answer choice may be marked correct, found ".count($correct).'.',
+                            : "{$label}: exactly one answer choice may be marked correct, found {$correctCount}.",
                     ],
                 ]);
             }
@@ -1009,6 +997,14 @@ class BulkQuestionImportService
                             ];
                         }
                         $payload['items'][$i]['choices'] = $normalizedChoices;
+                    } elseif (isset($row['choices'][0]) && is_array($row['choices'][0]) && $correctAns !== null) {
+                        foreach ($row['choices'] as $idx => $choice) {
+                            if (! isset($choice['is_correct'])) {
+                                $payload['items'][$i]['choices'][$idx]['is_correct'] = (
+                                    strtoupper(trim((string) ($choice['label'] ?? ''))) === strtoupper(trim((string) $correctAns))
+                                );
+                            }
+                        }
                     }
                 }
             } else {
