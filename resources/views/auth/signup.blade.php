@@ -1,6 +1,6 @@
 @php($defaultRole = $defaultRole ?? 'student')
 
-<x-layouts.auth title="Create account">
+<x-layouts.auth title="Create account" container-class="auth-container--wide">
     <x-auth.back-link :href="route('signin')">Sign in</x-auth.back-link>
 
     <div class="auth-heading">
@@ -33,36 +33,38 @@
             <div class="invalid-feedback" id="role-error"></div>
         </fieldset>
 
-        <div class="auth-form-group">
-            <label for="username" class="form-label">Username</label>
-            <input type="text" class="form-control" id="username" name="username" autocomplete="username"
-                value="{{ old('username') }}" maxlength="255" required aria-describedby="username-error"
-                @error('username') aria-invalid="true" @enderror>
-            <div class="invalid-feedback" id="username-error">@error('username'){{ $message }}@enderror</div>
+        <div class="auth-form-grid">
+            <div class="auth-form-group">
+                <label for="username" class="form-label">Username</label>
+                <input type="text" class="form-control" id="username" name="username" autocomplete="username"
+                    value="{{ old('username') }}" maxlength="255" required aria-describedby="username-error"
+                    @error('username') aria-invalid="true" @enderror>
+                <div class="invalid-feedback" id="username-error">@error('username'){{ $message }}@enderror</div>
+            </div>
+
+            <div class="auth-form-group">
+                <label for="email" class="form-label">Email address</label>
+                <input type="email" class="form-control" id="email" name="email" autocomplete="email"
+                    value="{{ old('email') }}" maxlength="255" required aria-describedby="email-error"
+                    @error('email') aria-invalid="true" @enderror>
+                <div class="invalid-feedback" id="email-error">@error('email'){{ $message }}@enderror</div>
+            </div>
+
+            <div class="auth-form-group">
+                <x-auth.password-field label="Password" input-id="password" name="password" autocomplete="new-password"
+                    toggle-id="passwordToggle" target-id="password" minlength="8" required
+                    aria-describedby="password-hint password-error" />
+                <p class="auth-field-hint" id="password-hint">Use at least 8 characters.</p>
+            </div>
+
+            <div class="auth-form-group">
+                <x-auth.password-field label="Confirm password" input-id="password_confirmation"
+                    name="password_confirmation" autocomplete="new-password" toggle-id="rePasswordToggle"
+                    target-id="password_confirmation" required aria-describedby="password_confirmation-error" />
+            </div>
         </div>
 
-        <div class="auth-form-group">
-            <label for="email" class="form-label">Email address</label>
-            <input type="email" class="form-control" id="email" name="email" autocomplete="email"
-                value="{{ old('email') }}" maxlength="255" required aria-describedby="email-error"
-                @error('email') aria-invalid="true" @enderror>
-            <div class="invalid-feedback" id="email-error">@error('email'){{ $message }}@enderror</div>
-        </div>
-
-        <div class="auth-form-group">
-            <x-auth.password-field label="Password" input-id="password" name="password" autocomplete="new-password"
-                toggle-id="passwordToggle" target-id="password" minlength="8" required
-                aria-describedby="password-hint password-error" />
-            <p class="auth-field-hint" id="password-hint">Use at least 8 characters.</p>
-        </div>
-
-        <div class="auth-form-group">
-            <x-auth.password-field label="Confirm password" input-id="password_confirmation"
-                name="password_confirmation" autocomplete="new-password" toggle-id="rePasswordToggle"
-                target-id="password_confirmation" required aria-describedby="password_confirmation-error" />
-        </div>
-
-        <x-auth.alerts />
+        <x-auth.alerts :inline-fields="['username', 'email', 'password', 'password_confirmation']" />
 
         <button type="submit" class="submit-btn w-full" id="submitBtn"
             data-processing-text="Creating account…">Create account</button>

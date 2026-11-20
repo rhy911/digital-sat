@@ -141,10 +141,71 @@ class AuthRoleTest extends TestCase
             ->assertRedirect(route('signin'))
             ->assertSessionHasErrors(['email', 'password']);
 
+        $response = $this->get(route('signin'))->assertOk();
+        $response
+            ->assertSee('The email field must be a valid email address.')
+            ->assertSee('The password field is required.')
+            ->assertSee('<div id="errorMessage" role="alert" aria-live="assertive"></div>', false);
+    }
+
+    public function test_signin_alerts_incorrect_password_when_account_exists(): void
+    {
+        $this->postJson(route('signin'), [
+            'email' => $this->student->email,
+            'password' => 'wrong-password',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['password'])
+            ->assertJsonMissingValidationErrors(['email'])
+            ->assertJsonPath('errors.password.0', 'Incorrect password. Please try again.');
+
+        $unverified = User::factory()->create([
+            'role' => 'student',
+            'email' => 'unverified@bluebook.com',
+            'email_verified_at' => null,
+        ]);
+
+        $this->postJson(route('signin'), [
+            'email' => $unverified->email,
+            'password' => 'wrong-password',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['password'])
+            ->assertJsonPath('errors.password.0', 'Incorrect password. Please try again.');
+
+        $this->from(route('signin'))
+            ->post(route('signin'), [
+                'email' => $this->student->email,
+                'password' => 'wrong-password',
+            ])->assertRedirect(route('signin'))
+            ->assertSessionHasErrors(['password']);
+
         $this->get(route('signin'))
             ->assertOk()
-            ->assertSee('The email field must be a valid email address.')
-            ->assertSee('The password field is required.');
+            ->assertSee('Incorrect password. Please try again.')
+            ->assertSee('<div id="errorMessage" role="alert" aria-live="assertive"></div>', false);
+    }
+
+    public function test_signin_alerts_missing_account_for_unknown_guest_or_deleted_emails(): void
+    {
+        $guest = User::factory()->create([
+            'role' => 'student',
+            'is_guest' => true,
+            'email' => 'guest@bluebook.com',
+        ]);
+        $deleted = User::factory()->create([
+            'role' => 'student',
+            'email' => 'deleted@bluebook.com',
+        ]);
+        $deleted->delete();
+
+        foreach (['missing@bluebook.com', $guest->email, $deleted->email] as $email) {
+            $this->postJson(route('signin'), [
+                'email' => $email,
+                'password' => 'wrong-password',
+            ])->assertUnprocessable()
+                ->assertJsonValidationErrors(['email'])
+                ->assertJsonMissingValidationErrors(['password'])
+                ->assertJsonPath('errors.email.0', 'No account matches this email address.');
+        }
     }
 
     public function test_forgot_password_uses_generic_success_copy(): void

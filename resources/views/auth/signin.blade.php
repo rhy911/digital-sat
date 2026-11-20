@@ -46,7 +46,7 @@
             <a href="{{ route('forgot') }}" class="text-sm font-semibold text-brand">Forgot password?</a>
         </div>
 
-        <x-auth.alerts :show-success="true" />
+        <x-auth.alerts :show-success="true" :inline-fields="['email', 'password']" />
 
         <button type="submit" class="submit-btn" id="submitBtn" data-processing-text="Signing in…">Sign in</button>
     </form>

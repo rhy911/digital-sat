@@ -54,7 +54,7 @@
                 toggle-id="rePasswordToggle" target-id="password_confirmation" error-id="passwordMismatch" required />
         </div>
 
-        <x-auth.alerts />
+        <x-auth.alerts :inline-fields="['password', 'password_confirmation']" />
 
         <button type="submit" id="submitBtn" class="submit-btn" data-processing-text="Processing...">Reset
             password</button>

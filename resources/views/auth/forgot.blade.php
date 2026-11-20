@@ -33,7 +33,7 @@
             <div class="invalid-feedback" id="email-error">@error('email'){{ $message }}@enderror</div>
         </div>
 
-        <x-auth.alerts :show-success="true" />
+        <x-auth.alerts :show-success="true" :inline-fields="['email']" />
 
         <button type="submit" id="submitBtn" class="submit-btn" data-processing-text="Sending...">Send reset
             link</button>

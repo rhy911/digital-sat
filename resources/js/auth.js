@@ -71,8 +71,10 @@ export class AuthForm {
             const invalidInput = this.getInvalidInput();
             if (invalidInput) {
                 invalidInput.focus();
-                this.markFieldError(invalidInput, invalidInput.validationMessage || 'Check this field.');
-                this.showError(invalidInput.validationMessage || 'Check the highlighted field.');
+                const message = invalidInput.validationMessage || 'Check this field.';
+                if (!this.markFieldError(invalidInput, message)) {
+                    this.showError(message);
+                }
             } else {
                 const firstInvalid = this.form.querySelector('.is-invalid, :invalid');
                 if (firstInvalid) firstInvalid.focus();
@@ -162,32 +164,47 @@ export class AuthForm {
             return;
         }
 
+        let hasUnrenderedError = !data.errors || Object.keys(data.errors).length === 0;
         if (data.errors) {
             Object.entries(data.errors).forEach(([name, messages]) => {
+                const fieldMessage = Array.isArray(messages) ? messages[0] : messages;
                 const input = this.form.querySelector(`[name="${CSS.escape(name)}"]`);
-                if (input) this.markFieldError(input, Array.isArray(messages) ? messages[0] : messages);
+                if (!input || input.type === 'hidden' || !this.markFieldError(input, fieldMessage)) {
+                    hasUnrenderedError = true;
+                }
             });
         }
-        this.showError(message);
+        if (hasUnrenderedError) {
+            this.showError(message);
+        } else if (this.errorMsg) {
+            this.errorMsg.textContent = '';
+            this.errorMsg.style.display = 'none';
+        }
         const firstInvalid = this.form.querySelector('[aria-invalid="true"]');
         firstInvalid?.focus();
+    }
+
+    getFeedbackElement(input) {
+        const describedBy = input.getAttribute?.('aria-describedby') || '';
+        const feedbackId = input.name === 'role'
+            ? 'role-error'
+            : describedBy.split(/\s+/).find(id => id.endsWith('-error')) || (input.id ? `${input.id}-error` : '');
+        return feedbackId ? this.form.querySelector(`#${CSS.escape(feedbackId)}`) : null;
     }
 
     markFieldError(input, message) {
         input.classList.add('is-invalid');
         input.setAttribute('aria-invalid', 'true');
-        const describedBy = input.getAttribute('aria-describedby') || '';
-        const feedbackId = input.name === 'role'
-            ? 'role-error'
-            : describedBy.split(/\s+/).find(id => id.endsWith('-error')) || `${input.id}-error`;
-        const feedback = this.form.querySelector(`#${CSS.escape(feedbackId)}`);
-        if (feedback) feedback.textContent = message;
+        const feedback = this.getFeedbackElement(input);
+        if (!feedback) return false;
+        feedback.textContent = message;
+        return true;
     }
 
     clearFieldError(input) {
         input.classList.remove('is-invalid');
         input.removeAttribute('aria-invalid');
-        const feedback = input.id && this.form.querySelector(`#${CSS.escape(input.id)}-error`);
+        const feedback = this.getFeedbackElement(input);
         if (feedback) feedback.textContent = '';
         if (input.type === 'password' && input.id === 'password_confirmation') input.setCustomValidity('');
     }

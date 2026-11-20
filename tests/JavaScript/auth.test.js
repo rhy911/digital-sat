@@ -104,7 +104,46 @@ test('server field errors are associated with the matching input', () => {
 
     assert.equal(attributes.get('aria-invalid'), 'true');
     assert.equal(feedback.textContent, 'Enter a valid email.');
+    assert.equal(auth.errorMsg.textContent, '');
+    assert.equal(auth.errorMsg.style.display, 'none');
     assert.equal(focused, true);
+});
+
+test('inline client validation does not duplicate into the form alert banner', async () => {
+    const { auth } = makeAuthForm({ valid: false });
+    const feedback = { textContent: '' };
+    const invalid = {
+        id: 'email',
+        name: 'email',
+        validationMessage: 'Enter a valid email address.',
+        checkValidity: () => false,
+        classList: { add() {} },
+        setAttribute() {},
+        getAttribute: () => 'email-error',
+        focus() {},
+    };
+    auth.form.querySelectorAll = () => [invalid];
+    auth.form.querySelector = (selector) => selector === '#email-error' ? feedback : null;
+
+    await auth.handleSubmit({ preventDefault() {} });
+
+    assert.equal(feedback.textContent, 'Enter a valid email address.');
+    assert.equal(auth.errorMsg.textContent, '');
+});
+
+test('server error on a hidden input falls back to the form alert banner', () => {
+    const { auth } = makeAuthForm();
+    const hiddenInput = {
+        type: 'hidden',
+        name: 'email',
+        classList: { add() {} },
+        setAttribute() {},
+    };
+    auth.form.querySelector = (selector) => selector === '[name="email"]' ? hiddenInput : null;
+
+    auth.handleError({ message: 'This password reset token is invalid.', errors: { email: ['This password reset token is invalid.'] } }, 422);
+
+    assert.equal(auth.errorMsg.textContent, 'This password reset token is invalid.');
 });
 
 test('request loading clears and a repeated submit does not send twice', async () => {

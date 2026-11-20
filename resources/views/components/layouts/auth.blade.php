@@ -1,4 +1,4 @@
-@props(['title' => 'DFET SAT'])
+@props(['title' => 'DFET SAT', 'containerClass' => ''])
 
 <!DOCTYPE html>
 <html lang="en">
@@ -25,7 +25,7 @@
     </header>
     <main id="auth-content" class="auth-main">
         <div class="auth-stage">
-            <div class="auth-container bg-white">
+            <div class="auth-container bg-white{{ $containerClass ? ' '.$containerClass : '' }}">
                 {{ $slot }}
             </div>
         </div>

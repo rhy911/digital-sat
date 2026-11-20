@@ -295,6 +295,11 @@
     padding-right: 2.6rem !important;
 }
 
+.ps-password input::-ms-reveal,
+.ps-password input::-ms-clear {
+    display: none;
+}
+
 .ps-password-toggle {
     position: absolute;
     right: 8px;

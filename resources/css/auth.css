@@ -62,13 +62,15 @@ body.auth-body {
     align-items: center;
     justify-content: center;
     width: 100%;
-    padding: clamp(1.25rem, 4vh, 3rem) 1rem;
+    min-width: 0;
+    padding: clamp(1rem, 3vh, 2.25rem) 1rem;
     background: var(--auth-canvas);
 }
 
 .auth-stage {
     display: flex;
     width: 100%;
+    min-width: 0;
     justify-content: center;
     margin-block: auto;
 }
@@ -76,6 +78,7 @@ body.auth-body {
 .auth-container {
     display: flex;
     width: 100%;
+    min-width: 0;
     max-width: 30rem;
     flex-direction: column;
     align-items: stretch;
@@ -85,6 +88,10 @@ body.auth-body {
     border-radius: 1rem;
     background: #fff;
     box-shadow: 0 12px 32px rgb(16 35 74 / 8%);
+}
+
+.auth-container--wide {
+    max-width: 44rem;
 }
 
 .auth-heading {
@@ -140,6 +147,17 @@ body.auth-body {
 .auth-form-group {
     min-width: 0;
     margin-bottom: 1rem;
+}
+
+.auth-form-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+    margin-bottom: 1rem;
+}
+
+.auth-form-grid .auth-form-group {
+    margin-bottom: 0;
 }
 
 .form-label {
@@ -276,6 +294,11 @@ a.submit-btn {
     padding-inline-end: 3.25rem;
 }
 
+.password-field .form-control::-ms-reveal,
+.password-field .form-control::-ms-clear {
+    display: none;
+}
+
 .password-toggle {
     position: absolute;
     inset-block-start: 50%;
@@ -314,11 +337,13 @@ a.submit-btn {
     display: none;
 }
 
-.form-control.is-invalid {
+.form-control.is-invalid,
+.form-control[aria-invalid="true"] {
     border-color: #b42318;
 }
 
-.form-control.is-invalid:focus {
+.form-control.is-invalid:focus,
+.form-control[aria-invalid="true"]:focus {
     box-shadow: 0 0 0 3px rgb(180 35 24 / 16%);
 }
 
@@ -405,18 +430,21 @@ a.submit-btn {
 
 .role-option-card {
     position: relative;
-    display: flex;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0.25rem 0.55rem;
     min-width: 0;
-    min-height: 7rem;
-    flex-direction: column;
-    justify-content: center;
-    gap: 0.35rem;
-    padding: 0.875rem;
+    padding: 0.75rem 0.875rem;
     border: 1px solid var(--auth-control-border);
     border-radius: 0.75rem;
     background: #fff;
     text-align: start;
     cursor: pointer;
+}
+
+.role-option-card .role-desc {
+    grid-column: 2;
 }
 
 .role-option-card:has(input:checked) {
@@ -517,6 +545,19 @@ a.submit-btn {
     }
 }
 
+@media (min-width: 640px) {
+    .auth-container--wide {
+        gap: 1rem;
+        padding: clamp(1.25rem, 3vw, 2rem);
+    }
+
+    .auth-form-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.875rem 1rem;
+        align-items: start;
+    }
+}
+
 @media (max-width: 420px) {
     .auth-main {
         justify-content: flex-start;
@@ -526,6 +567,10 @@ a.submit-btn {
     .auth-container {
         gap: 1rem;
         padding: 1.25rem 1rem;
+    }
+
+    .role-selector-container {
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .auth-footer__links {

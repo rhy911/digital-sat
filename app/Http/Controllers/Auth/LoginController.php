@@ -33,10 +33,16 @@ class LoginController extends Controller
             $credentials = $request->only('email', 'password');
             $remember = $request->boolean('remember');
 
-            if (! Auth::attempt($credentials, $remember)) {
-                throw ValidationException::withMessages([
-                    'email' => ['These sign-in details do not match an account.'],
-                ]);
+            if (! Auth::attempt($credentials + ['is_guest' => false], $remember)) {
+                $accountExists = User::where('email', $credentials['email'])
+                    ->where('is_guest', false)
+                    ->exists();
+
+                throw ValidationException::withMessages(
+                    $accountExists
+                        ? ['password' => ['Incorrect password. Please try again.']]
+                        : ['email' => ['No account matches this email address.']]
+                );
             }
 
             /** @var User $user */

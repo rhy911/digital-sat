@@ -2,13 +2,14 @@
     'showSuccess' => false,
     'errorId' => 'errorMessage',
     'successId' => 'successMessage',
+    'inlineFields' => [],
 ])
 
 @php
     $flashError = session('error');
     $flashWarning = session('warning');
     $flashSuccess = session('success') ?: session('status');
-    $validationMessage = $errors->first();
+    $validationMessage = collect($errors->messages())->except($inlineFields)->flatten()->first();
     $message = $flashError ?: $flashWarning ?: $validationMessage;
 @endphp
 
