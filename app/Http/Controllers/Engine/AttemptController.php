@@ -29,7 +29,11 @@ class AttemptController extends Controller
     public function attemptOptions(int|string $testId): JsonResponse
     {
         $user = Auth::user();
-        $test = Test::visibleTo($user)->where('id', $testId)->where('status', 'active')->firstOrFail();
+        $visibleTest = Test::visibleTo($user)->where('id', $testId)->where('status', 'active')->first();
+        $test = $visibleTest ?? (! $user->is_guest ? Test::where('id', $testId)->where('status', 'active')->firstOrFail() : null);
+        if (! $test) {
+            abort(404);
+        }
         if ($test->superseded_at !== null) {
             abort(403, 'This version of the practice test has been superseded.');
         }
@@ -45,14 +49,11 @@ class AttemptController extends Controller
             }
         }
 
-        $latestInProgress = UserTest::where('user_id', $user->id)
-            ->where('test_id', $test->id)
-            ->whereNull('assignment_id')
-            ->whereNull('exam_session_id')
-            ->where('status', 'in_progress')
-            ->where(fn ($query) => $query->whereNull('guest_trial_expires_at')->orWhere('guest_trial_expires_at', '>', now()->utc()))
-            ->latest('updated_at')
-            ->first();
+        $latestInProgress = $this->findInProgressSelfStudyAttempt($user, $test);
+
+        if (! $visibleTest && ! $latestInProgress) {
+            abort(404);
+        }
 
         $firstModule = $this->engine->firstModule($test);
         $firstModuleUlid = $firstModule ? $firstModule->ulid : null;
@@ -63,15 +64,27 @@ class AttemptController extends Controller
             'latest_in_progress_current_module_ulid' => $latestInProgress?->currentModule->ulid ?? $firstModuleUlid,
             'first_module_ulid' => $firstModuleUlid,
             'can_continue' => ! empty($latestInProgress),
-            'can_start_fresh' => true,
+            'can_start_fresh' => (bool) $visibleTest,
         ]);
     }
 
     public function startTest(Request $request, int|string $testId): JsonResponse
     {
         $user = Auth::user();
-        $test = Test::visibleTo($user)->where('id', $testId)->where('status', 'active')->firstOrFail();
         $mode = $request->input('mode', 'fresh');
+        $visibleTest = Test::visibleTo($user)->where('id', $testId)->where('status', 'active')->first();
+        $test = $visibleTest;
+
+        if (! $test && ! $user->is_guest && $mode === 'continue') {
+            $candidate = Test::where('id', $testId)->where('status', 'active')->first();
+            if ($candidate && $this->findInProgressSelfStudyAttempt($user, $candidate)) {
+                $test = $candidate;
+            }
+        }
+
+        if (! $test) {
+            abort(404);
+        }
 
         $isPublicTrial = (bool) ($user->is_guest ?? false);
         if ($isPublicTrial) {
@@ -215,6 +228,22 @@ class AttemptController extends Controller
         [$attempt] = $start();
 
         return $attempt;
+    }
+
+    private function findInProgressSelfStudyAttempt(User $user, Test $test): ?UserTest
+    {
+        $familyTestIds = $test->test_family_id
+            ? DB::table('tests')->where('test_family_id', $test->test_family_id)->pluck('id')
+            : collect([$test->id]);
+
+        return UserTest::where('user_id', $user->id)
+            ->whereIn('test_id', $familyTestIds)
+            ->whereNull('assignment_id')
+            ->whereNull('exam_session_id')
+            ->where('status', 'in_progress')
+            ->where(fn ($query) => $query->whereNull('guest_trial_expires_at')->orWhere('guest_trial_expires_at', '>', now()->utc()))
+            ->latest('updated_at')
+            ->first();
     }
 
     private function assertPublicTrialCreationAllowed(string $ipHash): void

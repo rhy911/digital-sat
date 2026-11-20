@@ -25,7 +25,8 @@ export default defineConfig({
                 'resources/js/test-dashboard.js',
                 'resources/js/question-renderer.js',
                 'resources/js/student/scores-katex.js',
-                'resources/js/student/progress-charts.js'
+                'resources/js/student/progress-charts.js',
+                'resources/js/student/practice-library.js'
             ],
             refresh: true,
         }),

@@ -6,6 +6,8 @@ use App\Models\User;
 
 class NavRail
 {
+    private const ICON_PRACTICE = '<svg viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'currentColor\' stroke-width=\'1.8\'><path d=\'M12 6.5c-1.6-1.2-3.7-1.8-6-1.8-.7 0-1.4.05-2 .15v13.5c.6-.1 1.3-.15 2-.15 2.3 0 4.4.6 6 1.8m0-13.5c1.6-1.2 3.7-1.8 6-1.8.7 0 1.4.05 2 .15v13.5c-.6-.1-1.3-.15-2-.15-2.3 0-4.4.6-6 1.8m0-13.5v13.5\' stroke-linecap=\'round\' stroke-linejoin=\'round\' /></svg>';
+
     /**
      * Icon-rail items for the given user's role, keyed by the item to mark active.
      *
@@ -62,7 +64,7 @@ class NavRail
                 'key' => 'practice',
                 'route' => route('home.practice'),
                 'label' => 'Test Library',
-                'icon' => '<svg viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'currentColor\' stroke-width=\'1.8\'><path d=\'M12 6.5c-1.6-1.2-3.7-1.8-6-1.8-.7 0-1.4.05-2 .15v13.5c.6-.1 1.3-.15 2-.15 2.3 0 4.4.6 6 1.8m0-13.5c1.6-1.2 3.7-1.8 6-1.8.7 0 1.4.05 2 .15v13.5c-.6-.1-1.3-.15-2-.15-2.3 0-4.4.6-6 1.8m0-13.5v13.5\' stroke-linecap=\'round\' stroke-linejoin=\'round\' /></svg>',
+                'icon' => self::ICON_PRACTICE,
             ],
             [
                 'key' => 'exam-sessions',
@@ -87,8 +89,7 @@ class NavRail
     }
 
     /**
-     * Icon-rail items for the admin shell. Admins only manage teacher
-     * verification and the test builder — no classroom/progress access.
+     * Icon-rail items for the admin shell.
      *
      * @return array<int, array{key: string, route: string, label: string, icon: string, active?: bool}>
      */
@@ -100,6 +101,12 @@ class NavRail
                 'route' => route('admin.teacher-applications.index'),
                 'label' => 'Teacher applications',
                 'icon' => '<svg viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'currentColor\' stroke-width=\'1.8\'><path d=\'M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2\' stroke-linecap=\'round\' stroke-linejoin=\'round\' /><circle cx=\'8.5\' cy=\'7\' r=\'4\' /><polyline points=\'17 11 19 13 23 9\' stroke-linecap=\'round\' stroke-linejoin=\'round\' /></svg>',
+            ],
+            [
+                'key' => 'practice',
+                'route' => route('home.practice'),
+                'label' => 'Test Library',
+                'icon' => self::ICON_PRACTICE,
             ],
             [
                 'key' => 'test-builder',
@@ -130,7 +137,7 @@ class NavRail
                 'route' => route('home.practice'),
                 'label' => 'Test Library',
                 'group' => 'Study',
-                'icon' => '<svg viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'currentColor\' stroke-width=\'1.8\'><path d=\'M12 6.5c-1.6-1.2-3.7-1.8-6-1.8-.7 0-1.4.05-2 .15v13.5c.6-.1 1.3-.15 2-.15 2.3 0 4.4.6 6 1.8m0-13.5c1.6-1.2 3.7-1.8 6-1.8.7 0 1.4.05 2 .15v13.5c-.6-.1-1.3-.15-2-.15-2.3 0-4.4.6-6 1.8m0-13.5v13.5\' stroke-linecap=\'round\' stroke-linejoin=\'round\' /></svg>',
+                'icon' => self::ICON_PRACTICE,
             ],
             [
                 'key' => 'classes',

@@ -81,6 +81,10 @@ class BackfillTestFamiliesAndVersions extends Command
                         'current_published_test_id' => null,
                         'version_counter' => 0,
                         'is_published' => false,
+                        'library_order' => $test->library_order,
+                        'featured_order' => $test->featured_order,
+                        'is_featured' => (bool) $test->is_featured,
+                        'library_category' => $test->library_category,
                     ]);
 
                     $test->update([
@@ -96,6 +100,10 @@ class BackfillTestFamiliesAndVersions extends Command
                         'current_published_test_id' => $test->id,
                         'version_counter' => 1,
                         'is_published' => $test->status === 'active',
+                        'library_order' => $test->library_order,
+                        'featured_order' => $test->featured_order,
+                        'is_featured' => (bool) $test->is_featured,
+                        'library_category' => $test->library_category,
                     ]);
 
                     $test->update([

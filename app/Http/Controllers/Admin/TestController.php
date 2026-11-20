@@ -13,6 +13,8 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class TestController extends Controller
@@ -194,5 +196,80 @@ class TestController extends Controller
 
             return response()->json(['status' => 'error', 'message' => 'Failed to delete test. Please try again or contact support.'], 500);
         }
+    }
+
+    public function reorderLibrary(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'scope' => ['sometimes', Rule::in(['library', 'featured'])],
+            'test_ids' => ['required', 'array', 'min:1'],
+            'test_ids.*' => ['required', 'integer', 'distinct', 'exists:tests,id'],
+        ]);
+
+        $this->testManagement->reorderLibrary($validated['test_ids'], (string) ($validated['scope'] ?? 'library'));
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Library display order updated.',
+        ]);
+    }
+
+    public function bulkUpdateLibrary(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'action' => ['required', Rule::in(['set_category', 'set_featured', 'set_public', 'rename_group', 'delete_group', 'reorder_groups'])],
+            'test_ids' => ['required_if:action,set_category,set_featured,set_public', 'array', 'min:1'],
+            'test_ids.*' => ['required', 'integer', 'distinct', 'exists:tests,id'],
+            'ordered_test_ids' => ['sometimes', 'array'],
+            'ordered_test_ids.*' => ['required', 'integer', 'distinct', 'exists:tests,id'],
+            'library_category' => ['nullable', 'string', 'max:80'],
+            'value' => ['required_if:action,set_featured,set_public', 'boolean'],
+            'from_category' => ['required_if:action,rename_group,delete_group', 'string', 'max:80'],
+            'to_category' => ['required_if:action,rename_group', 'string', 'max:80'],
+            'ordered_categories' => ['required_if:action,reorder_groups', 'array', 'min:1'],
+            'ordered_categories.*' => ['required', 'string', 'max:80'],
+        ]);
+
+        $this->testManagement->bulkUpdateLibrary($validated);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Test library updated.',
+        ]);
+    }
+
+    public function updateLibraryMetadata(Request $request, Test $test): JsonResponse
+    {
+        $this->authorize('update', $test);
+
+        $validated = $request->validate([
+            'title' => ['sometimes', 'required', 'string', 'max:255'],
+            'description' => ['nullable', 'string', 'max:2000'],
+            'library_category' => ['nullable', 'string', 'max:80'],
+            'is_featured' => ['sometimes', 'boolean'],
+            'is_public' => ['sometimes', 'boolean'],
+            'test_type' => ['sometimes', 'required', Rule::in(array_keys(Test::libraryTypeOptions()))],
+        ]);
+
+        $updated = $this->testManagement->updateLibraryMetadata($test, $validated);
+        $lockReason = $this->testManagement->libraryTypeLockReason($updated);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Test library settings updated.',
+            'data' => [
+                'id' => $updated->id,
+                'title' => $updated->title,
+                'description' => $updated->description,
+                'test_type' => $updated->test_type,
+                'test_type_label' => Str::headline($updated->test_type),
+                'is_public' => (bool) $updated->is_public,
+                'is_featured' => $updated->isLibraryFeatured(),
+                'library_category' => $updated->libraryCategory(),
+                'library_order' => $updated->libraryOrder(),
+                'can_edit_test_type' => $lockReason === null,
+                'test_type_lock_reason' => $lockReason,
+            ],
+        ]);
     }
 }

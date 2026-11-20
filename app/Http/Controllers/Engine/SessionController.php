@@ -61,7 +61,20 @@ class SessionController extends Controller
 
         abort_unless($requestedAttempt->status === 'in_progress', 409, 'This attempt is no longer active.');
 
-        $hasIssuedContentEntitlement = $requestedAttempt->assignment_id || $requestedAttempt->exam_session_id || $requestedAttempt->is_public_trial;
+        $hasStartedSelfStudy = ! $requestedAttempt->assignment_id
+            && ! $requestedAttempt->exam_session_id
+            && ! $requestedAttempt->is_public_trial
+            && (
+                $requestedAttempt->current_module_started_at !== null
+                || (int) $requestedAttempt->current_module_elapsed_seconds > 0
+                || (bool) $requestedAttempt->current_module_paused
+                || $requestedAttempt->moduleSubmissions()->exists()
+                || $requestedAttempt->userAnswers()->exists()
+            );
+        $hasIssuedContentEntitlement = $requestedAttempt->assignment_id
+            || $requestedAttempt->exam_session_id
+            || $requestedAttempt->is_public_trial
+            || $hasStartedSelfStudy;
         $moduleQuery = Module::query();
         if (! $hasIssuedContentEntitlement) {
             $moduleQuery->visibleTo($user);

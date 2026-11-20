@@ -12,6 +12,10 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property ?int $current_published_test_id
  * @property int $version_counter
  * @property bool $is_published
+ * @property ?int $library_order
+ * @property ?int $featured_order
+ * @property bool $is_featured
+ * @property ?string $library_category
  * @property ?Test $draftTest
  * @property ?Test $currentPublishedTest
  */
@@ -22,6 +26,10 @@ class TestFamily extends Model
         'current_published_test_id',
         'version_counter',
         'is_published',
+        'library_order',
+        'featured_order',
+        'is_featured',
+        'library_category',
     ];
 
     protected $casts = [
@@ -29,6 +37,9 @@ class TestFamily extends Model
         'current_published_test_id' => 'integer',
         'version_counter' => 'integer',
         'is_published' => 'boolean',
+        'library_order' => 'integer',
+        'featured_order' => 'integer',
+        'is_featured' => 'boolean',
     ];
 
     /** @return BelongsTo<Test, $this> */

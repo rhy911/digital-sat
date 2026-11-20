@@ -22,6 +22,23 @@ class Test extends Model
 
     public const TYPE_MODULE_ONLY = 'module_only';
 
+    public const TYPE_SHORT = 'short_test';
+
+    public const TYPE_CUSTOM = 'custom_test';
+
+    /** @return array<string, string> */
+    public static function libraryTypeOptions(): array
+    {
+        return [
+            self::TYPE_FULL => 'Full Length',
+            self::TYPE_ADAPTIVE_FULL => 'Adaptive Full Length',
+            self::TYPE_SHORT => 'Short Test',
+            self::TYPE_SECTION_ONLY => 'Section Only',
+            self::TYPE_MODULE_ONLY => 'Module Only',
+            self::TYPE_CUSTOM => 'Custom Test',
+        ];
+    }
+
     protected $fillable = [
         'test_family_id',
         'version_number',
@@ -36,11 +53,18 @@ class Test extends Model
         'status',
         'created_by',
         'is_public',
+        'library_order',
+        'featured_order',
+        'is_featured',
+        'library_category',
         'deletion_batch_id',
     ];
 
     protected $casts = [
         'is_public' => 'boolean',
+        'is_featured' => 'boolean',
+        'library_order' => 'integer',
+        'featured_order' => 'integer',
         'has_unpublished_changes' => 'boolean',
         'published_at' => 'datetime',
         'superseded_at' => 'datetime',
@@ -208,6 +232,57 @@ class Test extends Model
     public function isSuperseded(): bool
     {
         return $this->superseded_at !== null;
+    }
+
+    private function resolvedFamily(): ?TestFamily
+    {
+        return $this->test_family_id ? $this->family : null;
+    }
+
+    public function libraryOrder(): ?int
+    {
+        $family = $this->resolvedFamily();
+
+        return $family ? ($family->library_order ?? $this->library_order) : $this->library_order;
+    }
+
+    public function featuredOrder(): ?int
+    {
+        $family = $this->resolvedFamily();
+
+        return $family
+            ? ($family->featured_order ?? $this->featured_order ?? $family->library_order ?? $this->library_order)
+            : ($this->featured_order ?? $this->library_order);
+    }
+
+    public function isLibraryFeatured(): bool
+    {
+        $family = $this->resolvedFamily();
+
+        return $family ? (bool) $family->is_featured : (bool) $this->is_featured;
+    }
+
+    public function libraryCategory(): ?string
+    {
+        $family = $this->resolvedFamily();
+
+        return $family ? ($family->library_category ?? $this->library_category) : $this->library_category;
+    }
+
+    public function libraryUploadedAt(): ?\Carbon\Carbon
+    {
+        $family = $this->resolvedFamily();
+        if ($family !== null) {
+            $draftCreatedAt = $family->draftTest?->created_at;
+            if ($draftCreatedAt !== null) {
+                return $draftCreatedAt;
+            }
+            if ($family->created_at !== null) {
+                return $family->created_at;
+            }
+        }
+
+        return $this->created_at;
     }
 
     /**

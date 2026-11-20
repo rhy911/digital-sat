@@ -217,6 +217,9 @@ Route::middleware(['auth', 'verified', 'role:admin,teacher'])->prefix('teacher')
 Route::middleware(['auth', 'verified', 'role:admin'])->prefix('admin')->name('admin.')->group(function () {
     Route::get('/teacher-applications', [\App\Http\Controllers\Admin\TeacherApplicationController::class, 'index'])->name('teacher-applications.index');
     Route::post('/teacher-applications/{teacher}', [\App\Http\Controllers\Admin\TeacherApplicationController::class, 'decide'])->name('teacher-applications.decide');
+    Route::post('/test-library/reorder', [\App\Http\Controllers\Admin\TestController::class, 'reorderLibrary'])->name('test-library.reorder');
+    Route::post('/test-library/bulk', [\App\Http\Controllers\Admin\TestController::class, 'bulkUpdateLibrary'])->name('test-library.bulk');
+    Route::patch('/test-library/{test}', [\App\Http\Controllers\Admin\TestController::class, 'updateLibraryMetadata'])->name('test-library.update');
 });
 
 // Verified Engine routes

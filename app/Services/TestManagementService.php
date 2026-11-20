@@ -240,6 +240,9 @@ class TestManagementService
             $clone = $this->newDraft($test->title.' (Clone)', $test->test_type, $userId);
             $clone->description = $test->description;
             $clone->break_duration_minutes = $test->break_duration_minutes;
+            $clone->library_order = null;
+            $clone->featured_order = null;
+            $clone->is_featured = false;
             $clone->save();
             foreach ($test->sections as $section) {
                 $this->copySection($section, $clone, $userId);
@@ -454,6 +457,14 @@ class TestManagementService
             $publishedTest->has_unpublished_changes = false;
             $publishedTest->status = 'active';
             $publishedTest->is_public = $draft->is_public;
+            $publishedTest->library_order = $family->library_order ?? $draft->library_order;
+            $publishedTest->featured_order = $family->featured_order ?? $draft->featured_order;
+            $publishedTest->is_featured = $family->version_counter > 0
+                ? (bool) $family->is_featured
+                : (bool) ($family->is_featured || $draft->is_featured);
+            $publishedTest->library_category = $family->version_counter > 0
+                ? $family->library_category
+                : ($family->library_category ?? $draft->library_category);
             $publishedTest->ulid = (string) Str::ulid();
             $publishedTest->save();
 
@@ -546,6 +557,10 @@ class TestManagementService
                 'current_published_test_id' => $publishedTest->id,
                 'version_counter' => $nextVersion,
                 'is_published' => true,
+                'library_order' => $publishedTest->library_order,
+                'featured_order' => $publishedTest->featured_order,
+                'is_featured' => (bool) $publishedTest->is_featured,
+                'library_category' => $publishedTest->library_category,
             ]);
 
             $draft->update([
@@ -1000,5 +1015,357 @@ class TestManagementService
         if ($test) {
             $test->refreshTotalDuration();
         }
+    }
+
+    /**
+     * Compute why each test's test_type is locked from quick-editing in Test Library.
+     *
+     * @param  iterable<int, Test>  $tests
+     * @return array<int, ?string>
+     */
+    public function libraryTypeLockReasons(iterable $tests): array
+    {
+        $testList = collect($tests)->values();
+        if ($testList->isEmpty()) {
+            return [];
+        }
+
+        $familyIds = $testList->pluck('test_family_id')->filter()->unique()->values();
+        $familyTestMap = $familyIds->isNotEmpty()
+            ? Test::withTrashed()
+                ->whereIn('test_family_id', $familyIds)
+                ->get(['id', 'test_family_id'])
+                ->groupBy('test_family_id')
+                ->map(fn ($group) => $group->pluck('id')->all())
+                ->all()
+            : [];
+
+        $scopeByTestId = [];
+        $allIds = [];
+        foreach ($testList as $test) {
+            $scopeIds = ($test->test_family_id && isset($familyTestMap[$test->test_family_id]))
+                ? $familyTestMap[$test->test_family_id]
+                : [$test->id];
+            $scopeByTestId[$test->id] = $scopeIds;
+            foreach ($scopeIds as $id) {
+                $allIds[$id] = true;
+            }
+        }
+
+        $idPool = array_keys($allIds);
+        $usedByAttempts = array_flip(DB::table('user_tests')->whereIn('test_id', $idPool)->distinct()->pluck('test_id')->all());
+        $usedByAssignments = array_flip(DB::table('assignments')->whereIn('test_id', $idPool)->distinct()->pluck('test_id')->all());
+        $usedBySessions = array_flip(DB::table('exam_sessions')->whereIn('test_id', $idPool)->distinct()->pluck('test_id')->all());
+
+        $reasons = [];
+        foreach ($scopeByTestId as $testId => $scopeIds) {
+            $reason = null;
+            foreach ($scopeIds as $id) {
+                if (isset($usedByAttempts[$id])) {
+                    $reason = 'Locked because student attempts already exist.';
+                    break;
+                }
+                if (isset($usedByAssignments[$id])) {
+                    $reason = 'Locked because classroom assignments reference this test.';
+                } elseif (isset($usedBySessions[$id]) && $reason === null) {
+                    $reason = 'Locked because exam sessions reference this test.';
+                }
+            }
+            $reasons[$testId] = $reason;
+        }
+
+        return $reasons;
+    }
+
+    public function libraryTypeLockReason(Test $test): ?string
+    {
+        return $this->libraryTypeLockReasons([$test])[$test->id] ?? null;
+    }
+
+    /**
+     * Persist manual display order for active Test Library items.
+     *
+     * @param  array<int, int|string>  $orderedTestIds
+     */
+    public function reorderLibrary(array $orderedTestIds, string $scope = 'library'): void
+    {
+        $ids = collect($orderedTestIds)->map(fn ($id) => (int) $id)->filter(fn ($id) => $id > 0)->unique()->values();
+        if ($ids->isEmpty()) {
+            return;
+        }
+
+        $column = $scope === 'featured' ? 'featured_order' : 'library_order';
+
+        DB::transaction(function () use ($ids, $column): void {
+            $testsById = Test::whereIn('id', $ids)
+                ->where('status', 'active')
+                ->whereNull('superseded_at')
+                ->where('title', '!=', 'Test Preview')
+                ->get()
+                ->keyBy('id');
+
+            $familyIds = $testsById->pluck('test_family_id')->filter()->unique()->values();
+            if ($familyIds->isNotEmpty()) {
+                TestFamily::whereIn('id', $familyIds)->lockForUpdate()->get();
+            }
+
+            $seenFamilies = [];
+            $position = 1;
+            foreach ($ids as $id) {
+                /** @var ?Test $test */
+                $test = $testsById->get($id);
+                if (! $test) {
+                    continue;
+                }
+
+                if ($test->test_family_id) {
+                    if (isset($seenFamilies[$test->test_family_id])) {
+                        continue;
+                    }
+                    $seenFamilies[$test->test_family_id] = true;
+                    TestFamily::where('id', $test->test_family_id)->update([$column => $position]);
+                    Test::withTrashed()->where('test_family_id', $test->test_family_id)->update([$column => $position]);
+                } else {
+                    $test->forceFill([$column => $position])->save();
+                }
+
+                $position++;
+            }
+        });
+    }
+
+    /**
+     * Bulk-update library grouping, visibility, featured status, or group ordering.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    public function bulkUpdateLibrary(array $payload): void
+    {
+        $action = (string) ($payload['action'] ?? '');
+
+        DB::transaction(function () use ($action, $payload): void {
+            if (in_array($action, ['set_category', 'set_featured', 'set_public'], true)) {
+                $ids = collect((array) ($payload['test_ids'] ?? []))->map(fn ($id) => (int) $id)->filter(fn ($id) => $id > 0)->unique()->values();
+                if ($ids->isEmpty()) {
+                    return;
+                }
+
+                $tests = Test::whereIn('id', $ids)
+                    ->where('status', 'active')
+                    ->whereNull('superseded_at')
+                    ->where('title', '!=', 'Test Preview')
+                    ->get();
+
+                $updates = match ($action) {
+                    'set_category' => [
+                        'library_category' => ($cat = trim((string) ($payload['library_category'] ?? ''))) !== '' ? $cat : null,
+                    ],
+                    'set_featured' => ($flag = (bool) ($payload['value'] ?? false))
+                        ? ['is_featured' => true]
+                        : ['is_featured' => false, 'featured_order' => null],
+                    'set_public' => ['is_public' => (bool) ($payload['value'] ?? false)],
+                };
+
+                $familyUpdates = $action === 'set_public' ? [] : $updates;
+
+                $familyIds = $tests->pluck('test_family_id')->filter()->unique()->values();
+                if ($familyIds->isNotEmpty()) {
+                    TestFamily::whereIn('id', $familyIds)->lockForUpdate()->get();
+                    if ($familyUpdates !== []) {
+                        TestFamily::whereIn('id', $familyIds)->update($familyUpdates);
+                    }
+                    Test::withTrashed()
+                        ->whereIn('test_family_id', $familyIds)
+                        ->where(function ($q) {
+                            $q->whereNull('version_number')->orWhereNull('superseded_at');
+                        })
+                        ->update($updates);
+                }
+
+                $unfamiliedIds = $tests->whereNull('test_family_id')->pluck('id')->all();
+                if ($unfamiliedIds !== []) {
+                    Test::whereIn('id', $unfamiliedIds)->update($updates);
+                }
+
+                if ($action === 'set_category' && ! empty($payload['ordered_test_ids'])) {
+                    $this->reorderLibrary((array) $payload['ordered_test_ids'], 'library');
+                }
+
+                return;
+            }
+
+            if ($action === 'rename_group' || $action === 'delete_group') {
+                $from = trim((string) ($payload['from_category'] ?? ''));
+                if ($from === '') {
+                    throw ValidationException::withMessages(['from_category' => 'Source group name is required.']);
+                }
+
+                $to = $action === 'rename_group' ? trim((string) ($payload['to_category'] ?? '')) : null;
+                if ($action === 'rename_group' && ($to === null || $to === '')) {
+                    throw ValidationException::withMessages(['to_category' => 'Enter a new group name.']);
+                }
+
+                $familyIds = TestFamily::where('library_category', $from)->pluck('id');
+                if ($familyIds->isNotEmpty()) {
+                    TestFamily::whereIn('id', $familyIds)->update(['library_category' => $to]);
+                    Test::withTrashed()->whereIn('test_family_id', $familyIds)->update(['library_category' => $to]);
+                }
+                Test::withTrashed()->whereNull('test_family_id')->where('library_category', $from)->update(['library_category' => $to]);
+
+                return;
+            }
+
+            if ($action === 'reorder_groups') {
+                $orderedCategories = collect((array) ($payload['ordered_categories'] ?? []))
+                    ->map(fn ($name) => trim((string) $name))
+                    ->filter(fn ($name) => $name !== '')
+                    ->unique()
+                    ->values()
+                    ->all();
+
+                $activeTests = Test::query()
+                    ->leftJoin('test_families', 'test_families.id', '=', 'tests.test_family_id')
+                    ->select('tests.*')
+                    ->with('family')
+                    ->where('tests.status', 'active')
+                    ->whereNull('tests.superseded_at')
+                    ->where('tests.title', '!=', 'Test Preview')
+                    ->where(function ($q) {
+                        $q->whereNull('tests.test_family_id')
+                            ->orWhere(function ($fq) {
+                                $fq->whereNotNull('tests.version_number')
+                                    ->where('test_families.is_published', true)
+                                    ->whereColumn('test_families.current_published_test_id', 'tests.id');
+                            });
+                    })
+                    ->orderByRaw('CASE WHEN COALESCE(test_families.library_order, tests.library_order) IS NULL THEN 1 ELSE 0 END ASC')
+                    ->orderByRaw('COALESCE(test_families.library_order, tests.library_order) ASC')
+                    ->orderByDesc('tests.id')
+                    ->get();
+
+                $grouped = $activeTests->groupBy(fn (Test $t) => trim((string) ($t->libraryCategory() ?? '')));
+                $remainingCategories = $grouped->keys()
+                    ->filter(fn ($k) => $k !== '' && ! in_array($k, $orderedCategories, true))
+                    ->values()
+                    ->all();
+
+                $orderedIds = [];
+                foreach (array_merge($orderedCategories, $remainingCategories, ['']) as $catKey) {
+                    foreach ($grouped->get($catKey, collect()) as $test) {
+                        $orderedIds[] = $test->id;
+                    }
+                }
+
+                $this->reorderLibrary($orderedIds, 'library');
+            }
+        });
+    }
+
+    /**
+     * Update Test Library metadata and visibility directly on live tests without unpublishing.
+     *
+     * @param  array<string, mixed>  $attributes
+     */
+    public function updateLibraryMetadata(Test $test, array $attributes): Test
+    {
+        if ($test->isPreview() || $test->status !== 'active' || $test->superseded_at !== null) {
+            throw ValidationException::withMessages([
+                'test' => 'Only active, current library tests can be updated here.',
+            ]);
+        }
+
+        return DB::transaction(function () use ($test, $attributes): Test {
+            $family = null;
+            $liveTest = Test::lockForUpdate()->findOrFail($test->id);
+
+            if ($liveTest->test_family_id) {
+                $family = TestFamily::where('id', $liveTest->test_family_id)->lockForUpdate()->firstOrFail();
+                if (! $family->is_published || ! $family->current_published_test_id) {
+                    throw ValidationException::withMessages([
+                        'test' => 'Only published tests can be managed in Test Library.',
+                    ]);
+                }
+                if ((int) $family->current_published_test_id !== (int) $liveTest->id) {
+                    $liveTest = Test::lockForUpdate()->findOrFail($family->current_published_test_id);
+                }
+            }
+
+            $testUpdates = [];
+            $familyUpdates = [];
+
+            if (array_key_exists('title', $attributes)) {
+                $title = trim((string) $attributes['title']);
+                if ($title === '' || $title === 'Test Preview') {
+                    throw ValidationException::withMessages([
+                        'title' => 'Enter a valid test title.',
+                    ]);
+                }
+                $testUpdates['title'] = $title;
+            }
+
+            if (array_key_exists('description', $attributes)) {
+                $description = trim((string) ($attributes['description'] ?? ''));
+                $testUpdates['description'] = $description !== '' ? $description : null;
+            }
+
+            if (array_key_exists('library_category', $attributes)) {
+                $category = trim((string) ($attributes['library_category'] ?? ''));
+                $normalizedCategory = $category !== '' ? $category : null;
+                $testUpdates['library_category'] = $normalizedCategory;
+                $familyUpdates['library_category'] = $normalizedCategory;
+            }
+
+            if (array_key_exists('is_featured', $attributes)) {
+                $isFeatured = (bool) $attributes['is_featured'];
+                $testUpdates['is_featured'] = $isFeatured;
+                $familyUpdates['is_featured'] = $isFeatured;
+                if (! $isFeatured) {
+                    $testUpdates['featured_order'] = null;
+                    $familyUpdates['featured_order'] = null;
+                }
+            }
+
+            if (array_key_exists('is_public', $attributes)) {
+                $testUpdates['is_public'] = (bool) $attributes['is_public'];
+            }
+
+            if (array_key_exists('test_type', $attributes) && (string) $attributes['test_type'] !== $liveTest->test_type) {
+                $lockReason = $this->libraryTypeLockReason($liveTest);
+                if ($lockReason !== null) {
+                    throw ValidationException::withMessages([
+                        'test_type' => $lockReason,
+                    ]);
+                }
+
+                $newType = (string) $attributes['test_type'];
+                $liveTest->test_type = $newType;
+                try {
+                    $this->structures->validateForPublication($liveTest);
+                } catch (ValidationException $e) {
+                    $message = collect($e->errors())->flatten()->first()
+                        ?: 'Test structure is incompatible with the selected test type.';
+                    throw ValidationException::withMessages(['test_type' => $message]);
+                }
+                $testUpdates['test_type'] = $newType;
+            }
+
+            if ($testUpdates !== []) {
+                $liveTest->forceFill($testUpdates)->save();
+            }
+
+            if ($family) {
+                if ($familyUpdates !== []) {
+                    $family->update($familyUpdates);
+                }
+                if ($family->draft_test_id) {
+                    $draft = Test::lockForUpdate()->find($family->draft_test_id);
+                    if ($draft && $testUpdates !== []) {
+                        $draft->forceFill($testUpdates)->save();
+                    }
+                }
+            }
+
+            return $liveTest->fresh(['family', 'sections.modules']) ?? $liveTest;
+        });
     }
 }

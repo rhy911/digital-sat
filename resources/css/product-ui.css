@@ -384,9 +384,13 @@ body.product-ui {
     transform: none;
 }
 
-.product-ui .class-catalog-grid,
-.product-ui .tests-grid {
+.product-ui .class-catalog-grid {
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+    gap: 1rem;
+}
+
+.product-ui .tests-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
     gap: 1rem;
 }
 
