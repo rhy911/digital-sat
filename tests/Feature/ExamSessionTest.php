@@ -16,11 +16,14 @@ use App\Models\UserTestAnswerReview;
 use App\Models\UserTestModuleSubmission;
 use App\Livewire\Teacher\ExamAttemptMonitor;
 use App\Services\AttemptEngine;
+use App\Services\ExamSessionService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Cache;
-use Livewire\Livewire;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Livewire\Livewire;
 use Tests\TestCase;
 
 class ExamSessionTest extends TestCase
@@ -1334,6 +1337,387 @@ class ExamSessionTest extends TestCase
             ->assertOk()
             ->assertJsonFragment(['candidate_count' => 1])
             ->assertSee('exam-candidate', false);
+    }
+
+    public function test_host_can_delete_session_and_all_attempts_and_orphaned_guests(): void
+    {
+        [, $modules, $inProgressGuestAttempt] = $this->examSessionAttempt(moduleCount: 1);
+        $session = $inProgressGuestAttempt->examSession;
+        $teacher = $session->teacher;
+        $test = $session->test;
+        $module = $modules[0];
+        $question = $module->questions->firstOrFail();
+        $inProgressGuest = $inProgressGuestAttempt->user;
+
+        $answer = UserTestAnswer::create([
+            'user_test_id' => $inProgressGuestAttempt->id,
+            'module_id' => $module->id,
+            'question_id' => $question->id,
+            'selected_answer' => 'A',
+            'is_correct' => true,
+        ]);
+        $submission = UserTestModuleSubmission::create([
+            'user_test_id' => $inProgressGuestAttempt->id,
+            'module_id' => $module->id,
+            'result' => ['status' => 'success'],
+            'submitted_at' => now(),
+        ]);
+        $review = UserTestAnswerReview::create([
+            'user_test_answer_id' => $answer->id,
+            'student_error_type' => 'careless',
+        ]);
+
+        if (Schema::hasTable('sessions') && Schema::hasColumn('sessions', 'user_id')) {
+            DB::table('sessions')->insert([
+                'id' => 'guest_sess_'.Str::random(16),
+                'user_id' => $inProgressGuest->id,
+                'ip_address' => '127.0.0.1',
+                'user_agent' => 'PHPUnit',
+                'payload' => base64_encode('test'),
+                'last_activity' => now()->timestamp,
+            ]);
+        }
+
+        $completedGuest = $this->makeGuest(['name' => 'Completed Guest']);
+        $completedGuestAttempt = UserTest::create([
+            'user_id' => $completedGuest->id,
+            'test_id' => $test->id,
+            'exam_session_id' => $session->id,
+            'guest_name' => 'Completed Guest',
+            'status' => 'completed',
+            'total_score' => 1210,
+            'completed_at' => now(),
+        ]);
+
+        // Guest who also owns another attempt outside this session must NOT be deleted.
+        $guestWithOtherAttempt = $this->makeGuest(['name' => 'Dual Session Guest']);
+        $dualSessionAttempt = UserTest::create([
+            'user_id' => $guestWithOtherAttempt->id,
+            'test_id' => $test->id,
+            'exam_session_id' => $session->id,
+            'guest_name' => 'Dual Session Guest',
+            'status' => 'completed',
+            'total_score' => 1180,
+            'completed_at' => now(),
+        ]);
+        $otherPracticeAttempt = UserTest::create([
+            'user_id' => $guestWithOtherAttempt->id,
+            'test_id' => $test->id,
+            'status' => 'completed',
+            'total_score' => 1100,
+            'completed_at' => now()->subDay(),
+        ]);
+
+        $student = User::factory()->create(['role' => 'student', 'email_verified_at' => now()]);
+        $studentAttempt = UserTest::create([
+            'user_id' => $student->id,
+            'test_id' => $test->id,
+            'exam_session_id' => $session->id,
+            'status' => 'completed',
+            'total_score' => 1350,
+            'completed_at' => now(),
+        ]);
+
+        Cache::put("scoring_result_{$inProgressGuestAttempt->id}", ['cached' => true], 300);
+        Cache::put("scoring_result_{$completedGuestAttempt->id}", ['cached' => true], 300);
+
+        $this->actingAs($teacher)
+            ->delete(route('teacher.exam-sessions.destroy', $session), [
+                'attempt_policy' => ExamSessionService::DELETE_ALL_ATTEMPTS,
+            ])
+            ->assertRedirect(route('teacher.exam-sessions.index'))
+            ->assertSessionHas('success');
+
+        // Hard delete: row must not exist even when querying withTrashed.
+        $this->assertNull(ExamSession::withTrashed()->find($session->id));
+
+        foreach ([$inProgressGuestAttempt, $completedGuestAttempt, $dualSessionAttempt, $studentAttempt] as $deletedAttempt) {
+            $this->assertDatabaseMissing('user_tests', ['id' => $deletedAttempt->id]);
+        }
+        $this->assertDatabaseMissing('user_test_answers', ['id' => $answer->id]);
+        $this->assertDatabaseMissing('user_test_module_submissions', ['id' => $submission->id]);
+        $this->assertDatabaseMissing('user_test_answer_reviews', ['id' => $review->id]);
+
+        // Orphaned guest accounts (0 remaining attempts) are hard-deleted alongside their session rows.
+        $this->assertNull(User::withTrashed()->find($inProgressGuest->id));
+        $this->assertNull(User::withTrashed()->find($completedGuest->id));
+        if (Schema::hasTable('sessions') && Schema::hasColumn('sessions', 'user_id')) {
+            $this->assertDatabaseMissing('sessions', ['user_id' => $inProgressGuest->id]);
+        }
+
+        // Real users, tests, and guests who still own other attempts are preserved.
+        $this->assertDatabaseHas('users', ['id' => $student->id]);
+        $this->assertDatabaseHas('users', ['id' => $guestWithOtherAttempt->id]);
+        $this->assertDatabaseHas('user_tests', ['id' => $otherPracticeAttempt->id]);
+        $this->assertDatabaseHas('tests', ['id' => $test->id]);
+
+        $this->assertNull(Cache::get("scoring_result_{$inProgressGuestAttempt->id}"));
+        $this->assertNull(Cache::get("scoring_result_{$completedGuestAttempt->id}"));
+
+        // Deleted session links and score reports return 404.
+        $this->get(route('exam-join.show', $session->code))->assertNotFound();
+        $this->actingAs($teacher)->get(route('teacher.exam-sessions.show', $session))->assertNotFound();
+        $this->actingAs($student)->get(route('student.scores.show', $studentAttempt))->assertNotFound();
+
+        // Also works in paused and closed states (including 0-attempt sessions).
+        foreach ([ExamSession::STATUS_PAUSED, ExamSession::STATUS_CLOSED] as $status) {
+            $extra = ExamSession::create([
+                'teacher_id' => $teacher->id,
+                'test_id' => $test->id,
+                'title' => "Empty {$status} Session",
+                'status' => $status,
+            ]);
+
+            $this->actingAs($teacher)
+                ->delete(route('teacher.exam-sessions.destroy', $extra), [
+                    'attempt_policy' => ExamSessionService::DELETE_ALL_ATTEMPTS,
+                ])
+                ->assertRedirect(route('teacher.exam-sessions.index'))
+                ->assertSessionHas('success');
+
+            $this->assertNull(ExamSession::withTrashed()->find($extra->id));
+        }
+    }
+
+    public function test_host_can_delete_session_while_keeping_completed_attempts(): void
+    {
+        [, $modules, $inProgressGuestAttempt] = $this->examSessionAttempt(moduleCount: 1);
+        $session = $inProgressGuestAttempt->examSession;
+        $teacher = $session->teacher;
+        $test = $session->test;
+        $test->update(['test_type' => 'full_length']);
+        $inProgressGuest = $inProgressGuestAttempt->user;
+
+        $abandonedStudent = User::factory()->create(['role' => 'student', 'email_verified_at' => now()]);
+        $abandonedAttempt = UserTest::create([
+            'user_id' => $abandonedStudent->id,
+            'test_id' => $test->id,
+            'exam_session_id' => $session->id,
+            'status' => 'abandoned',
+        ]);
+
+        $completedStudent = User::factory()->create(['role' => 'student', 'email_verified_at' => now()]);
+        $studentCompletedAttempt = UserTest::create([
+            'user_id' => $completedStudent->id,
+            'test_id' => $test->id,
+            'exam_session_id' => $session->id,
+            'status' => 'completed',
+            'score_reading_writing' => 640,
+            'score_math' => 660,
+            'total_score' => 1300,
+            'completed_at' => now(),
+        ]);
+
+        $completedGuest = $this->makeGuest(['name' => 'Kept Guest']);
+        $guestCompletedAttempt = UserTest::create([
+            'user_id' => $completedGuest->id,
+            'test_id' => $test->id,
+            'exam_session_id' => $session->id,
+            'guest_name' => 'Kept Guest',
+            'status' => 'completed',
+            'score_reading_writing' => 590,
+            'score_math' => 610,
+            'total_score' => 1200,
+            'completed_at' => now(),
+        ]);
+
+        $this->actingAs($teacher)
+            ->delete(route('teacher.exam-sessions.destroy', $session), [
+                'attempt_policy' => ExamSessionService::KEEP_COMPLETED_ATTEMPTS,
+            ])
+            ->assertRedirect(route('teacher.exam-sessions.index'))
+            ->assertSessionHas('success');
+
+        $this->assertNull(ExamSession::withTrashed()->find($session->id));
+
+        // Incomplete attempts and their orphaned guest user are deleted; real student is preserved.
+        $this->assertDatabaseMissing('user_tests', ['id' => $inProgressGuestAttempt->id]);
+        $this->assertDatabaseMissing('user_tests', ['id' => $abandonedAttempt->id]);
+        $this->assertNull(User::withTrashed()->find($inProgressGuest->id));
+        $this->assertDatabaseHas('users', ['id' => $abandonedStudent->id]);
+
+        // Both completed attempts are kept and detached cleanly.
+        $studentCompletedAttempt->refresh();
+        $guestCompletedAttempt->refresh();
+        $this->assertNull($studentCompletedAttempt->exam_session_id);
+        $this->assertNull($guestCompletedAttempt->exam_session_id);
+        $this->assertDatabaseHas('users', ['id' => $completedGuest->id]);
+
+        // Signed-in student and unlinked guest can still view their reports.
+        $this->actingAs($completedStudent)
+            ->get(route('student.scores.show', $studentCompletedAttempt))
+            ->assertOk()
+            ->assertSee('1300')
+            ->assertDontSee($session->title);
+
+        $this->actingAs($completedGuest)
+            ->get(route('student.scores.show', $guestCompletedAttempt))
+            ->assertOk()
+            ->assertSee('1200')
+            ->assertDontSee($session->title);
+
+        // EnsureEmailIsVerified continues routing the unlinked guest to their kept report (not /public-trial).
+        $this->actingAs($completedGuest)
+            ->get(route('home'))
+            ->assertRedirect(route('exam-join.result', $guestCompletedAttempt));
+
+        // Unlinked guest can still merge their kept attempt into a real account.
+        $mergedCount = app(ExamSessionService::class)->mergeGuestAccount($completedGuest->id, $completedStudent);
+        $this->assertSame(1, $mergedCount);
+        $this->assertSame($completedStudent->id, $guestCompletedAttempt->fresh()->user_id);
+
+        // Host teacher can no longer reach the deleted session or detached attempt.
+        $this->actingAs($teacher)->get(route('teacher.exam-sessions.show', $session))->assertNotFound();
+        $this->actingAs($teacher)->get(route('student.scores.show', $studentCompletedAttempt))->assertForbidden();
+
+        // In-progress guest's next engine heartbeat/autosave fails now that attempt & guest are gone.
+        $this->actingAs($inProgressGuest)
+            ->postJson(route('engine.test.autosave-module'), [
+                'user_test_id' => $inProgressGuestAttempt->id,
+                'module_id' => $modules[0]->id,
+                'answers' => [1 => 'A'],
+            ])
+            ->assertStatus(403);
+    }
+
+    public function test_session_deletion_authorization_and_validation(): void
+    {
+        [, , $attempt] = $this->examSessionAttempt(moduleCount: 1);
+        $session = $attempt->examSession;
+
+        $otherTeacher = $this->approvedTeacher();
+        $this->actingAs($otherTeacher)
+            ->delete(route('teacher.exam-sessions.destroy', $session), [
+                'attempt_policy' => ExamSessionService::DELETE_ALL_ATTEMPTS,
+            ])
+            ->assertForbidden();
+        $this->assertDatabaseHas('exam_sessions', ['id' => $session->id]);
+        $this->assertDatabaseHas('user_tests', ['id' => $attempt->id]);
+
+        $hostTeacher = $session->teacher;
+        $this->actingAs($hostTeacher)
+            ->from(route('teacher.exam-sessions.show', $session))
+            ->delete(route('teacher.exam-sessions.destroy', $session), [
+                'attempt_policy' => 'invalid_policy',
+            ])
+            ->assertRedirect(route('teacher.exam-sessions.show', $session))
+            ->assertSessionHasErrors('attempt_policy');
+        $this->assertDatabaseHas('exam_sessions', ['id' => $session->id]);
+
+        $this->actingAs($hostTeacher)
+            ->deleteJson(route('teacher.exam-sessions.destroy', $session), [])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('attempt_policy');
+
+        $admin = User::factory()->create(['role' => 'admin', 'email_verified_at' => now()]);
+        $this->actingAs($admin)
+            ->delete(route('teacher.exam-sessions.destroy', $session), [
+                'attempt_policy' => ExamSessionService::DELETE_ALL_ATTEMPTS,
+            ])
+            ->assertRedirect(route('teacher.exam-sessions.index'));
+
+        $this->assertNull(ExamSession::withTrashed()->find($session->id));
+        $this->assertDatabaseMissing('user_tests', ['id' => $attempt->id]);
+    }
+
+    public function test_active_scoring_lock_or_marker_aborts_session_deletion_atomically(): void
+    {
+        [, $modules, $lockedAttempt] = $this->examSessionAttempt(moduleCount: 1);
+        $session = $lockedAttempt->examSession;
+        $teacher = $session->teacher;
+        $moduleId = (int) $modules[0]->id;
+
+        $siblingGuest = $this->makeGuest(['name' => 'Sibling Guest']);
+        $siblingAttempt = UserTest::create([
+            'user_id' => $siblingGuest->id,
+            'test_id' => $session->test_id,
+            'exam_session_id' => $session->id,
+            'guest_name' => 'Sibling Guest',
+            'status' => 'abandoned',
+        ]);
+
+        // 1. Active submit lock blocks both browser form (redirect + flash error) and JSON (409) atomically.
+        $submitLock = Cache::lock("module_submit_lock_{$lockedAttempt->id}_{$moduleId}", 240);
+        $this->assertTrue($submitLock->get());
+
+        $this->actingAs($teacher)
+            ->delete(route('teacher.exam-sessions.destroy', $session), [
+                'attempt_policy' => ExamSessionService::KEEP_COMPLETED_ATTEMPTS,
+            ])
+            ->assertRedirect(route('teacher.exam-sessions.show', $session))
+            ->assertSessionHas('error');
+
+        $this->actingAs($teacher)
+            ->deleteJson(route('teacher.exam-sessions.destroy', $session), [
+                'attempt_policy' => ExamSessionService::DELETE_ALL_ATTEMPTS,
+            ])
+            ->assertStatus(409);
+
+        $this->assertDatabaseHas('exam_sessions', ['id' => $session->id]);
+        $this->assertDatabaseHas('user_tests', ['id' => $lockedAttempt->id]);
+        $this->assertDatabaseHas('user_tests', ['id' => $siblingAttempt->id]);
+        $this->assertDatabaseHas('users', ['id' => $siblingGuest->id]);
+
+        $submitLock->release();
+
+        // 2. Active submit marker also aborts atomically.
+        Cache::put(AttemptEngine::submitMarkerKey((int) $lockedAttempt->id, $moduleId), 1, 240);
+
+        $this->actingAs($teacher)
+            ->deleteJson(route('teacher.exam-sessions.destroy', $session), [
+                'attempt_policy' => ExamSessionService::DELETE_ALL_ATTEMPTS,
+            ])
+            ->assertStatus(409);
+
+        $this->assertDatabaseHas('exam_sessions', ['id' => $session->id]);
+        $this->assertDatabaseHas('user_tests', ['id' => $siblingAttempt->id]);
+
+        Cache::forget(AttemptEngine::submitMarkerKey((int) $lockedAttempt->id, $moduleId));
+
+        // 3. After lock & marker clear, retry deletes cleanly.
+        $this->actingAs($teacher)
+            ->delete(route('teacher.exam-sessions.destroy', $session), [
+                'attempt_policy' => ExamSessionService::DELETE_ALL_ATTEMPTS,
+            ])
+            ->assertRedirect(route('teacher.exam-sessions.index'))
+            ->assertSessionHas('success');
+
+        $this->assertNull(ExamSession::withTrashed()->find($session->id));
+    }
+
+    public function test_session_detail_renders_danger_zone_and_delete_modal_states(): void
+    {
+        [, , $attempt] = $this->examSessionAttempt(moduleCount: 1);
+        $session = $attempt->examSession;
+        $teacher = $session->teacher;
+
+        // With 0 completed attempts: policy picker is hidden and direct hidden policy + confirm button are enabled.
+        $zeroCompletedHtml = $this->actingAs($teacher)
+            ->get(route('teacher.exam-sessions.show', $session))
+            ->assertOk()
+            ->assertSee('Danger zone')
+            ->assertSee('openDeleteSessionModal', false)
+            ->assertSee('deleteSessionModal', false)
+            ->assertSee('aria-describedby="deleteSessionSummary"', false)
+            ->getContent();
+
+        $this->assertMatchesRegularExpression('/id="deleteSessionPolicyGroup"[^>]*class="[^"]*hidden/', (string) $zeroCompletedHtml);
+        $this->assertDoesNotMatchRegularExpression('/id="deleteSessionDirectPolicy"[^>]*disabled/', (string) $zeroCompletedHtml);
+        $this->assertDoesNotMatchRegularExpression('/id="confirmDeleteSessionBtn"[^>]*disabled/', (string) $zeroCompletedHtml);
+
+        // With >= 1 completed attempt: policy picker is shown, direct input disabled, confirm disabled until selection.
+        $attempt->update(['status' => 'completed', 'completed_at' => now(), 'total_score' => 1150]);
+
+        $withCompletedHtml = $this->actingAs($teacher)
+            ->get(route('teacher.exam-sessions.show', $session))
+            ->assertOk()
+            ->assertSee('Delete session and all attempts')
+            ->assertSee('Delete session, keep completed attempts')
+            ->getContent();
+
+        $this->assertDoesNotMatchRegularExpression('/id="deleteSessionPolicyGroup"[^>]*class="[^"]*hidden/', (string) $withCompletedHtml);
+        $this->assertMatchesRegularExpression('/id="deleteSessionDirectPolicy"[^>]*disabled/', (string) $withCompletedHtml);
+        $this->assertMatchesRegularExpression('/id="confirmDeleteSessionBtn"[^>]*disabled/', (string) $withCompletedHtml);
     }
 
     /**

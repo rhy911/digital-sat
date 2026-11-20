@@ -161,8 +161,8 @@
                         </x-ui.card>
                     </div>
 
-                    <div class="lg:col-span-4">
-                        <x-ui.card stretch aria-labelledby="session-state-title">
+                    <div class="lg:col-span-4 flex flex-col gap-6">
+                        <x-ui.card aria-labelledby="session-state-title">
                             <x-slot:header>
                                 <div class="home-panel__headline">
                                     <h2 id="session-state-title" class="home-panel__title">Session state</h2>
@@ -210,6 +210,25 @@
                                 </div>
                             </x-slot:footer>
                         </x-ui.card>
+
+                        <x-ui.card aria-labelledby="danger-zone-title" class="exam-danger-card">
+                            <x-slot:header>
+                                <div class="home-panel__headline">
+                                    <h2 id="danger-zone-title" class="home-panel__title exam-danger-card__title">Danger zone</h2>
+                                    <p class="home-panel__sub">Irreversible session removal</p>
+                                </div>
+                            </x-slot:header>
+
+                            <p class="exam-danger-card__body">
+                                Permanently delete this session and disable its join code. You can choose whether to
+                                remove all attempts or keep completed results.
+                            </p>
+
+                            <x-ui.button type="button" size="sm" variant="danger" id="openDeleteSessionModal">
+                                <x-slot:icon><x-ui.icon name="trash" class="w-4 h-4" /></x-slot:icon>
+                                Delete session
+                            </x-ui.button>
+                        </x-ui.card>
                     </div>
                 </div>
             </div>
@@ -235,11 +254,68 @@
         </div>
     </div>
 
+    {{-- Delete session dialog --}}
+    <div id="deleteSessionModal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm"
+        role="dialog" aria-modal="true" aria-labelledby="deleteSessionModalTitle" aria-describedby="deleteSessionSummary">
+        <div class="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+            <h2 id="deleteSessionModalTitle" class="home-panel__title">Delete "{{ $examSession->title }}"?</h2>
+            <p id="deleteSessionSummary" class="home-panel__sub mt-1"></p>
+
+            <div id="deleteSessionActiveWarning" class="exam-delete-alert mt-4 hidden" role="alert"></div>
+
+            <form id="deleteSessionForm" method="POST" action="{{ route('teacher.exam-sessions.destroy', $examSession) }}" class="mt-4">
+                @csrf
+                @method('DELETE')
+
+                <input type="hidden" id="deleteSessionDirectPolicy" name="attempt_policy" value="delete_all"
+                    @disabled($completedCount > 0)>
+
+                <fieldset id="deleteSessionPolicyGroup" class="exam-delete-options{{ $completedCount === 0 ? ' hidden' : '' }}">
+                    <legend class="sr-only">Choose what happens to saved attempts</legend>
+
+                    <label class="exam-delete-option">
+                        <input type="radio" name="attempt_policy" value="delete_all" @disabled($completedCount === 0)>
+                        <span class="exam-delete-option__body">
+                            <span class="exam-delete-option__title">Delete session and all attempts</span>
+                            <span class="exam-delete-option__desc">
+                                Permanently deletes all <span data-delete-total>{{ $candidates->count() }}</span>
+                                attempt(s) (<span data-delete-completed>{{ $completedCount }}</span> completed,
+                                <span data-delete-incomplete>{{ max(0, $candidates->count() - $completedCount) }}</span> incomplete),
+                                including all answers and score history.
+                            </span>
+                        </span>
+                    </label>
+
+                    <label class="exam-delete-option">
+                        <input type="radio" name="attempt_policy" value="keep_completed" @disabled($completedCount === 0)>
+                        <span class="exam-delete-option__body">
+                            <span class="exam-delete-option__title">Delete session, keep completed attempts</span>
+                            <span class="exam-delete-option__desc">
+                                Keeps <span data-delete-completed>{{ $completedCount }}</span> completed attempt(s)
+                                with candidates (they will no longer appear in Exam Sessions) and permanently deletes
+                                <span data-delete-incomplete>{{ max(0, $candidates->count() - $completedCount) }}</span> incomplete attempt(s).
+                            </span>
+                        </span>
+                    </label>
+                </fieldset>
+
+                <div class="mt-5 flex items-center justify-end gap-2">
+                    <x-ui.button type="button" size="sm" variant="secondary" id="cancelDeleteSession">Cancel</x-ui.button>
+                    <x-ui.button type="submit" size="sm" variant="danger" id="confirmDeleteSessionBtn" :disabled="$completedCount > 0">
+                        Delete permanently
+                    </x-ui.button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <script>
         (function () {
             const liveStatusUrl = @json(route('teacher.exam-sessions.live-status', $examSession));
+            const sessionCode = @json($examSession->code);
             const list = document.getElementById('candidateList');
             const qrModal = document.getElementById('qrModal');
+            const deleteModal = document.getElementById('deleteSessionModal');
             const copyBtn = document.getElementById('copyJoinLink');
 
             // --- Copy link -------------------------------------------------
@@ -298,8 +374,120 @@
             qrModal?.addEventListener('click', (event) => {
                 if (event.target === qrModal) closeQr();
             });
+
+            // --- Delete session dialog -------------------------------------
+            const openDeleteBtn = document.getElementById('openDeleteSessionModal');
+            const cancelDeleteBtn = document.getElementById('cancelDeleteSession');
+            const deleteForm = document.getElementById('deleteSessionForm');
+            const deleteSummary = document.getElementById('deleteSessionSummary');
+            const deleteActiveWarning = document.getElementById('deleteSessionActiveWarning');
+            const directPolicyInput = document.getElementById('deleteSessionDirectPolicy');
+            const policyGroup = document.getElementById('deleteSessionPolicyGroup');
+            const confirmDeleteBtn = document.getElementById('confirmDeleteSessionBtn');
+            const policyRadios = Array.from(deleteForm?.querySelectorAll('input[type="radio"][name="attempt_policy"]') ?? []);
+
+            const readInt = (id) => {
+                const parsed = Number.parseInt(document.getElementById(id)?.textContent ?? '', 10);
+                return Number.isNaN(parsed) ? 0 : Math.max(0, parsed);
+            };
+
+            const syncDeleteModal = ({ preserveSelection = false } = {}) => {
+                if (!deleteModal) return 0;
+
+                const total = readInt('candidateCount');
+                const inProgress = readInt('inProgressCount');
+                const completed = readInt('completedCount');
+                const incomplete = Math.max(0, total - completed);
+                const hasCompleted = completed > 0;
+                const wasDirectMode = policyGroup?.classList.contains('hidden') ?? true;
+
+                deleteModal.querySelectorAll('[data-delete-total]').forEach((el) => { el.textContent = String(total); });
+                deleteModal.querySelectorAll('[data-delete-completed]').forEach((el) => { el.textContent = String(completed); });
+                deleteModal.querySelectorAll('[data-delete-incomplete]').forEach((el) => { el.textContent = String(incomplete); });
+
+                if (deleteSummary) {
+                    const detail = hasCompleted
+                        ? `Choose how to handle the ${total} saved ${total === 1 ? 'attempt' : 'attempts'} below.`
+                        : (total > 0
+                            ? `All ${total} ${total === 1 ? 'attempt' : 'attempts'} will be permanently deleted.`
+                            : 'No candidates have joined yet.');
+                    deleteSummary.textContent = `This permanently removes the session and immediately disables code ${sessionCode}. ${detail}`;
+                }
+
+                if (deleteActiveWarning) {
+                    deleteActiveWarning.textContent = inProgress > 0
+                        ? `${inProgress} ${inProgress === 1 ? 'candidate' : 'candidates'} currently in progress will be disconnected immediately.`
+                        : '';
+                    deleteActiveWarning.classList.toggle('hidden', inProgress === 0);
+                }
+
+                policyGroup?.classList.toggle('hidden', !hasCompleted);
+                const resetRadios = !preserveSelection || !hasCompleted || (wasDirectMode && hasCompleted);
+                policyRadios.forEach((radio) => {
+                    if (resetRadios) radio.checked = false;
+                    radio.disabled = !hasCompleted;
+                });
+                if (directPolicyInput) directPolicyInput.disabled = hasCompleted;
+                if (confirmDeleteBtn) {
+                    confirmDeleteBtn.disabled = hasCompleted && !policyRadios.some((r) => r.checked);
+                    if (confirmDeleteBtn.disabled && document.activeElement === confirmDeleteBtn) {
+                        policyRadios[0]?.focus();
+                    }
+                }
+
+                return completed;
+            };
+
+            const openDeleteModal = () => {
+                if (!deleteModal) return;
+                const completed = syncDeleteModal();
+                deleteModal.classList.replace('hidden', 'flex');
+                (completed > 0 ? policyRadios[0] : cancelDeleteBtn)?.focus();
+            };
+
+            const closeDeleteModal = () => {
+                if (!deleteModal || !deleteModal.classList.contains('flex')) return;
+                deleteModal.classList.replace('flex', 'hidden');
+                openDeleteBtn?.focus();
+            };
+
+            openDeleteBtn?.addEventListener('click', openDeleteModal);
+            cancelDeleteBtn?.addEventListener('click', closeDeleteModal);
+            deleteModal?.addEventListener('click', (event) => {
+                if (event.target === deleteModal) closeDeleteModal();
+            });
+            policyRadios.forEach((radio) => {
+                radio.addEventListener('change', () => {
+                    if (confirmDeleteBtn) confirmDeleteBtn.disabled = false;
+                });
+            });
+            deleteForm?.addEventListener('submit', () => {
+                if (confirmDeleteBtn) confirmDeleteBtn.disabled = true;
+            });
+
             document.addEventListener('keydown', (event) => {
-                if (event.key === 'Escape' && qrModal.classList.contains('flex')) closeQr();
+                if (event.key === 'Escape') {
+                    if (qrModal?.classList.contains('flex')) closeQr();
+                    if (deleteModal?.classList.contains('flex')) closeDeleteModal();
+                    return;
+                }
+
+                if (event.key === 'Tab' && deleteModal?.classList.contains('flex')) {
+                    const focusables = Array.from(
+                        deleteModal.querySelectorAll('button:not([disabled]), input:not([disabled]):not([type="hidden"]), [href], [tabindex]:not([tabindex="-1"])')
+                    ).filter((el) => el.offsetParent !== null);
+                    if (focusables.length === 0) return;
+
+                    const first = focusables[0];
+                    const last = focusables[focusables.length - 1];
+                    if (event.shiftKey && (document.activeElement === first || !deleteModal.contains(document.activeElement))) {
+                        event.preventDefault();
+                        last.focus();
+                    } else if (!event.shiftKey && (document.activeElement === last || !deleteModal.contains(document.activeElement))) {
+                        event.preventDefault();
+                        first.focus();
+                    }
+                }
             });
 
             // --- Live roster -----------------------------------------------
@@ -321,6 +509,10 @@
                     setText('inProgressCount', data.in_progress_count);
                     setText('completedCount', data.completed_count);
                     setText('averageScore', data.average_score ?? '—');
+
+                    if (deleteModal?.classList.contains('flex')) {
+                        syncDeleteModal({ preserveSelection: true });
+                    }
 
                     // Replacing the roster destroys and rebuilds every row, which
                     // would close an Actions menu the teacher is mid-way through

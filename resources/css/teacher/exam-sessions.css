@@ -628,6 +628,95 @@ button.qmap-cell:hover {
     }
 }
 
+/* --- Danger zone & delete modal -------------------------------------------- */
+
+.product-ui .ui-card.exam-danger-card {
+    border-color: color-mix(in oklab, var(--ds-danger) 28%, var(--ds-border-default));
+}
+
+.exam-danger-card__title {
+    color: var(--ds-danger-strong);
+}
+
+.exam-danger-card__body {
+    margin: 0 0 1rem;
+    font-size: 0.875rem;
+    line-height: 1.5;
+    color: var(--ds-text-secondary);
+}
+
+.exam-delete-alert {
+    padding: 0.75rem 0.875rem;
+    border: 1px solid color-mix(in oklab, var(--ds-danger) 30%, transparent);
+    border-radius: 0.75rem;
+    background: var(--ds-danger-soft);
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--ds-danger-strong);
+}
+
+.exam-delete-options {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.exam-delete-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    padding: 0.875rem;
+    border: 1px solid var(--ds-border-default);
+    border-radius: 0.75rem;
+    background: var(--ds-surface);
+    cursor: pointer;
+    transition: border-color var(--motion-fast), background-color var(--motion-fast);
+}
+
+@media (hover: hover) {
+    .exam-delete-option:hover {
+        border-color: var(--ds-border-strong);
+    }
+}
+
+.exam-delete-option:focus-within {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--ds-surface), 0 0 0 4px var(--ds-focus);
+}
+
+.exam-delete-option:has(input:checked) {
+    border-color: var(--ds-danger);
+    background: var(--ds-danger-soft);
+}
+
+.exam-delete-option input[type='radio'] {
+    margin-top: 0.2rem;
+    accent-color: var(--ds-danger);
+    flex-shrink: 0;
+}
+
+.exam-delete-option__body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+}
+
+.exam-delete-option__title {
+    font-size: 0.875rem;
+    font-weight: 700;
+    color: var(--ds-text-primary);
+}
+
+.exam-delete-option__desc {
+    font-size: 0.875rem;
+    line-height: 1.45;
+    color: var(--ds-text-secondary);
+}
+
 /* --- QR dialog ------------------------------------------------------------- */
 
 .exam-qr__frame {
@@ -694,5 +783,9 @@ button.qmap-cell:hover {
 @media (prefers-reduced-motion: reduce) {
     .exam-live__dot {
         animation: none;
+    }
+
+    .exam-delete-option {
+        transition: none;
     }
 }

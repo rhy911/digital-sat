@@ -203,6 +203,7 @@ Route::middleware(['auth', 'verified', 'role:admin,teacher'])->prefix('teacher')
         Route::get('/exam-sessions', [\App\Http\Controllers\Teacher\ExamSessionController::class, 'index'])->name('exam-sessions.index');
         Route::post('/exam-sessions', [\App\Http\Controllers\Teacher\ExamSessionController::class, 'store'])->name('exam-sessions.store');
         Route::get('/exam-sessions/{examSession}', [\App\Http\Controllers\Teacher\ExamSessionController::class, 'show'])->name('exam-sessions.show');
+        Route::delete('/exam-sessions/{examSession}', [\App\Http\Controllers\Teacher\ExamSessionController::class, 'destroy'])->name('exam-sessions.destroy');
         Route::post('/exam-sessions/{examSession}/update-version', [\App\Http\Controllers\Teacher\ExamSessionController::class, 'updateVersion'])->name('exam-sessions.update-version');
         Route::put('/exam-sessions/{examSession}/status', [\App\Http\Controllers\Teacher\ExamSessionController::class, 'updateStatus'])->name('exam-sessions.status.update');
         Route::delete('/exam-sessions/{examSession}/attempts/{userTest}', [\App\Http\Controllers\Teacher\ExamSessionController::class, 'destroyAttempt'])->name('exam-sessions.attempts.destroy');

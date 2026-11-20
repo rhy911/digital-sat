@@ -9,10 +9,12 @@ use App\Models\User;
 use App\Models\UserTest;
 use App\Models\UserTestAnswer;
 use App\Models\UserTestMergeAlias;
+use App\Models\UserTestModuleSubmission;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 /**
@@ -24,6 +26,13 @@ use Illuminate\Support\Str;
  */
 class ExamSessionService
 {
+    public const DELETE_ALL_ATTEMPTS = 'delete_all';
+
+    public const KEEP_COMPLETED_ATTEMPTS = 'keep_completed';
+
+    /** @var list<string> */
+    public const GUEST_ARTIFACT_TABLES = ['sessions', 'notifications', 'personal_access_tokens'];
+
     public function __construct(
         private AttemptEngine $engine,
     ) {}
@@ -368,39 +377,223 @@ class ExamSessionService
             $lockedAttempt = UserTest::whereKey($attempt->id)->lockForUpdate()->first();
             abort_unless((bool) $lockedAttempt, 404, 'Attempt not found.');
 
-            $modules = $lockedAttempt->moduleSubmissions()
+            $attemptId = (int) $lockedAttempt->id;
+            $moduleIds = $lockedAttempt->moduleSubmissions()
                 ->pluck('module_id')
                 ->push($lockedAttempt->current_module_id)
                 ->filter()
-                ->unique();
+                ->map(fn ($moduleId) => (int) $moduleId)
+                ->unique()
+                ->sort()
+                ->values()
+                ->all();
 
-            $locks = [];
-            try {
-                foreach ($modules as $moduleId) {
-                    $lock = Cache::lock("module_submit_lock_{$lockedAttempt->id}_{$moduleId}", (int) config('scoring.lock_ttl', 240));
+            $this->withAttemptSubmitLocks(
+                [$attemptId => $moduleIds],
+                'This attempt is currently submitting or scoring. Please retry in a few moments.',
+                fn (): bool => (bool) $lockedAttempt->delete()
+            );
+        });
+    }
+
+    /**
+     * Permanently delete an exam session and either all of its attempts or only
+     * non-completed attempts (detaching completed attempts via exam_session_id = null),
+     * cleaning up orphaned synthetic guest User rows whose attempts were removed.
+     *
+     * @return array{deleted_attempts: int, kept_completed: int, deleted_guests: int}
+     */
+    public function deleteSession(ExamSession $examSession, string $attemptPolicy = self::DELETE_ALL_ATTEMPTS): array
+    {
+        abort_unless(
+            in_array($attemptPolicy, [self::DELETE_ALL_ATTEMPTS, self::KEEP_COMPLETED_ATTEMPTS], true),
+            422,
+            'Invalid attempt deletion policy.'
+        );
+
+        return DB::transaction(function () use ($examSession, $attemptPolicy): array {
+            $lockedSession = ExamSession::withTrashed()->whereKey($examSession->id)->lockForUpdate()->first();
+            abort_unless((bool) $lockedSession, 404, 'Exam session not found.');
+
+            $userIds = array_map('intval', UserTest::where('exam_session_id', $lockedSession->id)
+                ->distinct()
+                ->orderBy('user_id')
+                ->pluck('user_id')
+                ->all());
+
+            /** @var Collection<int, User> $lockedUsers */
+            $lockedUsers = $userIds === []
+                ? collect()
+                : User::withTrashed()->whereIn('id', $userIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+
+            $attempts = UserTest::where('exam_session_id', $lockedSession->id)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+
+            $toDelete = $attemptPolicy === self::KEEP_COMPLETED_ATTEMPTS
+                ? $attempts->where('status', '!=', 'completed')->values()
+                : $attempts;
+            $keptCompleted = $attempts->count() - $toDelete->count();
+
+            $toDeleteIds = $toDelete->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+
+            $submissionsByAttempt = $toDeleteIds === []
+                ? collect()
+                : UserTestModuleSubmission::whereIn('user_test_id', $toDeleteIds)
+                    ->get(['user_test_id', 'module_id'])
+                    ->groupBy('user_test_id');
+
+            /** @var array<int, list<int>> $modulesByAttempt */
+            $modulesByAttempt = [];
+            foreach ($toDelete as $targetedAttempt) {
+                $attemptId = (int) $targetedAttempt->id;
+                $submissionModules = $submissionsByAttempt->get($attemptId, collect())->pluck('module_id');
+                $modulesByAttempt[$attemptId] = $submissionModules
+                    ->push($targetedAttempt->current_module_id)
+                    ->filter()
+                    ->map(fn ($moduleId) => (int) $moduleId)
+                    ->unique()
+                    ->sort()
+                    ->values()
+                    ->all();
+            }
+
+            return $this->withAttemptSubmitLocks(
+                $modulesByAttempt,
+                'One or more attempts in this session are currently submitting or scoring. Please retry in a few moments.',
+                function () use ($toDeleteIds, $toDelete, $lockedSession, $lockedUsers, $keptCompleted): array {
+                    if ($toDeleteIds !== []) {
+                        UserTest::whereIn('id', $toDeleteIds)->delete();
+                    }
+
+                    $lockedSession->forceDelete();
+
+                    $guestCandidates = $lockedUsers
+                        ->only($toDelete->pluck('user_id')->unique()->all())
+                        ->filter(fn (User $user): bool => $user->is_guest)
+                        ->values();
+
+                    return [
+                        'deleted_attempts' => count($toDeleteIds),
+                        'kept_completed' => $keptCompleted,
+                        'deleted_guests' => $this->cleanupOrphanedGuests($guestCandidates),
+                    ];
+                }
+            );
+        });
+    }
+
+    /**
+     * @template T
+     *
+     * @param  array<int, list<int>>  $modulesByAttempt
+     * @param  callable(): T  $callback
+     * @return T
+     */
+    private function withAttemptSubmitLocks(array $modulesByAttempt, string $conflictMessage, callable $callback): mixed
+    {
+        $locks = [];
+        try {
+            foreach ($modulesByAttempt as $attemptId => $moduleIds) {
+                foreach ($moduleIds as $moduleId) {
+                    $lock = Cache::lock("module_submit_lock_{$attemptId}_{$moduleId}", (int) config('scoring.lock_ttl', 240));
                     if (! $lock->get()) {
-                        abort(409, 'This attempt is currently submitting or scoring. Please retry in a few moments.');
+                        abort(409, $conflictMessage);
                     }
                     $locks[] = $lock;
 
-                    if (Cache::has(AttemptEngine::submitMarkerKey((int) $lockedAttempt->id, (int) $moduleId))) {
-                        abort(409, 'This attempt is currently submitting or scoring. Please retry in a few moments.');
+                    if (Cache::has(AttemptEngine::submitMarkerKey($attemptId, $moduleId))) {
+                        abort(409, $conflictMessage);
                     }
                 }
+            }
 
-                $attemptId = (int) $lockedAttempt->id;
-                $lockedAttempt->delete();
+            $result = $callback();
 
+            foreach ($modulesByAttempt as $attemptId => $moduleIds) {
                 Cache::forget("scoring_result_{$attemptId}");
-                foreach ($modules as $moduleId) {
-                    Cache::forget(AttemptEngine::submitMarkerKey($attemptId, (int) $moduleId));
-                }
-            } finally {
-                foreach ($locks as $held) {
-                    $held->release();
+                foreach ($moduleIds as $moduleId) {
+                    Cache::forget(AttemptEngine::submitMarkerKey($attemptId, $moduleId));
                 }
             }
-        });
+
+            return $result;
+        } finally {
+            foreach ($locks as $held) {
+                $held->release();
+            }
+        }
+    }
+
+    /**
+     * @param  Collection<int, User>  $guestCandidates
+     */
+    private function cleanupOrphanedGuests(Collection $guestCandidates): int
+    {
+        if ($guestCandidates->isEmpty()) {
+            return 0;
+        }
+
+        $references = self::userForeignKeyReferences();
+        $hasSessionsUserId = Schema::hasTable('sessions') && Schema::hasColumn('sessions', 'user_id');
+
+        $deletedGuests = 0;
+        foreach ($guestCandidates as $guest) {
+            if (UserTest::where('user_id', $guest->id)->sharedLock()->exists()) {
+                continue;
+            }
+
+            if (self::hasProtectedGuestReference($guest, $references, lock: true)) {
+                continue;
+            }
+
+            self::purgeGuestArtifactsAndDelete($guest, $hasSessionsUserId);
+            $deletedGuests++;
+        }
+
+        return $deletedGuests;
+    }
+
+    /** @return array<int, object{TABLE_NAME: string, COLUMN_NAME: string}> */
+    public static function userForeignKeyReferences(): array
+    {
+        /** @var array<int, object{TABLE_NAME: string, COLUMN_NAME: string}> */
+        return DB::select(
+            "SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE REFERENCED_TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME = 'users' AND REFERENCED_COLUMN_NAME = 'id'"
+        );
+    }
+
+    /** @param array<int, object{TABLE_NAME: string, COLUMN_NAME: string}> $references */
+    public static function hasProtectedGuestReference(User $guest, array $references, bool $lock = false): bool
+    {
+        foreach ($references as $reference) {
+            if (in_array($reference->TABLE_NAME, self::GUEST_ARTIFACT_TABLES, true) || $reference->TABLE_NAME === 'user_tests') {
+                continue;
+            }
+            if (Schema::hasTable($reference->TABLE_NAME)) {
+                $query = DB::table($reference->TABLE_NAME)->where($reference->COLUMN_NAME, $guest->id);
+                if ($lock) {
+                    $query->sharedLock();
+                }
+                if ($query->exists()) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    public static function purgeGuestArtifactsAndDelete(User $guest, ?bool $hasSessionsUserId = null): void
+    {
+        $hasSessionsUserId ??= Schema::hasTable('sessions') && Schema::hasColumn('sessions', 'user_id');
+        if ($hasSessionsUserId) {
+            DB::table('sessions')->where('user_id', $guest->id)->delete();
+        }
+        $guest->notifications()->delete();
+        $guest->tokens()->delete();
+        $guest->forceDelete();
     }
 
     /**

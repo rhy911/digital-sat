@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Models\User;
 use App\Models\UserTest;
 use App\Services\AttemptEngine;
+use App\Services\ExamSessionService;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Cache;
@@ -165,8 +166,7 @@ class PurgePublicTrials extends Command
         $cursor = (int) Cache::get($cursorKey, 0);
         $scanned = 0;
         $deadline = microtime(true) + $remainingSeconds;
-        $references = $this->userReferences();
-        $artifactTables = ['sessions', 'notifications', 'personal_access_tokens'];
+        $references = ExamSessionService::userForeignKeyReferences();
 
         while (microtime(true) < $deadline && $scanned < $maximumCandidates) {
             $guests = $this->emptyGuestCandidates()->where('id', '>', $cursor)->orderBy('id')
@@ -185,21 +185,16 @@ class PurgePublicTrials extends Command
                 $scanned++;
                 Cache::put($cursorKey, $cursor, now()->addDay());
                 try {
-                    $removed = DB::transaction(function () use ($guest, $references, $artifactTables): bool {
+                    $removed = DB::transaction(function () use ($guest, $references): bool {
                         $locked = User::withTrashed()->whereKey($guest->id)->lockForUpdate()->first();
-                        if (! $locked || ! $locked->is_guest || UserTest::where('user_id', $locked->id)->exists()) {
+                        if (! $locked || ! $locked->is_guest || UserTest::where('user_id', $locked->id)->sharedLock()->exists()) {
                             return false;
                         }
                         if ($locked->created_at?->greaterThan($this->guestGraceCutoff())
-                            || $this->hasProtectedGuestReference($locked, $references, $artifactTables)) {
+                            || ExamSessionService::hasProtectedGuestReference($locked, $references, lock: true)) {
                             return false;
                         }
-                        if (Schema::hasTable('sessions') && Schema::hasColumn('sessions', 'user_id')) {
-                            DB::table('sessions')->where('user_id', $locked->id)->delete();
-                        }
-                        $locked->notifications()->delete();
-                        $locked->tokens()->delete();
-                        $locked->forceDelete();
+                        ExamSessionService::purgeGuestArtifactsAndDelete($locked);
 
                         return true;
                     });
@@ -239,31 +234,11 @@ class PurgePublicTrials extends Command
 
     private function countPurgeableGuests(): int
     {
-        $references = $this->userReferences();
-        $artifactTables = ['sessions', 'notifications', 'personal_access_tokens'];
+        $references = ExamSessionService::userForeignKeyReferences();
 
         $guests = $this->emptyGuestCandidates()->get();
 
-        return $guests->reject(fn (User $guest): bool => $this->hasProtectedGuestReference($guest, $references, $artifactTables))->count();
-    }
-
-    /**
-     * @param array<int, object{TABLE_NAME: string, COLUMN_NAME: string}> $references
-     * @param array<int, string> $artifactTables
-     */
-    private function hasProtectedGuestReference(User $guest, array $references, array $artifactTables): bool
-    {
-        foreach ($references as $reference) {
-            if (in_array($reference->TABLE_NAME, $artifactTables, true) || $reference->TABLE_NAME === 'user_tests') {
-                continue;
-            }
-            if (Schema::hasTable($reference->TABLE_NAME)
-                && DB::table($reference->TABLE_NAME)->where($reference->COLUMN_NAME, $guest->id)->exists()) {
-                return true;
-            }
-        }
-
-        return false;
+        return $guests->reject(fn (User $guest): bool => ExamSessionService::hasProtectedGuestReference($guest, $references))->count();
     }
 
     /** @return Builder<User> */
@@ -276,11 +251,5 @@ class PurgePublicTrials extends Command
     private function guestGraceCutoff(): \Illuminate\Support\Carbon
     {
         return now()->subMinutes((int) config('public_trial.retention.legacy_grace_minutes', 30));
-    }
-
-    /** @return array<int, object{TABLE_NAME: string, COLUMN_NAME: string}> */
-    private function userReferences(): array
-    {
-        return DB::select("SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE REFERENCED_TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME = 'users' AND REFERENCED_COLUMN_NAME = 'id'");
     }
 }

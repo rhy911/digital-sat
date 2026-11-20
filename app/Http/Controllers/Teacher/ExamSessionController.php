@@ -14,8 +14,11 @@ use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class ExamSessionController extends Controller
 {
@@ -107,6 +110,52 @@ class ExamSessionController extends Controller
         $this->service->updateStatus($examSession, $request->validated()['status']);
 
         return back()->with('success', 'Session status updated.');
+    }
+
+    public function destroy(Request $request, ExamSession $examSession): JsonResponse|RedirectResponse
+    {
+        $this->authorize('manage', $examSession);
+
+        $validated = $request->validate([
+            'attempt_policy' => ['required', 'string', Rule::in([
+                ExamSessionService::DELETE_ALL_ATTEMPTS,
+                ExamSessionService::KEEP_COMPLETED_ATTEMPTS,
+            ])],
+        ]);
+
+        try {
+            $result = $this->service->deleteSession($examSession, $validated['attempt_policy']);
+        } catch (HttpException $e) {
+            if ($e->getStatusCode() !== 409) {
+                throw $e;
+            }
+
+            if ($request->wantsJson()) {
+                return response()->json(['message' => $e->getMessage()], 409);
+            }
+
+            return redirect()->route('teacher.exam-sessions.show', $examSession)
+                ->with('error', $e->getMessage());
+        }
+
+        $deleted = $result['deleted_attempts'];
+        $kept = $result['kept_completed'];
+        $keepMode = $validated['attempt_policy'] === ExamSessionService::KEEP_COMPLETED_ATTEMPTS && $kept > 0;
+
+        $message = match (true) {
+            $keepMode && $deleted > 0 => sprintf(
+                'Exam session deleted. %d incomplete %s removed and %d completed %s kept.',
+                $deleted,
+                Str::plural('attempt', $deleted),
+                $kept,
+                Str::plural('attempt', $kept)
+            ),
+            $keepMode => sprintf('Exam session deleted. %d completed %s kept.', $kept, Str::plural('attempt', $kept)),
+            $deleted > 0 => sprintf('Exam session and %d %s permanently deleted.', $deleted, Str::plural('attempt', $deleted)),
+            default => 'Exam session deleted permanently.',
+        };
+
+        return redirect()->route('teacher.exam-sessions.index')->with('success', $message);
     }
 
     public function destroyAttempt(ExamSession $examSession, UserTest $userTest): RedirectResponse

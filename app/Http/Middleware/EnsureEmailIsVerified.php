@@ -28,7 +28,7 @@ class EnsureEmailIsVerified
             }
 
             $examAttempt = UserTest::where('user_id', $user->id)
-                ->whereNotNull('exam_session_id')
+                ->where('is_public_trial', false)
                 ->where('status', 'completed')
                 ->latest('completed_at')
                 ->first();
