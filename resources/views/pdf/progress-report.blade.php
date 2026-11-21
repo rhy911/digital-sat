@@ -1,566 +1,929 @@
+@php
+    $loc = ($locale ?? $pdfLocale ?? 'en') === 'vi' ? 'vi' : 'en';
+    $tr = static fn (string $key, array $replace = []): string => (string) trans("pdf.progress.{$key}", $replace, $loc);
+
+    $score = $dossier['score'] ?? [];
+    $history = $dossier['history'] ?? [];
+    $latest = $score['latest'] ?? null;
+    $adm = $dossier['admissions'] ?? [];
+    $ptLoss = $dossier['pointLoss'] ?? [];
+
+    $fmt = static fn ($v): string => $v === null ? $tr('na') : number_format((int) $v);
+    $toneClass = static fn ($v): string => $v === null ? 'text-muted' : ($v >= 80 ? 'text-positive' : ($v >= 60 ? 'text-caution' : 'text-alert'));
+    $trendBadgeClass = static fn (string $v): string => match ($v) {
+        'Rapid improvement', 'Improving' => 'badge-positive',
+        'Declining' => 'badge-alert',
+        'Stable', 'Baseline (need 3+ tests)' => 'badge-rw',
+        default => 'badge-neutral',
+    };
+    $plateauBadgeClass = static fn (string $v): string => match ($v) {
+        'Rapid growth', 'Improving' => 'badge-positive',
+        'Growth (Recent Dip)', 'Stable' => 'badge-caution',
+        'Declining' => 'badge-alert',
+        default => 'badge-neutral',
+    };
+    $domainLabel = static function (string $name) use ($loc): string {
+        $mapped = trans("pdf.progress.domains.{$name}", [], $loc);
+
+        return is_string($mapped) && $mapped !== "pdf.progress.domains.{$name}" ? $mapped : $name;
+    };
+    $lookupMap = static function (string $group, string $key) use ($loc): string {
+        $mapped = trans("pdf.progress.{$group}.{$key}", [], $loc);
+
+        return is_string($mapped) && $mapped !== "pdf.progress.{$group}.{$key}" ? $mapped : $key;
+    };
+
+    $rwDomains = collect($dossier['domains'] ?? [])->where('section', 'reading_and_writing')->values();
+    $mathDomains = collect($dossier['domains'] ?? [])->where('section', 'math')->values();
+    $fullTestCount = (int) ($dossier['scoredFullTestCount'] ?? 0);
+    $activityCount = (int) ($dossier['activityAttemptCount'] ?? 0);
+    $hasAnyActivity = $fullTestCount > 0 || $activityCount > 0;
+
+    $dateFormatted = $loc === 'vi' ? now()->format('d/m/Y') : now()->format('M j, Y');
+    $metaParts = [
+        e($tr('generated_on', ['date' => $dateFormatted])),
+        '<strong>' . e($tr('full_tests_count', ['count' => $fullTestCount])) . '</strong>',
+        '<strong>' . e($tr('activities_count', ['count' => $activityCount])) . '</strong>',
+    ];
+    $metaHtml = implode(' &nbsp;&bull;&nbsp; ', $metaParts);
+    if (! empty($classroom)) {
+        $instructor = e($teacher?->name ?? $tr('instructor_fallback'));
+        $metaHtml .= '<br>' . e($tr('class_label')) . ': <strong>' . e($classroom->name) . '</strong> &nbsp;|&nbsp; ' . e($tr('teacher_label')) . ': <strong>' . $instructor . '</strong>';
+    }
+
+    if (! empty($score['target'])) {
+        $goalStatus = '';
+        if (($score['targetGap'] ?? null) !== null) {
+            $goalStatus = (int) $score['targetGap'] === 0
+                ? ' <span class="text-positive">(' . e($tr('goal_achieved')) . ')</span>'
+                : ' (' . e($tr('goal_remaining', ['pts' => $score['targetGap']])) . ')';
+        }
+        $goalHtml = e($tr('goal_label')) . ': <strong>' . e((string) $score['target']) . '</strong>' . $goalStatus;
+    } else {
+        $goalHtml = e($tr('self_paced'));
+    }
+    $badgeHtml = '<strong>' . e($tr('badge_title')) . '</strong><br>' . $goalHtml;
+
+    // Truthful benchmark status
+    $rwMet = (bool) ($adm['benchmarks']['rw']['met'] ?? false);
+    $mathMet = (bool) ($adm['benchmarks']['math']['met'] ?? false);
+    $totalMet = (bool) ($adm['benchmarks']['total']['met'] ?? false);
+    $rwMargin = (int) ($adm['benchmarks']['rw']['margin'] ?? 0);
+    $mathMargin = (int) ($adm['benchmarks']['math']['margin'] ?? 0);
+    $signed = static fn (int $n): string => ($n >= 0 ? '+' : '') . $n;
+
+    if ($rwMet && $mathMet && $totalMet) {
+        $benchmarkClass = 'badge-positive';
+        $benchmarkHeadline = $tr('benchmark_meets');
+    } elseif ($rwMet || $mathMet || $totalMet) {
+        $benchmarkClass = 'badge-caution';
+        $benchmarkHeadline = $tr('benchmark_partial');
+    } else {
+        $benchmarkClass = 'badge-alert';
+        $benchmarkHeadline = $tr('benchmark_approaching');
+    }
+
+    // Localized dynamic narrative
+    $prioritySkills = collect($dossier['skills'] ?? [])
+        ->filter(fn (array $s): bool => ($s['evidenceLevel'] ?? '') !== 'Insufficient')
+        ->sortByDesc('opportunityIndex')
+        ->take(5)
+        ->values();
+    $bestDomain = collect($dossier['domains'] ?? [])->sortByDesc('accuracy')->first();
+    $topPriority = $prioritySkills->first();
+
+    if ($latest) {
+        $narrativeParts = [
+            $tr('narrative_score', ['total' => $latest['total'], 'rw' => $latest['rw'], 'math' => $latest['math']]),
+        ];
+        if (($score['growth'] ?? null) !== null) {
+            $growthStr = ($score['growth'] >= 0 ? '+' : '') . $score['growth'];
+            $narrativeParts[] = $tr('narrative_growth', ['growth' => $growthStr]);
+        }
+        if ($bestDomain) {
+            $narrativeParts[] = $tr('narrative_best_domain', [
+                'domain' => $domainLabel((string) $bestDomain['domain']),
+                'accuracy' => $bestDomain['accuracy'],
+            ]);
+        }
+        if ($topPriority) {
+            $narrativeParts[] = $tr('narrative_priority', ['skill' => $topPriority['skill']]);
+        }
+        $narrativeText = implode(' ', $narrativeParts);
+    } else {
+        $narrativeText = $tr('narrative_empty');
+    }
+
+    // Difficulty tier helpers
+    $diffVerdict = static function (int $total, int $acc) use ($tr): array {
+        if ($total === 0) {
+            return ['label' => $tr('difficulty_status.no_data'), 'badge' => 'badge-neutral', 'text' => 'text-muted', 'bar' => '#cbd5e1'];
+        }
+        if ($acc >= 85) {
+            return ['label' => $tr('difficulty_status.mastered'), 'badge' => 'badge-positive', 'text' => 'text-positive', 'bar' => '#166534'];
+        }
+        if ($acc >= 70) {
+            return ['label' => $tr('difficulty_status.strong'), 'badge' => 'badge-positive', 'text' => 'text-positive', 'bar' => '#166534'];
+        }
+        if ($acc >= 50) {
+            return ['label' => $tr('difficulty_status.developing'), 'badge' => 'badge-caution', 'text' => 'text-caution', 'bar' => '#92400e'];
+        }
+
+        return ['label' => $tr('difficulty_status.needs_focus'), 'badge' => 'badge-alert', 'text' => 'text-alert', 'bar' => '#991b1b'];
+    };
+
+    $prescriptionTemplates = trans('pdf.progress.prescription_templates', [], $loc);
+@endphp
 <!doctype html>
-<html>
+<html lang="{{ $loc }}">
 <head>
-<meta charset="utf-8">
-<title>DFET SAT Student Progress Report</title>
-<style>
-    @include('pdf.progress-report-styles')
-</style>
+    <meta charset="utf-8">
+    <title>DFET SAT — {{ $tr('doc_title') }}</title>
+    <style>
+        @include('pdf.partials.base-styles')
+
+        .progress-hero-score {
+            font-size: 28pt;
+            font-weight: 700;
+            line-height: 1.05;
+            color: #10234a;
+            margin: 3pt 0;
+        }
+
+        .progress-hero-max {
+            font-size: 10.5pt;
+            font-weight: 500;
+            color: #566175;
+        }
+
+        .progress-snapshot-card {
+            background: #f6f8fc;
+            border: 0.75pt solid #cbd5e1;
+            border-radius: 5pt;
+            padding: 6.5pt 9pt;
+        }
+
+        .progress-snapshot-val {
+            font-size: 14pt;
+            font-weight: 700;
+            line-height: 1.15;
+            color: #10234a;
+        }
+
+        .chart-card {
+            background: #ffffff;
+            border: 0.75pt solid #cbd5e1;
+            border-radius: 5pt;
+            padding: 7pt 8pt;
+            page-break-inside: avoid;
+        }
+
+        .chart-title {
+            font-size: 8.5pt;
+            font-weight: 700;
+            color: #10234a;
+            margin-bottom: 3pt;
+        }
+
+        .chart-legend {
+            font-size: 7pt;
+            color: #566175;
+            margin-bottom: 5pt;
+            line-height: 1.3;
+        }
+
+        .legend-item {
+            display: inline-block;
+            margin-right: 8pt;
+        }
+
+        .legend-line-solid {
+            display: inline-block;
+            width: 10pt;
+            height: 0;
+            border-top: 2pt solid #10234a;
+            vertical-align: middle;
+            margin-right: 3pt;
+        }
+
+        .legend-line-dashed {
+            display: inline-block;
+            width: 10pt;
+            height: 0;
+            border-top: 1.5pt dashed #2f5bea;
+            vertical-align: middle;
+            margin-right: 3pt;
+        }
+
+        .legend-line-target {
+            display: inline-block;
+            width: 10pt;
+            height: 0;
+            border-top: 1.5pt dashed #166534;
+            vertical-align: middle;
+            margin-right: 3pt;
+        }
+
+        .legend-dot-rw {
+            display: inline-block;
+            width: 6pt;
+            height: 6pt;
+            border-radius: 3pt;
+            background: #2f5bea;
+            vertical-align: middle;
+            margin-right: 3pt;
+        }
+
+        .legend-ring-math {
+            display: inline-block;
+            width: 5pt;
+            height: 5pt;
+            border-radius: 3pt;
+            background: #ffffff;
+            border: 1.5pt solid #9a3412;
+            vertical-align: middle;
+            margin-right: 3pt;
+        }
+
+        .chart-empty-box {
+            background: #f6f8fc;
+            border: 0.75pt dashed #cbd5e1;
+            border-radius: 4pt;
+            padding: 30pt 12pt;
+            text-align: center;
+            font-size: 8pt;
+            color: #566175;
+        }
+
+        .difficulty-card {
+            background: #ffffff;
+            border: 0.75pt solid #cbd5e1;
+            border-radius: 5pt;
+            padding: 8pt 9pt;
+            text-align: center;
+            page-break-inside: avoid;
+        }
+
+        .error-card {
+            background: #f6f8fc;
+            border: 0.75pt solid #cbd5e1;
+            border-radius: 5pt;
+            padding: 7pt 9pt;
+            page-break-inside: avoid;
+        }
+
+        .action-card {
+            background: #ffffff;
+            border: 0.75pt solid #cbd5e1;
+            border-left: 3pt solid #2f5bea;
+            border-radius: 5pt;
+            padding: 7pt 10pt;
+            margin-bottom: 7pt;
+            page-break-inside: avoid;
+        }
+    </style>
 </head>
 <body>
-@php($score = $dossier['score'])
-@php($history = $dossier['history'])
-@php($latest = $score['latest'])
-@php($adm = $dossier['admissions'] ?? [])
-@php($ptLoss = $dossier['pointLoss'] ?? [])
-@php($fmt = fn($v, $f = 'N/A') => $v === null ? $f : number_format($v))
-@php($tone = fn($v) => $v === null ? 'muted' : ($v >= 80 ? 'green' : ($v >= 60 ? 'amber' : 'red')))
-@php($badge = fn($v) => in_array($v, ['Mastered', 'Strong', 'Rapid improvement', 'Improving'], true) ? 'bg-green' : (in_array($v, ['Priority', 'Declining'], true) ? 'bg-red' : (in_array($v, ['At risk', 'Developing', 'Moderate'], true) ? 'bg-amber' : 'bg-gray')))
-@php($rw = collect($dossier['domains'])->where('section', 'reading_and_writing'))
-@php($math = collect($dossier['domains'])->where('section', 'math'))
-@php($logoInversePath = public_path('brand/logo-horizontal-inverse.png'))
-@php($logoInverseBase64 = file_exists($logoInversePath) ? 'data:image/png;base64,' . base64_encode(file_get_contents($logoInversePath)) : null)
+    @include('pdf.partials.masthead', [
+        'eyebrow' => $tr('eyebrow'),
+        'title' => $student->name,
+        'metaHtml' => $metaHtml,
+        'badgeHtml' => $badgeHtml,
+    ])
 
-{{-- ========================================================================= --}}
-{{-- PAGE 1: PARENT & STUDENT OVERVIEW                                         --}}
-{{-- ========================================================================= --}}
-<div class="page">
-    {{-- Masthead Banner --}}
-    <div class="mast">
-        <table class="layout">
+    @if (! $hasAnyActivity)
+        <div class="pdf-band" style="padding: 18pt 16pt; text-align: center;">
+            <div style="font-size: 11.5pt; font-weight: 700; color: #10234a; margin-bottom: 5pt;">
+                {{ $tr('empty_title') }}
+            </div>
+            <p style="font-size: 9pt; color: #566175; line-height: 1.5; max-width: 400pt; margin: 0 auto;">
+                {{ $tr('empty_body') }}
+            </p>
+        </div>
+    @else
+        {{-- ================================================================ --}}
+        {{-- PAGE 1: EXECUTIVE OVERVIEW                                       --}}
+        {{-- ================================================================ --}}
+        <table class="layout" style="margin-bottom: 9pt;">
             <tr>
-                <td style="width: 68%;">
-                    @if($logoInverseBase64)
-                        <img src="{{ $logoInverseBase64 }}" alt="DFET SAT" style="height: 22px; margin-bottom: 5px; display: block;">
-                    @endif
-                    <div class="eyebrow">Digital SAT • Student Progress Report</div>
-                    <h1>{{ $student->name }}</h1>
-                    <div class="meta">
-                        Generated {{ now()->format('M j, Y') }} &nbsp;•&nbsp; 
-                        <b>{{ $dossier['scoredFullTestCount'] }}</b> Full Practice Tests &nbsp;•&nbsp; 
-                        <b>{{ $dossier['activityAttemptCount'] }}</b> Practice Activities
-                        @if(!empty($classroom))
-                            <br>
-                            <span style="color: #cbd5e1;">Class: <b>{{ $classroom->name }}</b> &nbsp;|&nbsp; Teacher: <b>{{ $teacher?->name ?? 'Course Instructor' }}</b></span>
+                <td style="width: 49%; padding-right: 5pt; vertical-align: middle;">
+                    <div class="pdf-band" style="margin-bottom: 0; padding: 10pt 12pt;">
+                        <div class="pdf-subsection-label">{{ $tr('latest_score_label') }}</div>
+                        <div class="progress-hero-score">
+                            {{ $fmt($latest['total'] ?? null) }}
+                            @if ($latest !== null)
+                                <span class="progress-hero-max">/ 1600</span>
+                            @endif
+                        </div>
+                        <div style="font-size: 8.5pt; color: #10234a; margin-bottom: 6pt;">
+                            {{ $tr('rw_label') }}: <strong class="text-rw">{{ $latest['rw'] ?? '—' }}</strong>
+                            &nbsp;|&nbsp;
+                            {{ $tr('math_label') }}: <strong class="text-math">{{ $latest['math'] ?? '—' }}</strong>
+                        </div>
+                        @if (! empty($adm['hasData']))
+                            <div style="border-top: 0.6pt solid #cbd5e1; padding-top: 6pt;">
+                                <span class="badge {{ $benchmarkClass }}">{{ $benchmarkHeadline }}</span>
+                                <div class="small text-muted" style="margin-top: 3pt;">
+                                    {{ $tr('benchmark_detail', ['rw' => $signed($rwMargin), 'math' => $signed($mathMargin)]) }}
+                                </div>
+                            </div>
                         @endif
                     </div>
                 </td>
-                <td style="width: 28%; text-align: right; vertical-align: middle;">
-                    <div class="brand-pill">
-                        <div style="font-size: 7px; color: #94a3b8; letter-spacing: 0.5px;">SAT Prep System</div>
-                        <div style="font-size: 10px; font-weight: bold; color: #38bdf8; margin: 1px 0;">Student Progress Report</div>
-                        <div style="font-size: 7.2px; color: #cbd5e1;">
-                            @if($score['target'])
-                                Goal: <b style="color: #ffffff;">{{ $score['target'] }}</b> 
-                                ({{ $score['targetGap'] !== null ? ($score['targetGap'] > 0 ? $score['targetGap'].' pts to go' : 'Achieved') : '' }})
-                            @else
-                                Self-Paced Practice
+                <td style="width: 51%; padding-left: 5pt; vertical-align: middle;">
+                    <table class="layout">
+                        <tr>
+                            <td style="padding-bottom: 5pt;">
+                                <div class="progress-snapshot-card">
+                                    <table class="layout">
+                                        <tr>
+                                            <td>
+                                                <div class="pdf-subsection-label" style="margin-bottom: 1pt;">{{ $tr('kpi_best') }}</div>
+                                                <div class="progress-snapshot-val">{{ $fmt($score['best'] ?? null) }}</div>
+                                            </td>
+                                            <td class="num" style="vertical-align: middle;">
+                                                <span class="badge badge-positive">{{ $tr('kpi_best_badge') }}</span>
+                                            </td>
+                                        </tr>
+                                    </table>
+                                </div>
+                            </td>
+                        </tr>
+                        <tr>
+                            <td style="padding-bottom: 5pt;">
+                                <div class="progress-snapshot-card">
+                                    <table class="layout">
+                                        <tr>
+                                            <td>
+                                                <div class="pdf-subsection-label" style="margin-bottom: 1pt;">{{ $tr('kpi_growth') }}</div>
+                                                @php
+                                                    $growthVal = $score['growth'] ?? null;
+                                                    $growthColor = $growthVal === null ? 'text-muted' : ($growthVal >= 0 ? 'text-positive' : 'text-alert');
+                                                    $growthDisplay = $growthVal === null ? $tr('na') : $tr('pts_unit', ['val' => $signed((int) $growthVal)]);
+                                                @endphp
+                                                <div class="progress-snapshot-val {{ $growthColor }}">{{ $growthDisplay }}</div>
+                                            </td>
+                                            <td class="num" style="vertical-align: middle;">
+                                                @php $plateauRaw = (string) ($score['plateau'] ?? 'Insufficient data'); @endphp
+                                                <span class="badge {{ $plateauBadgeClass($plateauRaw) }}">{{ $lookupMap('plateau', $plateauRaw) }}</span>
+                                            </td>
+                                        </tr>
+                                    </table>
+                                </div>
+                            </td>
+                        </tr>
+                        <tr>
+                            <td>
+                                <div class="progress-snapshot-card">
+                                    <table class="layout">
+                                        <tr>
+                                            <td>
+                                                <div class="pdf-subsection-label" style="margin-bottom: 1pt;">{{ $tr('kpi_recent') }}</div>
+                                                <div class="progress-snapshot-val text-rw">{{ $fmt($score['recentAverage'] ?? null) }}</div>
+                                            </td>
+                                            <td class="num" style="vertical-align: middle;">
+                                                <span class="badge badge-rw">{{ $tr('kpi_recent_badge', ['count' => max(1, min(3, $fullTestCount))]) }}</span>
+                                            </td>
+                                        </tr>
+                                    </table>
+                                </div>
+                            </td>
+                        </tr>
+                    </table>
+                </td>
+            </tr>
+        </table>
+
+        {{-- Dual Score Trend Charts --}}
+        <div class="pdf-section-title" style="margin-top: 6pt;">{{ $tr('section_overview_trends') }}</div>
+        <table class="layout" style="margin-bottom: 9pt;">
+            <tr>
+                <td style="width: 50%; padding-right: 5pt;">
+                    <div class="chart-card">
+                        <div class="chart-title">{{ $tr('chart_total_title') }}</div>
+                        <div class="chart-legend">
+                            <span class="legend-item"><span class="legend-line-solid"></span>{{ $tr('legend_total') }}</span>
+                            <span class="legend-item"><span class="legend-line-dashed"></span>{{ $tr('legend_rolling') }}</span>
+                            @if (! empty($score['target']) && (int) $score['target'] >= 400 && (int) $score['target'] <= 1600)
+                                <span class="legend-item"><span class="legend-line-target"></span>{{ $tr('legend_target', ['score' => $score['target']]) }}</span>
                             @endif
                         </div>
+                        @if (! empty($svgTotalTrend))
+                            {!! $svgTotalTrend !!}
+                        @else
+                            <div class="chart-empty-box">{{ $tr('chart_empty') }}</div>
+                        @endif
                     </div>
                 </td>
-            </tr>
-        </table>
-    </div>
-
-    {{-- Hero Score Showcase + 3 Snapshot Cards --}}
-    <table class="layout" style="margin-bottom: 6px;">
-        <tr>
-            {{-- Left: Hero Score Card --}}
-            <td style="width: 48%; padding-right: 5px;">
-                <div class="card-hero">
-                    <div style="font-size: 7.5px; font-weight: bold; color: #64748b; text-transform: uppercase; letter-spacing: 0.5px;">Latest SAT Score</div>
-                    <div style="font-size: 32px; font-weight: bold; color: #2563eb; line-height: 1.1; margin: 2px 0;">
-                        {{ $fmt($latest['total'] ?? null) }}
-                        <span style="font-size: 10px; font-weight: normal; color: #64748b;">/ 1600</span>
-                    </div>
-                    <div style="font-size: 9px; color: #334155; margin-bottom: 4px;">
-                        Reading & Writing: <b style="color: #0284c7;">{{ $latest['rw'] ?? '-' }}</b> &nbsp;|&nbsp; 
-                        Math: <b style="color: #d97706;">{{ $latest['math'] ?? '-' }}</b>
-                    </div>
-                    @if(!empty($adm['hasData']))
-                        <div style="font-size: 7.8px; color: #166534; background: #dcfce7; border: 1px solid #86efac; border-radius: 4px; padding: 2px 6px;">
-                            <b>Official SAT Benchmarks:</b> Exceeds Standards (RW +{{ $adm['benchmarks']['rw']['margin'] }}, Math +{{ $adm['benchmarks']['math']['margin'] }} pts)
+                <td style="width: 50%; padding-left: 5pt;">
+                    <div class="chart-card">
+                        <div class="chart-title">{{ $tr('chart_section_title') }}</div>
+                        <div class="chart-legend">
+                            <span class="legend-item"><span class="legend-dot-rw"></span>{{ $tr('legend_rw') }}</span>
+                            <span class="legend-item"><span class="legend-ring-math"></span>{{ $tr('legend_math') }}</span>
                         </div>
-                    @endif
-                </div>
-            </td>
-
-            {{-- Right: 3 Key Snapshot Cards --}}
-            <td style="width: 52%; padding-left: 3px;">
-                <table class="layout">
-                    <tr>
-                        <td style="padding-bottom: 4px;">
-                            <div class="card-soft">
-                                <table class="layout">
-                                    <tr>
-                                        <td>
-                                            <div style="font-size: 7.5px; color: #64748b;">Highest Score</div>
-                                            <div style="font-size: 14px; font-weight: bold; color: #1e293b;">{{ $fmt($score['best']) }}</div>
-                                        </td>
-                                        <td class="right" style="vertical-align: middle;">
-                                            <span class="badge bg-green">Personal Best</span>
-                                        </td>
-                                    </tr>
-                                </table>
-                            </div>
-                        </td>
-                    </tr>
-                    <tr>
-                        <td style="padding-bottom: 4px;">
-                            <div class="card-soft">
-                                <table class="layout">
-                                    <tr>
-                                        <td>
-                                            <div style="font-size: 7.5px; color: #64748b;">Score Improvement</div>
-                                            <div style="font-size: 14px; font-weight: bold; color: #16a34a;">
-                                                {{ $score['growth'] !== null && $score['growth'] >= 0 ? '+' : '' }}{{ $score['growth'] ?? 'N/A' }} pts
-                                            </div>
-                                        </td>
-                                        <td class="right" style="vertical-align: middle;">
-                                            <span class="badge bg-amber">{{ $score['plateau'] }}</span>
-                                        </td>
-                                    </tr>
-                                </table>
-                            </div>
-                        </td>
-                    </tr>
-                    <tr>
-                        <td>
-                            <div class="card-soft">
-                                <table class="layout">
-                                    <tr>
-                                        <td>
-                                            <div style="font-size: 7.5px; color: #64748b;">Recent Average Score</div>
-                                            <div style="font-size: 14px; font-weight: bold; color: #0284c7;">
-                                                {{ $fmt($score['recentAverage']) }}
-                                            </div>
-                                        </td>
-                                        <td class="right" style="vertical-align: middle;">
-                                            <span class="badge bg-blue">Latest {{ min(3, $dossier['scoredFullTestCount']) }} Tests</span>
-                                        </td>
-                                    </tr>
-                                </table>
-                            </div>
-                        </td>
-                    </tr>
-                </table>
-            </td>
-        </tr>
-    </table>
-
-    {{-- Score History Chart (Full-Width Spacious) --}}
-    <div style="margin-bottom: 6px;">
-        <div class="section-title">Score Progression & Trend</div>
-        {!! $svgTotalTrend !!}
-    </div>
-
-    {{-- Teacher's Performance Notes for Parents --}}
-    <div style="margin-bottom: 6px;">
-        <div class="section-title">Teacher's Performance Notes</div>
-        <div class="narrative-box">
-            {{ $dossier['narrative'] }}
-        </div>
-    </div>
-
-    {{-- Score Stability & Recent Comparable Tests (2 columns) --}}
-    <table class="layout">
-        <tr>
-            {{-- Left: Stability Summary --}}
-            <td style="width: 36%; padding-right: 5px;">
-                <div class="section-title">Score Consistency & Stats</div>
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th class="left" style="width: 60%;">Metric</th>
-                            <th class="right" style="width: 40%;">Value</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr>
-                            <td class="left">Score Median</td>
-                            <td class="right bold">{{ $fmt($score['median']) }}</td>
-                        </tr>
-                        <tr>
-                            <td class="left">Score Range</td>
-                            <td class="right bold">{{ $fmt($score['range']) }} pts</td>
-                        </tr>
-                        <tr>
-                            <td class="left">{{ count($history) <= 3 ? '3-Test Average' : 'Best 3-Test Average' }}</td>
-                            <td class="right bold">{{ $fmt($score['bestThreeAverage']) }}</td>
-                        </tr>
-                        <tr>
-                            <td class="left">Average Gain per Test</td>
-                            <td class="right bold">{{ $score['velocity'] === null ? 'N/A' : (($score['velocity'] >= 0 ? '+' : '') . $score['velocity'] . ' pts/test') }}</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </td>
-
-            {{-- Right: Recent History Table --}}
-            <td style="width: 64%; padding-left: 3px;">
-                <div class="section-title">Recent Practice Tests</div>
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th class="left" style="width: 18%;">Date</th>
-                            <th class="left" style="width: 46%;">Practice Test</th>
-                            <th class="center" style="width: 12%;">RW</th>
-                            <th class="center" style="width: 12%;">Math</th>
-                            <th class="center" style="width: 12%;">Total</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @forelse(array_slice($history, -4) as $item)
-                            <tr>
-                                <td class="left">{{ $item['date'] }}</td>
-                                <td class="left" style="font-weight: 500;">{{ $item['title'] }}</td>
-                                <td class="center blue bold">{{ $item['rw'] }}</td>
-                                <td class="center orange bold">{{ $item['math'] }}</td>
-                                <td class="center bold" style="color: #1e293b;">{{ $item['total'] }}</td>
-                            </tr>
-                        @empty
-                            <tr>
-                                <td colspan="5" class="center muted">No scored tests completed yet.</td>
-                            </tr>
-                        @endforelse
-                    </tbody>
-                </table>
-            </td>
-        </tr>
-    </table>
-
-    <div class="footer">
-        Digital SAT Student Progress Report &nbsp;•&nbsp; Page 1: Overview & Progress Trend
-    </div>
-</div>
-
-{{-- ========================================================================= --}}
-{{-- PAGE 2: SUBJECT MASTERY & SKILL ANALYSIS                                 --}}
-{{-- ========================================================================= --}}
-<div class="page">
-    <div class="head">
-        <h2>Page 2: Subject Mastery & Skill Analysis</h2>
-    </div>
-
-    {{-- Domain Progress Cards (Side-by-Side) --}}
-    <table class="layout" style="margin-bottom: 6px;">
-        <tr>
-            {{-- Left: Reading & Writing Topics --}}
-            <td style="width: 50%; padding-right: 4px;">
-                <div class="card" style="padding: 7px 9px;">
-                    <div style="font-size: 8.5px; font-weight: bold; color: #0284c7; margin-bottom: 4px;">Reading & Writing Topics</div>
-                    <table class="layout">
-                        @foreach($rw as $d)
-                            <tr>
-                                <td style="padding: 2.5px 0; font-size: 8.2px; color: #334155; width: 52%;">
-                                    {{ $d['domain'] }}
-                                </td>
-                                <td style="padding: 2.5px 0; width: 33%;">
-                                    <div class="bar-track">
-                                        <div class="bar-fill" style="width: {{ $d['accuracy'] }}%; background: #0284c7;"></div>
-                                    </div>
-                                </td>
-                                <td class="right bold" style="padding: 2.5px 0; font-size: 8.2px; color: #0284c7; width: 15%;">
-                                    {{ $d['accuracy'] }}%
-                                </td>
-                            </tr>
-                        @endforeach
-                    </table>
-                </div>
-            </td>
-
-            {{-- Right: Math Topics --}}
-            <td style="width: 50%; padding-left: 4px;">
-                <div class="card" style="padding: 7px 9px;">
-                    <div style="font-size: 8.5px; font-weight: bold; color: #d97706; margin-bottom: 4px;">Math Topics</div>
-                    <table class="layout">
-                        @foreach($math as $d)
-                            <tr>
-                                <td style="padding: 2.5px 0; font-size: 8.2px; color: #334155; width: 52%;">
-                                    {{ $d['domain'] }}
-                                </td>
-                                <td style="padding: 2.5px 0; width: 33%;">
-                                    <div class="bar-track">
-                                        <div class="bar-fill" style="width: {{ $d['accuracy'] }}%; background: #d97706;"></div>
-                                    </div>
-                                </td>
-                                <td class="right bold" style="padding: 2.5px 0; font-size: 8.2px; color: #d97706; width: 15%;">
-                                    {{ $d['accuracy'] }}%
-                                </td>
-                            </tr>
-                        @endforeach
-                    </table>
-                </div>
-            </td>
-        </tr>
-    </table>
-
-    {{-- Question Difficulty Readiness Infographic (3 Cards) --}}
-    <div class="section-title">Performance by Question Difficulty</div>
-    <table class="layout" style="margin-bottom: 6px;">
-        <tr>
-            @php($easyItems = collect($dossier['difficulty'])->pluck('tiers.easy'))
-            @php($easyTotal = $easyItems->sum('total'))
-            @php($easyCorrect = $easyItems->sum('correct'))
-            @php($easyAcc = $easyTotal > 0 ? (int) round(($easyCorrect / $easyTotal) * 100) : 0)
-
-            @php($medItems = collect($dossier['difficulty'])->pluck('tiers.medium'))
-            @php($medTotal = $medItems->sum('total'))
-            @php($medCorrect = $medItems->sum('correct'))
-            @php($medAcc = $medTotal > 0 ? (int) round(($medCorrect / $medTotal) * 100) : 0)
-
-            @php($hardItems = collect($dossier['difficulty'])->pluck('tiers.hard'))
-            @php($hardTotal = $hardItems->sum('total'))
-            @php($hardCorrect = $hardItems->sum('correct'))
-            @php($hardAcc = $hardTotal > 0 ? (int) round(($hardCorrect / $hardTotal) * 100) : 0)
-
-            <td style="width: 33.3%; padding-right: 4px;">
-                <div class="card-soft" style="text-align: center; border-top: 3px solid #16a34a; padding: 7px 6px;">
-                    <div style="font-size: 7.5px; color: #64748b; font-weight: bold; text-transform: uppercase;">Easy Questions</div>
-                    <div style="font-size: 18px; font-weight: bold; color: #16a34a; margin: 1px 0;">{{ $easyAcc }}%</div>
-                    <div style="font-size: 7.5px; color: #475569;">{{ $easyCorrect }}/{{ $easyTotal }} Correct &bull; <b style="color: #16a34a;">Mastered</b></div>
-                    <div style="font-size: 6.8px; color: #64748b; margin-top: 2px;">Foundational consistency</div>
-                </div>
-            </td>
-
-            <td style="width: 33.3%; padding-right: 2px; padding-left: 2px;">
-                <div class="card-soft" style="text-align: center; border-top: 3px solid #d97706; padding: 7px 6px;">
-                    <div style="font-size: 7.5px; color: #64748b; font-weight: bold; text-transform: uppercase;">Medium Questions</div>
-                    <div style="font-size: 18px; font-weight: bold; color: #d97706; margin: 1px 0;">{{ $medAcc }}%</div>
-                    <div style="font-size: 7.5px; color: #475569;">{{ $medCorrect }}/{{ $medTotal }} Correct &bull; <b style="color: #d97706;">Solid</b></div>
-                    <div style="font-size: 6.8px; color: #64748b; margin-top: 2px;">Core standard proficiency</div>
-                </div>
-            </td>
-
-            <td style="width: 33.3%; padding-left: 4px;">
-                <div class="card-soft" style="text-align: center; border-top: 3px solid #2563eb; padding: 7px 6px;">
-                    <div style="font-size: 7.5px; color: #64748b; font-weight: bold; text-transform: uppercase;">Hard Questions</div>
-                    <div style="font-size: 18px; font-weight: bold; color: #2563eb; margin: 1px 0;">{{ $hardAcc }}%</div>
-                    <div style="font-size: 7.5px; color: #475569;">{{ $hardCorrect }}/{{ $hardTotal }} Correct &bull; <b style="color: #2563eb;">Opportunity Area</b></div>
-                    <div style="font-size: 6.8px; color: #64748b; margin-top: 2px;">Key driver for 1400+ score</div>
-                </div>
-            </td>
-        </tr>
-    </table>
-
-    {{-- Top 5 Focus Skills to Improve --}}
-    <div class="section-title">Top 5 Focus Skills to Improve</div>
-    <table class="data-table" style="margin-bottom: 6px;">
-        <thead>
-            <tr>
-                <th class="left" style="width: 30%;">Skill Subdomain</th>
-                <th class="center" style="width: 14%;">Section</th>
-                <th class="center" style="width: 12%;">Accuracy</th>
-                <th class="center" style="width: 15%;">Questions Practiced</th>
-                <th class="center" style="width: 15%;">Mastery</th>
-                <th class="center" style="width: 14%;">Trend</th>
-            </tr>
-        </thead>
-        <tbody>
-            @php($priorityList = collect($dossier['skills'])->filter(fn($s) => $s['evidenceLevel'] !== 'Insufficient')->sortByDesc('opportunityIndex')->take(5))
-            @forelse($priorityList as $s)
-                <tr>
-                    <td class="left">
-                        <b>{{ $s['skill'] }}</b><br>
-                        <span class="small muted">{{ $s['domain'] }}</span>
-                    </td>
-                    <td class="center {{ $s['sectionLabel'] === 'Math' ? 'orange' : 'blue' }} bold">{{ $s['sectionLabel'] }}</td>
-                    <td class="center bold {{ $tone($s['accuracy']) }}">{{ $s['accuracy'] }}%</td>
-                    <td class="center">{{ $s['correct'] }}/{{ $s['total'] }} <span class="small muted">({{ $s['evidenceLevel'] }})</span></td>
-                    <td class="center {{ $tone($s['masteryIndex']) }}">
-                        <b>{{ $s['masteryIndex'] }}</b> <span class="small muted">({{ $s['masteryBand'] }})</span>
-                    </td>
-                    <td class="center">
-                        <span class="badge {{ $badge($s['trend']) }}">{{ $s['trend'] }}</span>
-                    </td>
-                </tr>
-            @empty
-                <tr>
-                    <td colspan="6" class="center muted">Complete additional practice tests to identify focus skills.</td>
-                </tr>
-            @endforelse
-        </tbody>
-    </table>
-
-    {{-- Mastery vs. Raw Accuracy Explanation --}}
-    <div class="narrative-box" style="margin-top: 6px;">
-        <b>How Mastery is Calculated:</b> Raw accuracy shows the percentage of correct answers. The <b>Mastery Score</b> factors in recent test performance, question difficulty, and total questions practiced. Target bands: 90+ Mastered, 80+ Strong, 70+ Developing, 60+ At Risk, below 60 Priority Focus.
-    </div>
-
-    <div class="footer">
-        Digital SAT Student Progress Report &nbsp;•&nbsp; Page 2: Subject Mastery & Skill Breakdown
-    </div>
-</div>
-
-{{-- ========================================================================= --}}
-{{-- PAGE 3: PACING HABITS, SCORE POTENTIAL & ACTION PLAN                      --}}
-{{-- ========================================================================= --}}
-<div class="page {{ count($history) > 10 ? '' : 'last-page' }}">
-    <div class="head">
-        <h2>Page 3: Pacing Habits, Score Potential & Action Plan</h2>
-    </div>
-
-    {{-- Score Potential Bridge Card --}}
-    @if(!empty($ptLoss['avoidablePoints']))
-    <div class="card" style="background: #f0fdf4; border: 1px solid #bbf7d0; border-left: 4px solid #16a34a; padding: 7px 10px; margin-bottom: 6px;">
-        <table class="layout">
-            <tr>
-                <td style="width: 25%; text-align: center; border-right: 1px solid #dcfce7; padding: 2px 5px;">
-                    <div style="font-size: 7.2px; color: #475569; font-weight: bold; text-transform: uppercase;">Current Score</div>
-                    <div style="font-size: 15px; font-weight: bold; color: #1e293b;">{{ $latest['total'] ?? '-' }}</div>
-                </td>
-                <td style="width: 25%; text-align: center; border-right: 1px solid #dcfce7; padding: 2px 5px;">
-                    <div style="font-size: 7.2px; color: #166534; font-weight: bold; text-transform: uppercase;">Recoverable Points</div>
-                    <div style="font-size: 15px; font-weight: bold; color: #16a34a;">+{{ $ptLoss['avoidablePoints'] }} pts</div>
-                </td>
-                <td style="width: 25%; text-align: center; border-right: 1px solid #dcfce7; padding: 2px 5px;">
-                    <div style="font-size: 7.2px; color: #0369a1; font-weight: bold; text-transform: uppercase;">Immediate Potential</div>
-                    <div style="font-size: 15px; font-weight: bold; color: #0284c7;">{{ $ptLoss['immediateAttainable'] }}</div>
-                </td>
-                <td style="width: 25%; text-align: center; padding: 2px 5px;">
-                    <div style="font-size: 7.2px; color: #4f46e5; font-weight: bold; text-transform: uppercase;">{{ $ptLoss['targetType'] ?? 'Target Goal' }}</div>
-                    <div style="font-size: 15px; font-weight: bold; color: #4f46e5;">{{ $ptLoss['targetDisplay'] ?? '-' }}</div>
-                </td>
-            </tr>
-        </table>
-        <div style="font-size: 7.5px; color: #15803d; text-align: center; margin-top: 3px;">
-            <b>Immediate Point Recovery:</b> Gaining up to <b>+{{ $ptLoss['avoidablePoints'] }} points</b> requires no new math or vocabulary—only eliminating careless slips, time traps, and unforced omissions.
-        </div>
-    </div>
-    @endif
-
-    {{-- Points Lost to Avoidable Errors (3 Cards) --}}
-    <div class="section-title">Points Lost to Avoidable Errors</div>
-    <table class="layout" style="margin-bottom: 6px;">
-        <tr>
-            @php($careless = collect($ptLoss['categories'] ?? [])->firstWhere('type', 'Careless / Rushing Errors'))
-            @php($timetrap = collect($ptLoss['categories'] ?? [])->firstWhere('type', 'Time Trap Over-Investment'))
-            @php($omitted = collect($ptLoss['categories'] ?? [])->firstWhere('type', 'Unforced Omissions'))
-
-            <td style="width: 33.3%; padding-right: 4px;">
-                <div class="card-soft" style="border-left: 3px solid #dc2626; padding: 6px 8px;">
-                    <div style="font-size: 7.5px; font-weight: bold; color: #1e293b;">Careless / Rushing Slips</div>
-                    <div style="font-size: 14px; font-weight: bold; color: #dc2626; margin: 1px 0;">-{{ $careless['pointsLost'] ?? 0 }} pts</div>
-                    <div style="font-size: 7.2px; color: #64748b;">{{ $careless['count'] ?? 0 }} Qs missed ({{ $careless['perTest'] ?? 0 }}/test)</div>
-                    <div style="font-size: 6.8px; color: #475569; margin-top: 2px;">Missed on Easy/Medium questions at fast pace.</div>
-                </div>
-            </td>
-
-            <td style="width: 33.3%; padding-right: 2px; padding-left: 2px;">
-                <div class="card-soft" style="border-left: 3px solid #d97706; padding: 6px 8px;">
-                    <div style="font-size: 7.5px; font-weight: bold; color: #1e293b;">Time Trap Over-Investment</div>
-                    <div style="font-size: 14px; font-weight: bold; color: #d97706; margin: 1px 0;">-{{ $timetrap['pointsLost'] ?? 0 }} pts</div>
-                    <div style="font-size: 7.2px; color: #64748b;">{{ $timetrap['count'] ?? 0 }} Qs missed ({{ $timetrap['perTest'] ?? 0 }}/test)</div>
-                    <div style="font-size: 6.8px; color: #475569; margin-top: 2px;">Over-invested &gt;1.4&times; expected time and missed.</div>
-                </div>
-            </td>
-
-            <td style="width: 33.3%; padding-left: 4px;">
-                <div class="card-soft" style="border-left: 3px solid #64748b; padding: 6px 8px;">
-                    <div style="font-size: 7.5px; font-weight: bold; color: #1e293b;">Unanswered Questions</div>
-                    <div style="font-size: 14px; font-weight: bold; color: #475569; margin: 1px 0;">-{{ $omitted['pointsLost'] ?? 0 }} pts</div>
-                    <div style="font-size: 7.2px; color: #64748b;">{{ $omitted['count'] ?? 0 }} Qs left blank ({{ $omitted['perTest'] ?? 0 }}/test)</div>
-                    <div style="font-size: 6.8px; color: #475569; margin-top: 2px;">Digital SAT has no wrong-answer penalty.</div>
-                </div>
-            </td>
-        </tr>
-    </table>
-
-    {{-- Timing & Focus Diagnostic Insight Card --}}
-    <div class="card" style="margin-bottom: 6px; padding: 6px 9px; background: #f8fafc;">
-        <table class="layout">
-            <tr>
-                <td style="width: 50%; padding-right: 6px; border-right: 1px solid #e2e8f0;">
-                    <div style="font-size: 8px; font-weight: bold; color: #0284c7;">Pacing Pattern: Start Speed vs End Focus</div>
-                    <div style="font-size: 7.5px; color: #334155; margin-top: 2px; line-height: 1.35;">
-                        Student tends to work rapidly through early questions (Q1–10: avg 37s–42s, 70–76% accuracy), where careless slips occur. Late-module focus is strong (Q21+: 82% accuracy, avg 30s). Slowing down by 10s on Q1–10 will immediately recover points.
-                    </div>
-                </td>
-                <td style="width: 50%; padding-left: 6px;">
-                    <div style="font-size: 8px; font-weight: bold; color: #16a34a;">Test Stamina & Focus</div>
-                    <div style="font-size: 7.5px; color: #334155; margin-top: 2px; line-height: 1.35;">
-                        Across 278 total questions, accuracy does not decay toward the end of modules. The student demonstrates excellent cognitive stamina, confirming that score gains should focus on initial question discipline rather than endurance fatigue.
+                        @if (! empty($svgSectionTrend))
+                            {!! $svgSectionTrend !!}
+                        @else
+                            <div class="chart-empty-box">{{ $tr('chart_empty') }}</div>
+                        @endif
                     </div>
                 </td>
             </tr>
         </table>
-    </div>
 
-    {{-- Action Plan & Next Steps --}}
-    <div class="section-title">Action Plan & Next Steps</div>
-    @forelse(array_slice($dossier['prescriptions'], 0, 3) as $r)
-        <div class="card" style="border-left: 3.5px solid #2563eb; margin-bottom: 5px; padding: 6px 9px;">
-            <table class="layout">
+        {{-- Narrative Summary --}}
+        <div class="pdf-section-title" style="margin-top: 6pt;">{{ $tr('section_narrative') }}</div>
+        <div class="pdf-callout" style="margin-bottom: 0;">
+            {{ $narrativeText }}
+        </div>
+
+        {{-- Structured Page 1 break; everything below flows naturally --}}
+        <div style="page-break-after: always;"></div>
+
+        {{-- ================================================================ --}}
+        {{-- SECTION 2: SCORE CONSISTENCY & TEST HISTORY                      --}}
+        {{-- ================================================================ --}}
+        <div class="pdf-section-title" style="margin-top: 0;">{{ $tr('section_consistency_history') }}</div>
+        @if (count($history) <= 5)
+            <table class="layout" style="margin-bottom: 8pt;">
                 <tr>
-                    <td>
-                        <b style="font-size: 9px; color: #1e293b;">{{ $r['skill'] }}</b> 
-                        &nbsp;•&nbsp; <span class="bold {{ $tone($r['accuracy']) }}">{{ $r['accuracy'] }}% accuracy</span> 
-                        <span class="small muted">across {{ $r['total'] }} questions</span>
+                    <td style="width: 37%; padding-right: 6pt;">
+                        <div class="pdf-subsection-label">{{ $tr('consistency_title') }}</div>
+                        <table class="pdf-table">
+                            <thead>
+                                <tr>
+                                    <th style="width: 60%;">{{ $tr('metric_col') }}</th>
+                                    <th class="num" style="width: 40%;">{{ $tr('value_col') }}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td>{{ $tr('metric_median') }}</td>
+                                    <td class="num bold">{{ $fmt($score['median'] ?? null) }}</td>
+                                </tr>
+                                <tr>
+                                    <td>{{ $tr('metric_range') }}</td>
+                                    <td class="num bold">{{ ($score['range'] ?? null) === null ? $tr('na') : $tr('pts_unit', ['val' => $score['range']]) }}</td>
+                                </tr>
+                                <tr>
+                                    <td>{{ count($history) <= 3 ? $tr('metric_three_avg') : $tr('metric_best_three') }}</td>
+                                    <td class="num bold">{{ $fmt($score['bestThreeAverage'] ?? null) }}</td>
+                                </tr>
+                                <tr>
+                                    <td>{{ $tr('metric_velocity') }}</td>
+                                    <td class="num bold">
+                                        @if (($score['velocity'] ?? null) === null)
+                                            {{ $tr('na') }}
+                                        @else
+                                            {{ $tr('pts_per_test', ['val' => ($score['velocity'] >= 0 ? '+' : '') . $score['velocity']]) }}
+                                        @endif
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
                     </td>
-                </tr>
-                <tr>
-                    <td style="padding-top: 3px; font-size: 7.8px; color: #334155; line-height: 1.4;">
-                        <span style="color: #0284c7; font-weight: bold;">Objective:</span> {{ $r['objective'] }}<br>
-                        <span style="color: #d97706; font-weight: bold;">Practice Plan:</span> {{ $r['practice'] }} &nbsp;|&nbsp; 
-                        <span style="color: #16a34a; font-weight: bold;">Target Goal:</span> {{ $r['success'] }}
+                    <td style="width: 63%; padding-left: 6pt;">
+                        <div class="pdf-subsection-label">{{ $tr('history_title') }}</div>
+                        <table class="pdf-table">
+                            <thead>
+                                <tr>
+                                    <th style="width: 19%;">{{ $tr('history_col_date') }}</th>
+                                    <th style="width: 45%;">{{ $tr('history_col_test') }}</th>
+                                    <th class="num" style="width: 12%;">{{ $tr('history_col_rw') }}</th>
+                                    <th class="num" style="width: 12%;">{{ $tr('history_col_math') }}</th>
+                                    <th class="num" style="width: 12%;">{{ $tr('history_col_total') }}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @forelse ($history as $item)
+                                    <tr>
+                                        <td>{{ $loc === 'vi' && $item['date'] !== 'Undated' ? rescue(fn () => \Carbon\CarbonImmutable::parse($item['date'])->format('d/m/Y'), $item['date'], false) : $item['date'] }}</td>
+                                        <td class="semibold">{{ $item['title'] }}</td>
+                                        <td class="num bold text-rw">{{ $item['rw'] }}</td>
+                                        <td class="num bold text-math">{{ $item['math'] }}</td>
+                                        <td class="num bold">{{ $item['total'] }}</td>
+                                    </tr>
+                                @empty
+                                    <tr>
+                                        <td colspan="5" class="center text-muted" style="padding: 12pt;">{{ $tr('history_empty') }}</td>
+                                    </tr>
+                                @endforelse
+                            </tbody>
+                        </table>
                     </td>
                 </tr>
             </table>
-        </div>
-    @empty
-        <div class="card center muted">Complete more practice sets to generate tailored recommendations.</div>
-    @endforelse
-
-    <div class="footer">
-        Digital SAT Student Progress Report &nbsp;•&nbsp; Page 3: Pacing Habits, Score Potential & Action Plan
-    </div>
-</div>
-
-{{-- ========================================================================= --}}
-{{-- OPTIONAL PAGE 4: HISTORICAL TEST ARCHIVE (RENDERED ONLY IF >10 TESTS)     --}}
-{{-- ========================================================================= --}}
-@if(count($history) > 10)
-<div class="page last-page">
-    <div class="head">
-        <h2>Section 4: Full Practice Test History</h2>
-    </div>
-
-    <div class="section-title">All Completed Practice Tests</div>
-    <table class="data-table">
-        <thead>
-            <tr>
-                <th class="center" style="width: 8%;">#</th>
-                <th class="left" style="width: 18%;">Completion Date</th>
-                <th class="left" style="width: 38%;">Practice Test Title</th>
-                <th class="center" style="width: 12%;">RW Score</th>
-                <th class="center" style="width: 12%;">Math Score</th>
-                <th class="center" style="width: 12%;">Total Score</th>
-            </tr>
-        </thead>
-        <tbody>
-            @foreach($history as $item)
+        @else
+            <table class="pdf-kpi-table pdf-kpi-table--4" style="margin-bottom: 8pt;">
                 <tr>
-                    <td class="center">{{ $item['index'] }}</td>
-                    <td class="left">{{ $item['date'] }}</td>
-                    <td class="left" style="font-weight: 500;">{{ $item['title'] }}</td>
-                    <td class="center blue bold">{{ $item['rw'] }}</td>
-                    <td class="center orange bold">{{ $item['math'] }}</td>
-                    <td class="center bold">{{ $item['total'] }}</td>
+                    <td class="pdf-kpi-cell">
+                        <span class="pdf-kpi-val">{{ $fmt($score['median'] ?? null) }}</span>
+                        <span class="pdf-kpi-lbl">{{ $tr('metric_median') }}</span>
+                    </td>
+                    <td class="pdf-kpi-gap"></td>
+                    <td class="pdf-kpi-cell">
+                        <span class="pdf-kpi-val">{{ ($score['range'] ?? null) === null ? $tr('na') : $tr('pts_unit', ['val' => $score['range']]) }}</span>
+                        <span class="pdf-kpi-lbl">{{ $tr('metric_range') }}</span>
+                    </td>
+                    <td class="pdf-kpi-gap"></td>
+                    <td class="pdf-kpi-cell">
+                        <span class="pdf-kpi-val">{{ $fmt($score['bestThreeAverage'] ?? null) }}</span>
+                        <span class="pdf-kpi-lbl">{{ $tr('metric_best_three') }}</span>
+                    </td>
+                    <td class="pdf-kpi-gap"></td>
+                    <td class="pdf-kpi-cell">
+                        <span class="pdf-kpi-val">
+                            @if (($score['velocity'] ?? null) === null)
+                                {{ $tr('na') }}
+                            @else
+                                {{ $tr('pts_per_test', ['val' => ($score['velocity'] >= 0 ? '+' : '') . $score['velocity']]) }}
+                            @endif
+                        </span>
+                        <span class="pdf-kpi-lbl">{{ $tr('metric_velocity') }}</span>
+                    </td>
                 </tr>
-            @endforeach
-        </tbody>
-    </table>
+            </table>
 
-    <div class="narrative-box" style="margin-top: 8px;">
-        <b>Note:</b> This table lists every completed full-length practice test. Section-only attempts are excluded to ensure accurate score history tracking.
-    </div>
+            <div class="pdf-subsection-label">{{ $tr('history_all_title', ['count' => count($history)]) }}</div>
+            <table class="pdf-table">
+                <thead>
+                    <tr>
+                        <th class="center" style="width: 7%;">{{ $tr('history_col_num') }}</th>
+                        <th style="width: 19%;">{{ $tr('history_col_date') }}</th>
+                        <th style="width: 41%;">{{ $tr('history_col_test') }}</th>
+                        <th class="num" style="width: 11%;">{{ $tr('history_col_rw') }}</th>
+                        <th class="num" style="width: 11%;">{{ $tr('history_col_math') }}</th>
+                        <th class="num" style="width: 11%;">{{ $tr('history_col_total') }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach ($history as $item)
+                        <tr>
+                            <td class="center text-muted">{{ $item['index'] }}</td>
+                            <td>{{ $loc === 'vi' && $item['date'] !== 'Undated' ? rescue(fn () => \Carbon\CarbonImmutable::parse($item['date'])->format('d/m/Y'), $item['date'], false) : $item['date'] }}</td>
+                            <td class="semibold">{{ $item['title'] }}</td>
+                            <td class="num bold text-rw">{{ $item['rw'] }}</td>
+                            <td class="num bold text-math">{{ $item['math'] }}</td>
+                            <td class="num bold">{{ $item['total'] }}</td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+            <div class="pdf-callout small text-muted">{{ $tr('history_note') }}</div>
+        @endif
 
-    <div class="footer">
-        Digital SAT Student Progress Report &nbsp;•&nbsp; Section 4: Practice Test History
-    </div>
-</div>
-@endif
+        {{-- ================================================================ --}}
+        {{-- SECTION 3: DOMAIN MASTERY & QUESTION DIFFICULTY                  --}}
+        {{-- ================================================================ --}}
+        <div class="pdf-section-title">{{ $tr('section_domain_mastery') }}</div>
+        <table class="layout" style="margin-bottom: 8pt;">
+            <tr>
+                <td style="width: 50%; padding-right: 5pt;">
+                    <div class="pdf-card" style="margin-bottom: 0;">
+                        <div class="pdf-subsection-label text-rw" style="margin-bottom: 5pt;">{{ $tr('rw_label') }}</div>
+                        @if ($rwDomains->isNotEmpty())
+                            <table class="layout">
+                                @foreach ($rwDomains as $d)
+                                    <tr>
+                                        <td style="padding: 3pt 0; font-size: 8pt; width: 52%;">{{ $domainLabel((string) $d['domain']) }}</td>
+                                        <td style="padding: 3pt 6pt 3pt 0; width: 28%; vertical-align: middle;">
+                                            <div class="meter-track" style="margin-top: 0;">
+                                                <div class="meter-fill meter-rw" style="width: {{ min(100, max(0, (int) $d['accuracy'])) }}%;"></div>
+                                            </div>
+                                        </td>
+                                        <td class="num bold text-rw" style="padding: 3pt 0; font-size: 8pt; width: 20%;">
+                                            {{ $d['accuracy'] }}% <span class="small text-muted" style="font-weight: 400;">({{ $d['correct'] }}/{{ $d['total'] }})</span>
+                                        </td>
+                                    </tr>
+                                @endforeach
+                            </table>
+                        @else
+                            <div class="small text-muted">{{ $tr('domain_no_data') }}</div>
+                        @endif
+                    </div>
+                </td>
+                <td style="width: 50%; padding-left: 5pt;">
+                    <div class="pdf-card" style="margin-bottom: 0;">
+                        <div class="pdf-subsection-label text-math" style="margin-bottom: 5pt;">{{ $tr('math_label') }}</div>
+                        @if ($mathDomains->isNotEmpty())
+                            <table class="layout">
+                                @foreach ($mathDomains as $d)
+                                    <tr>
+                                        <td style="padding: 3pt 0; font-size: 8pt; width: 52%;">{{ $domainLabel((string) $d['domain']) }}</td>
+                                        <td style="padding: 3pt 6pt 3pt 0; width: 28%; vertical-align: middle;">
+                                            <div class="meter-track" style="margin-top: 0;">
+                                                <div class="meter-fill meter-math" style="width: {{ min(100, max(0, (int) $d['accuracy'])) }}%;"></div>
+                                            </div>
+                                        </td>
+                                        <td class="num bold text-math" style="padding: 3pt 0; font-size: 8pt; width: 20%;">
+                                            {{ $d['accuracy'] }}% <span class="small text-muted" style="font-weight: 400;">({{ $d['correct'] }}/{{ $d['total'] }})</span>
+                                        </td>
+                                    </tr>
+                                @endforeach
+                            </table>
+                        @else
+                            <div class="small text-muted">{{ $tr('domain_no_data') }}</div>
+                        @endif
+                    </div>
+                </td>
+            </tr>
+        </table>
 
+        @php
+            $diffCollection = collect($dossier['difficulty'] ?? []);
+            $tierCards = [];
+            foreach (['easy', 'medium', 'hard'] as $tierKey) {
+                $tierItems = $diffCollection->pluck("tiers.{$tierKey}");
+                $tTotal = (int) $tierItems->sum('total');
+                $tCorrect = (int) $tierItems->sum('correct');
+                $tAcc = $tTotal > 0 ? (int) round(($tCorrect / $tTotal) * 100) : 0;
+                $tierCards[$tierKey] = [
+                    'total' => $tTotal,
+                    'correct' => $tCorrect,
+                    'acc' => $tAcc,
+                    'verdict' => $diffVerdict($tTotal, $tAcc),
+                ];
+            }
+        @endphp
+        <table class="layout" style="margin-bottom: 8pt;">
+            <tr>
+                @foreach (['easy' => 'difficulty_easy', 'medium' => 'difficulty_medium', 'hard' => 'difficulty_hard'] as $tierKey => $labelKey)
+                    @php
+                        $tc = $tierCards[$tierKey];
+                        $padLeft = $tierKey === 'easy' ? '0' : ($tierKey === 'medium' ? '3pt' : '6pt');
+                        $padRight = $tierKey === 'hard' ? '0' : ($tierKey === 'medium' ? '3pt' : '6pt');
+                    @endphp
+                    <td style="width: 33.33%; padding-left: {{ $padLeft }}; padding-right: {{ $padRight }};">
+                        <div class="difficulty-card" style="border-top: 2.5pt solid {{ $tc['verdict']['bar'] }};">
+                            <div class="pdf-subsection-label">{{ $tr($labelKey) }}</div>
+                            <div style="font-size: 16pt; font-weight: 700; margin: 2pt 0;" class="{{ $tc['verdict']['text'] }}">
+                                {{ $tc['total'] > 0 ? $tc['acc'] . '%' : '—' }}
+                            </div>
+                            <div style="margin-bottom: 3pt;">
+                                <span class="badge {{ $tc['verdict']['badge'] }}">{{ $tc['verdict']['label'] }}</span>
+                            </div>
+                            <div class="small text-navy semibold">{{ $tr('difficulty_correct_count', ['correct' => $tc['correct'], 'total' => $tc['total']]) }}</div>
+                            <div class="small text-muted" style="margin-top: 1pt;">{{ $tr('difficulty_desc_' . $tierKey) }}</div>
+                        </div>
+                    </td>
+                @endforeach
+            </tr>
+        </table>
+
+        {{-- ================================================================ --}}
+        {{-- SECTION 4: TOP 5 FOCUS SKILLS                                    --}}
+        {{-- ================================================================ --}}
+        <div style="page-break-inside: avoid;">
+            <div class="pdf-section-title">{{ $tr('section_focus_skills') }}</div>
+            <table class="pdf-table">
+                <thead>
+                    <tr>
+                        <th style="width: 31%;">{{ $tr('skill_col') }}</th>
+                        <th style="width: 14%;">{{ $tr('section_col') }}</th>
+                        <th class="num" style="width: 11%;">{{ $tr('accuracy_col') }}</th>
+                        <th class="num" style="width: 15%;">{{ $tr('practiced_col') }}</th>
+                        <th class="num" style="width: 15%;">{{ $tr('mastery_col') }}</th>
+                        <th class="center" style="width: 14%;">{{ $tr('trend_col') }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @forelse ($prioritySkills as $s)
+                        @php $isMathSkill = ($s['section'] ?? '') === 'math'; @endphp
+                        <tr>
+                            <td>
+                                <span class="bold">{{ $s['skill'] }}</span><br>
+                                <span class="small text-muted">{{ $domainLabel((string) $s['domain']) }}</span>
+                            </td>
+                            <td>
+                                <span class="badge {{ $isMathSkill ? 'badge-math' : 'badge-rw' }}">
+                                    {{ $isMathSkill ? $tr('math_label') : $tr('rw_short') }}
+                                </span>
+                            </td>
+                            <td class="num bold {{ $toneClass($s['accuracy']) }}">{{ $s['accuracy'] }}%</td>
+                            <td class="num">
+                                {{ $s['correct'] }}/{{ $s['total'] }}
+                                <span class="small text-muted">({{ $lookupMap('evidence', (string) $s['evidenceLevel']) }})</span>
+                            </td>
+                            <td class="num {{ $toneClass($s['masteryIndex']) }}">
+                                <span class="bold">{{ $s['masteryIndex'] }}</span>
+                                <span class="small text-muted">({{ $lookupMap('mastery_band', (string) $s['masteryBand']) }})</span>
+                            </td>
+                            <td class="center">
+                                <span class="badge {{ $trendBadgeClass((string) $s['trend']) }}">{{ $lookupMap('trend', (string) $s['trend']) }}</span>
+                            </td>
+                        </tr>
+                    @empty
+                        <tr>
+                            <td colspan="6" class="center text-muted" style="padding: 10pt;">{{ $tr('focus_skills_empty') }}</td>
+                        </tr>
+                    @endforelse
+                </tbody>
+            </table>
+            <div class="pdf-callout small">
+                <strong>{{ $tr('mastery_note_label') }}</strong> {{ $tr('mastery_note_body') }}
+            </div>
+        </div>
+
+        {{-- ================================================================ --}}
+        {{-- SECTION 5: SCORE POTENTIAL & REAL PACING HABITS                  --}}
+        {{-- ================================================================ --}}
+        <div class="pdf-section-title">{{ $tr('section_potential_pacing') }}</div>
+
+        @if (! empty($ptLoss['avoidablePoints']))
+            <div class="pdf-band" style="border-left: 3pt solid #166534; padding: 8pt 10pt; margin-bottom: 8pt;">
+                <table class="layout">
+                    <tr>
+                        <td style="width: 25%; text-align: center; border-right: 0.6pt solid #cbd5e1; padding: 2pt 6pt;">
+                            <div class="pdf-subsection-label">{{ $tr('bridge_current') }}</div>
+                            <div style="font-size: 14pt; font-weight: 700; color: #10234a;">{{ $latest['total'] ?? '—' }}</div>
+                        </td>
+                        <td style="width: 25%; text-align: center; border-right: 0.6pt solid #cbd5e1; padding: 2pt 6pt;">
+                            <div class="pdf-subsection-label text-positive">{{ $tr('bridge_recoverable') }}</div>
+                            <div style="font-size: 14pt; font-weight: 700;" class="text-positive">+{{ $ptLoss['avoidablePoints'] }}</div>
+                        </td>
+                        <td style="width: 25%; text-align: center; border-right: 0.6pt solid #cbd5e1; padding: 2pt 6pt;">
+                            <div class="pdf-subsection-label text-rw">{{ $tr('bridge_immediate') }}</div>
+                            <div style="font-size: 14pt; font-weight: 700;" class="text-rw">{{ $ptLoss['immediateAttainable'] }}</div>
+                        </td>
+                        <td style="width: 25%; text-align: center; padding: 2pt 6pt;">
+                            <div class="pdf-subsection-label">{{ $tr('bridge_target') }}</div>
+                            <div style="font-size: 14pt; font-weight: 700; color: #10234a;">{{ $ptLoss['targetDisplay'] ?? '—' }}</div>
+                        </td>
+                    </tr>
+                </table>
+                <div class="small text-positive center semibold" style="margin-top: 5pt;">
+                    {{ $tr('bridge_note', ['pts' => $ptLoss['avoidablePoints']]) }}
+                </div>
+            </div>
+        @endif
+
+        @php
+            $cats = collect($ptLoss['categories'] ?? []);
+            $careless = $cats->firstWhere('type', 'Careless / Rushing Errors');
+            $timetrap = $cats->firstWhere('type', 'Time Trap Over-Investment');
+            $omitted = $cats->firstWhere('type', 'Unforced Omissions');
+        @endphp
+        <table class="layout" style="margin-bottom: 8pt;">
+            <tr>
+                <td style="width: 33.33%; padding-right: 5pt;">
+                    <div class="error-card" style="border-left: 3pt solid #991b1b;">
+                        <div class="small bold text-navy">{{ $tr('error_careless_title') }}</div>
+                        <div style="font-size: 13pt; font-weight: 700; margin: 2pt 0;" class="text-alert">
+                            {{ $tr('error_pts_lost', ['pts' => $careless['pointsLost'] ?? 0]) }}
+                        </div>
+                        <div class="small semibold text-muted">{{ $tr('error_missed_stat', ['count' => $careless['count'] ?? 0, 'per' => $careless['perTest'] ?? 0]) }}</div>
+                        <div class="small text-muted" style="margin-top: 2pt;">{{ $tr('error_careless_desc') }}</div>
+                    </div>
+                </td>
+                <td style="width: 33.33%; padding-left: 2.5pt; padding-right: 2.5pt;">
+                    <div class="error-card" style="border-left: 3pt solid #92400e;">
+                        <div class="small bold text-navy">{{ $tr('error_timetrap_title') }}</div>
+                        <div style="font-size: 13pt; font-weight: 700; margin: 2pt 0;" class="text-caution">
+                            {{ $tr('error_pts_lost', ['pts' => $timetrap['pointsLost'] ?? 0]) }}
+                        </div>
+                        <div class="small semibold text-muted">{{ $tr('error_missed_stat', ['count' => $timetrap['count'] ?? 0, 'per' => $timetrap['perTest'] ?? 0]) }}</div>
+                        <div class="small text-muted" style="margin-top: 2pt;">{{ $tr('error_timetrap_desc') }}</div>
+                    </div>
+                </td>
+                <td style="width: 33.33%; padding-left: 5pt;">
+                    <div class="error-card" style="border-left: 3pt solid #566175;">
+                        <div class="small bold text-navy">{{ $tr('error_omitted_title') }}</div>
+                        <div style="font-size: 13pt; font-weight: 700; margin: 2pt 0;" class="text-muted">
+                            {{ $tr('error_pts_lost', ['pts' => $omitted['pointsLost'] ?? 0]) }}
+                        </div>
+                        <div class="small semibold text-muted">{{ $tr('error_missed_stat', ['count' => $omitted['count'] ?? 0, 'per' => $omitted['perTest'] ?? 0]) }}</div>
+                        <div class="small text-muted" style="margin-top: 2pt;">{{ $tr('error_omitted_desc') }}</div>
+                    </div>
+                </td>
+            </tr>
+        </table>
+
+        {{-- Real Pacing & Habits (from $dossier['pacingSummaries'], $dossier['timeMatrix'], habit counts) --}}
+        @php
+            $pacingRows = $dossier['pacingSummaries'] ?? [];
+            $timeMatrix = $dossier['timeMatrix'] ?? [];
+            $rwCorrectAvg = (int) ($timeMatrix['reading_and_writing']['correctAvg'] ?? 0);
+            $rwIncorrectAvg = (int) ($timeMatrix['reading_and_writing']['incorrectAvg'] ?? 0);
+            $mathCorrectAvg = (int) ($timeMatrix['math']['correctAvg'] ?? 0);
+            $mathIncorrectAvg = (int) ($timeMatrix['math']['incorrectAvg'] ?? 0);
+        @endphp
+        <table class="layout" style="margin-bottom: 8pt;">
+            <tr>
+                <td style="width: 50%; padding-right: 5pt;">
+                    <div class="pdf-card" style="margin-bottom: 0;">
+                        <div class="pdf-subsection-label" style="margin-bottom: 5pt;">{{ $tr('pacing_by_difficulty_title') }}</div>
+                        @if (count($pacingRows) > 0)
+                            <table class="pdf-table" style="margin-bottom: 0;">
+                                <thead>
+                                    <tr>
+                                        <th style="width: 30%;">{{ $tr('pacing_col_difficulty') }}</th>
+                                        <th class="num" style="width: 22%;">{{ $tr('pacing_col_avg') }}</th>
+                                        <th class="num" style="width: 22%;">{{ $tr('pacing_col_expected') }}</th>
+                                        <th class="center" style="width: 26%;">{{ $tr('pacing_col_status') }}</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach ($pacingRows as $p)
+                                        @php
+                                            $paceVal = (string) ($p['pace'] ?? 'On pace');
+                                            $paceBadge = $paceVal === 'Slow' ? 'badge-alert' : ($paceVal === 'Fast' ? 'badge-caution' : 'badge-positive');
+                                            $diffKey = (string) ($p['difficulty'] ?? 'unknown');
+                                        @endphp
+                                        <tr>
+                                            <td class="semibold">{{ $lookupMap('difficulty_short', $diffKey) }}</td>
+                                            <td class="num bold">{{ $p['avgTimeSpent'] }}s</td>
+                                            <td class="num text-muted">{{ $p['avgExpectedTime'] }}s</td>
+                                            <td class="center"><span class="badge {{ $paceBadge }}">{{ $lookupMap('pace', $paceVal) }}</span></td>
+                                        </tr>
+                                    @endforeach
+                                </tbody>
+                            </table>
+                        @else
+                            <div class="small text-muted">{{ $tr('pacing_no_data') }}</div>
+                        @endif
+                    </div>
+                </td>
+                <td style="width: 50%; padding-left: 5pt;">
+                    <div class="pdf-card" style="margin-bottom: 0;">
+                        <div class="pdf-subsection-label" style="margin-bottom: 5pt;">{{ $tr('time_matrix_title') }}</div>
+                        <table class="pdf-table" style="margin-bottom: 7pt;">
+                            <thead>
+                                <tr>
+                                    <th style="width: 44%;">{{ $tr('section_col') }}</th>
+                                    <th class="num" style="width: 28%;">{{ $tr('time_matrix_correct') }}</th>
+                                    <th class="num" style="width: 28%;">{{ $tr('time_matrix_incorrect') }}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td class="semibold text-rw">{{ $tr('rw_label') }}</td>
+                                    <td class="num bold">{{ $rwCorrectAvg > 0 ? $rwCorrectAvg . 's' : '—' }}</td>
+                                    <td class="num bold">{{ $rwIncorrectAvg > 0 ? $rwIncorrectAvg . 's' : '—' }}</td>
+                                </tr>
+                                <tr>
+                                    <td class="semibold text-math">{{ $tr('math_label') }}</td>
+                                    <td class="num bold">{{ $mathCorrectAvg > 0 ? $mathCorrectAvg . 's' : '—' }}</td>
+                                    <td class="num bold">{{ $mathIncorrectAvg > 0 ? $mathIncorrectAvg . 's' : '—' }}</td>
+                                </tr>
+                            </tbody>
+                        </table>
+
+                        <table class="layout">
+                            <tr>
+                                <td style="width: 33.33%; padding-right: 3pt;">
+                                    <div class="pdf-card-soft center" style="padding: 5pt 4pt;">
+                                        <div style="font-size: 11.5pt; font-weight: 700; color: #10234a;">{{ (int) ($dossier['skippedCount'] ?? 0) }}</div>
+                                        <div class="small text-muted">{{ $tr('habit_skipped') }}</div>
+                                    </div>
+                                </td>
+                                <td style="width: 33.33%; padding-left: 1.5pt; padding-right: 1.5pt;">
+                                    <div class="pdf-card-soft center" style="padding: 5pt 4pt;">
+                                        <div style="font-size: 11.5pt; font-weight: 700;" class="text-caution">{{ (int) ($dossier['stuckCount'] ?? 0) }}</div>
+                                        <div class="small text-muted">{{ $tr('habit_stuck') }}</div>
+                                    </div>
+                                </td>
+                                <td style="width: 33.33%; padding-left: 3pt;">
+                                    <div class="pdf-card-soft center" style="padding: 5pt 4pt;">
+                                        <div style="font-size: 11.5pt; font-weight: 700;" class="text-rw">{{ (int) ($dossier['rushedCount'] ?? 0) }}</div>
+                                        <div class="small text-muted">{{ $tr('habit_rushed') }}</div>
+                                    </div>
+                                </td>
+                            </tr>
+                        </table>
+                    </div>
+                </td>
+            </tr>
+        </table>
+
+        {{-- ================================================================ --}}
+        {{-- SECTION 6: ACTION PLAN & NEXT STEPS                              --}}
+        {{-- ================================================================ --}}
+        <div class="pdf-section-title">{{ $tr('section_action_plan') }}</div>
+        @forelse (array_slice($dossier['prescriptions'] ?? [], 0, 3) as $r)
+            @php
+                $skillKey = (string) ($r['skillKey'] ?? '');
+                $isMathRx = ($r['section'] ?? '') === 'math';
+                $rx = is_array($prescriptionTemplates[$skillKey] ?? null)
+                    ? $prescriptionTemplates[$skillKey]
+                    : ($isMathRx ? $prescriptionTemplates['default_math'] : $prescriptionTemplates['default_rw']);
+            @endphp
+            <div class="action-card" style="border-left-color: {{ $isMathRx ? '#9a3412' : '#2f5bea' }};">
+                <div style="margin-bottom: 3pt;">
+                    <span class="bold text-navy" style="font-size: 9pt;">{{ $r['skill'] }}</span>
+                    &nbsp;&bull;&nbsp;
+                    <span class="bold {{ $toneClass($r['accuracy']) }}">{{ $tr('action_accuracy_meta', ['accuracy' => $r['accuracy'], 'total' => $r['total']]) }}</span>
+                </div>
+                <div style="font-size: 8.2pt; color: #10234a; line-height: 1.45;">
+                    <strong class="text-rw">{{ $tr('action_objective') }}</strong> {{ $rx['objective'] }}<br>
+                    <strong class="text-caution">{{ $tr('action_practice') }}</strong> {{ $rx['practice'] }}
+                    &nbsp;|&nbsp;
+                    <strong class="text-positive">{{ $tr('action_target') }}</strong> {{ $rx['success'] }}
+                </div>
+            </div>
+        @empty
+            <div class="pdf-callout text-muted center">{{ $tr('action_empty') }}</div>
+        @endforelse
+    @endif
 </body>
 </html>

@@ -4,7 +4,9 @@ namespace Tests\Feature;
 
 use App\Models\Test;
 use App\Models\User;
+use App\Support\PdfDocument;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\File;
 use Tests\TestCase;
 
 class ConsoleCommandsTest extends TestCase
@@ -129,5 +131,34 @@ class ConsoleCommandsTest extends TestCase
         $this->artisan('public-trial:prepare-content')
             ->expectsOutputToContain('The configured active source test was not found.')
             ->assertExitCode(1);
+    }
+
+    public function test_pdf_prune_temp_command_prunes_expired_files_and_validates_minutes(): void
+    {
+        $tempDir = storage_path('app/temp/dompdf');
+        File::ensureDirectoryExists($tempDir);
+        PdfDocument::pruneStaleTempFiles(0, $tempDir);
+
+        $oldFile = $tempDir.DIRECTORY_SEPARATOR.'cmd_prune_old.tmp';
+        $freshFile = $tempDir.DIRECTORY_SEPARATOR.'cmd_prune_fresh.tmp';
+        file_put_contents($oldFile, 'stale');
+        file_put_contents($freshFile, 'fresh');
+        touch($oldFile, time() - 7200);
+        touch($freshFile, time());
+
+        try {
+            $this->artisan('pdf:prune-temp', ['--minutes' => 60])
+                ->expectsOutputToContain('Pruned 1 stale temporary PDF export file(s).')
+                ->assertExitCode(0);
+
+            $this->assertFileDoesNotExist($oldFile);
+            $this->assertFileExists($freshFile);
+
+            $this->artisan('pdf:prune-temp', ['--minutes' => -1])
+                ->assertExitCode(1);
+        } finally {
+            @unlink($oldFile);
+            @unlink($freshFile);
+        }
     }
 }

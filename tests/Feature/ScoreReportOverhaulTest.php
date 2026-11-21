@@ -50,6 +50,7 @@ class ScoreReportOverhaulTest extends TestCase
 
         $response->assertOk()
             ->assertHeader('content-type', 'application/pdf');
+        $this->assertStringStartsWith('inline;', (string) $response->headers->get('content-disposition'));
     }
 
     public function test_student_intruder_cannot_access_another_students_score_report(): void
@@ -1061,6 +1062,10 @@ class ScoreReportOverhaulTest extends TestCase
         $response->assertSee('sd-overview-actions', false);
         $response->assertSee('id="btn-goto-review"', false);
         $response->assertSee('Review questions');
+        $response->assertSee(
+            '<a href="'.route('student.scores.export-pdf', $attempt).'" target="_blank" rel="noopener noreferrer" class="sd-action-btn secondary">',
+            false
+        );
         $response->assertSee('Download summary PDF');
 
         // 3. Zone 1 (Total score)
@@ -1107,6 +1112,71 @@ class ScoreReportOverhaulTest extends TestCase
         $response->assertSee('sd-metrics-grid-single', false);
         $response->assertDontSee('sd-micro-card-rw');
         $response->assertDontSee('sd-micro-card-math');
+    }
+
+    public function test_score_export_pdf_renders_dfet_branding_section_difficulty_and_hides_guest_email(): void
+    {
+        $guest = User::factory()->create([
+            'name' => 'Guest Exam Candidate',
+            'email' => 'guest_secret_token@guest.local',
+            'role' => 'student',
+            'is_guest' => true,
+        ]);
+
+        [$test, $attempt] = $this->createCompletedAttempt($guest, 'DFET Full Mock');
+
+        $rwSection = Section::create([
+            'test_id' => $test->id,
+            'name' => 'Reading and Writing',
+            'type' => 'reading_writing',
+            'order' => 2,
+            'created_by' => $test->created_by,
+        ]);
+        $rwModule = Module::create([
+            'section_id' => $rwSection->id,
+            'module_number' => 1,
+            'difficulty_level' => 'standard',
+            'duration_minutes' => 32,
+            'total_questions' => 1,
+            'order' => 1,
+            'created_by' => $test->created_by,
+        ]);
+        $rwQuestion = Question::create([
+            'stem' => 'Which choice best describes the passage?',
+            'question_type' => 'multiple_choice',
+            'difficulty' => 'medium',
+            'section_type' => 'reading_writing',
+            'skill_domain' => 'craft_and_structure',
+            'is_complete' => true,
+            'created_by' => $test->created_by,
+        ]);
+        AnswerChoice::create(['question_id' => $rwQuestion->id, 'label' => 'A', 'content' => 'Option A', 'is_correct' => true, 'order' => 1]);
+        $rwModule->questions()->attach($rwQuestion->id, ['position' => 1]);
+        UserTestAnswer::create([
+            'user_test_id' => $attempt->id,
+            'module_id' => $rwModule->id,
+            'question_id' => $rwQuestion->id,
+            'selected_answer' => 'A',
+            'is_correct' => true,
+            'time_spent' => 35,
+        ]);
+
+        $reportData = app(ScoreReportService::class)->buildReportData($attempt->fresh([
+            'test', 'user', 'userAnswers.module', 'userAnswers.question',
+        ]));
+        $html = view('student.scores.export-pdf', $reportData)->render();
+
+        $this->assertStringContainsString('DFET SAT', $html);
+        $this->assertStringContainsString('Difficulty Breakdown by Section', $html);
+        $this->assertStringNotContainsString('guest_secret_token@guest.local', $html);
+        $this->assertStringNotContainsString('Question-by-Question', $html);
+        $this->assertStringNotContainsString('Question Summary', $html);
+
+        $pdfResponse = $this->actingAs($guest)->get(route('student.scores.export-pdf', $attempt));
+        $pdfResponse->assertOk()
+            ->assertHeader('Content-Type', 'application/pdf');
+        $this->assertStringStartsWith('%PDF-', $pdfResponse->getContent());
+        $this->assertStringContainsString('PlusJakartaSans', $pdfResponse->getContent());
     }
 }
 

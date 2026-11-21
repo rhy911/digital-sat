@@ -6,7 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Services\ProgressChartService;
 use App\Services\ProgressDossierService;
 use App\Services\ProgressPdfChartService;
-use Barryvdh\DomPDF\Facade\Pdf;
+use App\Support\PdfDocument;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -90,7 +90,6 @@ class ProgressController extends Controller
         $completedTests = $attemptQuery->get();
 
         $dossier = $dossierService->build($completedTests, $user->target_score);
-        $pdfCharts = $pdfChartService->forDossier($dossier);
 
         $classroomMembership = $user->classroomMemberships()
             ->where('status', 'active')
@@ -99,8 +98,8 @@ class ProgressController extends Controller
         $classroom = $classroomMembership?->classroom;
         $teacher = $classroom?->owner;
 
-        $lang = strtolower($request->query('lang', 'vi'));
-        $viewName = $lang === 'en' ? 'pdf.progress-report' : 'pdf.progress-report-vi';
+        $locale = strtolower((string) $request->query('lang', 'vi')) === 'en' ? 'en' : 'vi';
+        $pdfCharts = $pdfChartService->forDossier($dossier, $locale);
 
         $filename = sprintf(
             'progress-report-%s-%s.pdf',
@@ -108,17 +107,22 @@ class ProgressController extends Controller
             now()->format('Y-m-d')
         );
 
-        /** @var \Illuminate\Http\Response $response */
-        $response = Pdf::loadView($viewName, [
-            'student' => $user,
-            'teacher' => $teacher,
-            'classroom' => $classroom,
-            'dossier' => $dossier,
-            'svgTotalTrend' => $pdfCharts['svgTotalTrend'],
-            'svgSectionTrend' => $pdfCharts['svgSectionTrend'],
-        ])
-            ->setPaper('letter')
-            ->download($filename);
+        $response = PdfDocument::render(
+            'pdf.progress-report',
+            [
+                'student' => $user,
+                'teacher' => $teacher,
+                'classroom' => $classroom,
+                'dossier' => $dossier,
+                'locale' => $locale,
+                'svgTotalTrend' => $pdfCharts['svgTotalTrend'],
+                'svgSectionTrend' => $pdfCharts['svgSectionTrend'],
+            ],
+            'portrait',
+            (string) trans('pdf.progress.doc_title', [], $locale),
+            (string) ($user->name ?: 'Student'),
+            $locale
+        )->stream($filename);
 
         return $response->header('Cache-Control', 'no-cache, no-store, max-age=0, must-revalidate')
             ->header('Pragma', 'no-cache')

@@ -40,13 +40,13 @@
                     </div>
 
                     <div class="flex items-center gap-2.5">
-                        <x-ui.button :href="route('student.progress.export-pdf', ['lang' => 'vi'])" variant="secondary" size="sm">
+                        <x-ui.button :href="route('student.progress.export-pdf', ['lang' => 'vi'])" target="_blank" rel="noopener noreferrer" variant="secondary" size="sm">
                             <x-slot:icon>
                                 <x-ui.icon name="download" class="w-4 h-4" aria-hidden="true" />
                             </x-slot:icon>
                             Xuất PDF (VI)
                         </x-ui.button>
-                        <x-ui.button :href="route('student.progress.export-pdf', ['lang' => 'en'])" variant="secondary" size="sm">
+                        <x-ui.button :href="route('student.progress.export-pdf', ['lang' => 'en'])" target="_blank" rel="noopener noreferrer" variant="secondary" size="sm">
                             <x-slot:icon>
                                 <x-ui.icon name="download" class="w-4 h-4" aria-hidden="true" />
                             </x-slot:icon>

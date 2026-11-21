@@ -13,6 +13,8 @@ use App\Models\Test;
 use App\Models\User;
 use App\Models\UserTest;
 use App\Models\UserTestAnswer;
+use App\Services\ProgressDossierService;
+use App\Services\ProgressPdfChartService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -34,6 +36,7 @@ class ProgressPdfExportTest extends TestCase
 
         $response->assertOk();
         $this->assertStringContainsString('application/pdf', $response->headers->get('Content-Type') ?? '');
+        $this->assertStringStartsWith('inline;', (string) $response->headers->get('Content-Disposition'));
         $this->assertStringContainsString('progress-report-alice-smith', $response->headers->get('Content-Disposition') ?? '');
     }
 
@@ -62,6 +65,7 @@ class ProgressPdfExportTest extends TestCase
 
         $response->assertOk();
         $this->assertStringContainsString('application/pdf', $response->headers->get('Content-Type') ?? '');
+        $this->assertStringStartsWith('inline;', (string) $response->headers->get('Content-Disposition'));
         $this->assertStringContainsString('student-progress-bob-johnson-sat-morning-cohort', $response->headers->get('Content-Disposition') ?? '');
     }
 
@@ -144,7 +148,153 @@ class ProgressPdfExportTest extends TestCase
         $this->assertStringContainsString('application/pdf', $response->headers->get('Content-Type') ?? '');
     }
 
-    private function buildStudentAttempt(User $student, ?Classroom $classroom = null, ?User $teacher = null): void
+    public function test_progress_pdf_renders_truthful_en_and_vi_content_without_hardcoded_metrics(): void
+    {
+        $student = User::factory()->student()->create([
+            'name' => 'Nguyễn Minh Khôi',
+            'target_score' => 1480,
+        ]);
+
+        $this->buildStudentAttempt($student);
+
+        $completedTests = $student->userTests()->with(['test', 'userAnswers'])->get();
+        $dossier = app(ProgressDossierService::class)->build($completedTests, $student->target_score);
+        $chartService = app(ProgressPdfChartService::class);
+
+        $chartsEn = $chartService->forDossier($dossier, 'en');
+        $htmlEn = view('pdf.progress-report', [
+            'student' => $student,
+            'teacher' => null,
+            'classroom' => null,
+            'dossier' => $dossier,
+            'locale' => 'en',
+            'svgTotalTrend' => $chartsEn['svgTotalTrend'],
+            'svgSectionTrend' => $chartsEn['svgSectionTrend'],
+        ])->render();
+
+        $this->assertStringContainsString('DFET SAT', $htmlEn);
+        $this->assertStringContainsString('Composite SAT Score Trend', $htmlEn);
+        $this->assertStringContainsString('Section Score Trend', $htmlEn);
+        $this->assertStringContainsString('data:image/svg+xml;base64,', $htmlEn);
+        $this->assertStringContainsString('Pacing by Difficulty', $htmlEn);
+        $this->assertStringNotContainsString('278 total questions', $htmlEn);
+        $this->assertStringNotContainsString('37s–42s', $htmlEn);
+        $this->assertStringNotContainsString('+-', $htmlEn);
+
+        $chartsVi = $chartService->forDossier($dossier, 'vi');
+        $htmlVi = view('pdf.progress-report', [
+            'student' => $student,
+            'teacher' => null,
+            'classroom' => null,
+            'dossier' => $dossier,
+            'locale' => 'vi',
+            'svgTotalTrend' => $chartsVi['svgTotalTrend'],
+            'svgSectionTrend' => $chartsVi['svgSectionTrend'],
+        ])->render();
+
+        $this->assertStringContainsString('Xu hướng điểm tổng SAT', $htmlVi);
+        $this->assertStringContainsString('Nhịp độ theo độ khó', $htmlVi);
+        $this->assertStringNotContainsString('Kế Hoạch Action', $htmlVi);
+        $this->assertStringNotContainsString('278 câu hỏi', $htmlVi);
+
+        $pdfEn = $this->actingAs($student)->get(route('student.progress.export-pdf', ['lang' => 'en']));
+        $pdfEn->assertOk();
+        $this->assertStringStartsWith('%PDF-', $pdfEn->getContent());
+        $this->assertStringContainsString('PlusJakartaSans', $pdfEn->getContent());
+    }
+
+    public function test_progress_pdf_below_benchmark_student_shows_truthful_status_and_negative_margins(): void
+    {
+        $student = User::factory()->student()->create([
+            'name' => 'Tran Gia Huy',
+            'target_score' => 1200,
+        ]);
+
+        $this->buildStudentAttempt($student, scores: ['total' => 920, 'rw' => 430, 'math' => 490]);
+
+        $completedTests = $student->userTests()->with(['test', 'userAnswers'])->get();
+        $dossier = app(ProgressDossierService::class)->build($completedTests, $student->target_score);
+        $chartsEn = app(ProgressPdfChartService::class)->forDossier($dossier, 'en');
+
+        $htmlEn = view('pdf.progress-report', [
+            'student' => $student,
+            'teacher' => null,
+            'classroom' => null,
+            'dossier' => $dossier,
+            'locale' => 'en',
+            'svgTotalTrend' => $chartsEn['svgTotalTrend'],
+            'svgSectionTrend' => $chartsEn['svgSectionTrend'],
+        ])->render();
+
+        $this->assertStringContainsString('Approaching Benchmarks', $htmlEn);
+        $this->assertStringContainsString('-50', $htmlEn);
+        $this->assertStringContainsString('-40', $htmlEn);
+        $this->assertStringNotContainsString('Exceeds Standards', $htmlEn);
+        $this->assertStringNotContainsString('+-', $htmlEn);
+    }
+
+    public function test_progress_pdf_empty_student_renders_clean_empty_state(): void
+    {
+        $student = User::factory()->student()->create(['name' => 'Empty Student']);
+        $dossier = app(ProgressDossierService::class)->build(collect(), 1400);
+
+        $htmlVi = view('pdf.progress-report', [
+            'student' => $student,
+            'teacher' => null,
+            'classroom' => null,
+            'dossier' => $dossier,
+            'locale' => 'vi',
+            'svgTotalTrend' => '',
+            'svgSectionTrend' => '',
+        ])->render();
+
+        $this->assertStringContainsString('Chưa có dữ liệu bài thi hoàn thành', $htmlVi);
+        $this->assertStringNotContainsString('Top 5 kỹ năng', $htmlVi);
+
+        $pdfResp = $this->actingAs($student)->get(route('student.progress.export-pdf', ['lang' => 'en']));
+        $pdfResp->assertOk();
+        $this->assertStringStartsWith('%PDF-', $pdfResp->getContent());
+    }
+
+    public function test_progress_pdf_export_links_open_in_new_tab(): void
+    {
+        $owner = User::factory()->teacher()->create();
+        $student = User::factory()->student()->create();
+        $classroom = Classroom::create(['owner_id' => $owner->id, 'name' => 'New Tab PDF Cohort']);
+        ClassroomMembership::create([
+            'classroom_id' => $classroom->id,
+            'student_id' => $student->id,
+            'status' => 'active',
+            'decided_at' => now(),
+        ]);
+
+        $studentHtml = $this->actingAs($student)
+            ->get(route('student.progress'))
+            ->assertOk()
+            ->getContent();
+        preg_match_all('/<a\b[^>]*export-pdf[^>]*>/i', $studentHtml, $studentLinks);
+        $this->assertCount(2, $studentLinks[0]);
+        foreach ($studentLinks[0] as $linkTag) {
+            $this->assertStringContainsString('target="_blank"', $linkTag);
+            $this->assertStringContainsString('rel="noopener noreferrer"', $linkTag);
+        }
+
+        $teacherHtml = $this->actingAs($owner)
+            ->get(route('teacher.classes.students.progress', [$classroom, $student]))
+            ->assertOk()
+            ->getContent();
+        preg_match_all('/<a\b[^>]*export-pdf[^>]*>/i', $teacherHtml, $teacherLinks);
+        $this->assertCount(2, $teacherLinks[0]);
+        foreach ($teacherLinks[0] as $linkTag) {
+            $this->assertStringContainsString('target="_blank"', $linkTag);
+            $this->assertStringContainsString('rel="noopener noreferrer"', $linkTag);
+        }
+    }
+
+    /**
+     * @param  array{total: int, rw: int, math: int}|null  $scores
+     */
+    private function buildStudentAttempt(User $student, ?Classroom $classroom = null, ?User $teacher = null, ?array $scores = null): void
     {
         $teacher = $teacher ?? User::factory()->teacher()->create();
         $test = Test::create([
@@ -204,9 +354,9 @@ class ProgressPdfExportTest extends TestCase
             'assignment_id' => $assignment?->id,
             'status' => 'completed',
             'completed_at' => now(),
-            'total_score' => 1350,
-            'score_reading_writing' => 650,
-            'score_math' => 700,
+            'total_score' => $scores['total'] ?? 1350,
+            'score_reading_writing' => $scores['rw'] ?? 650,
+            'score_math' => $scores['math'] ?? 700,
         ]);
 
         UserTestAnswer::create([

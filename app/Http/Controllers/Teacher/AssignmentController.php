@@ -12,6 +12,7 @@ use App\Notifications\AssignmentPublishedNotification;
 use App\Services\AssignmentReportService;
 use App\Services\AssignmentService;
 use App\Services\AttemptEngine;
+use App\Support\PdfDocument;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -156,22 +157,16 @@ class AssignmentController extends Controller
         $this->authorize('view', $assignment);
         $report = $reports->build($assignment, perPage: null);
         $filename = sprintf('assignment-results-%s.pdf', \Illuminate\Support\Str::slug($assignment->title ?: 'assignment'));
+        $subject = trim(($assignment->classroom->name ? $assignment->classroom->name.' · ' : '').($assignment->title ?: 'Assignment'));
 
-        $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('teacher.assignments.export-print', compact('assignment', 'report'))
-            ->setPaper('letter', 'landscape');
-
-        $pdf->render();
-        $canvas = $pdf->getDomPDF()->getCanvas();
-        $font = $pdf->getDomPDF()->getFontMetrics()->getFont('DejaVu Sans', 'normal');
-        $size = 8.5;
-        $color = [0.45, 0.52, 0.62]; // slate-500
-        $titleText = 'Digital SAT · ' . ($assignment->title ?: 'Assignment') . ' · Class Performance Report';
-        $pageText = 'Page {PAGE_NUM} of {PAGE_COUNT}';
-
-        $canvas->page_text(28, 584, $titleText, $font, $size, $color);
-        $canvas->page_text(700, 584, $pageText, $font, $size, $color);
-
-        return $pdf->stream($filename);
+        return PdfDocument::render(
+            'teacher.assignments.export-print',
+            compact('assignment', 'report'),
+            'landscape',
+            'Class Performance Report',
+            $subject,
+            'en'
+        )->stream($filename);
     }
 
     public function attemptMonitor(Request $request, Assignment $assignment, User $student, AssignmentReportService $reports): JsonResponse

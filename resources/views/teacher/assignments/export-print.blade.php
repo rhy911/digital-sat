@@ -1,423 +1,186 @@
+@php
+    $assignedCount = (int) ($report['metrics']['assigned'] ?? 0);
+    $completedCount = (int) ($report['metrics']['completed'] ?? 0);
+    $inProgressCount = (int) ($report['metrics']['in_progress'] ?? 0);
+    $completionRate = $assignedCount > 0 ? (int) round(($completedCount / $assignedCount) * 100) : 0;
+    $notStartedCount = max(0, $assignedCount - $completedCount - $inProgressCount);
+
+    $statusBadgeClass = $assignment->status === 'published'
+        ? 'badge-positive'
+        : ($assignment->status === 'closed' ? 'badge-alert' : 'badge-neutral');
+
+    $metaHtml = 'Classroom: <strong>' . e($assignment->classroom->name) . '</strong>'
+        . ' &nbsp;&bull;&nbsp; Test Form: <strong>' . e($assignment->test->title . $assignment->sectionSuffix()) . '</strong>'
+        . ' &nbsp;&bull;&nbsp; Teacher: <strong>' . e($assignment->teacher?->name ?? 'Course Instructor') . '</strong>';
+
+    $badgeHtml = '<span class="badge ' . $statusBadgeClass . '" style="margin-bottom: 3pt;">' . e(ucfirst((string) $assignment->status)) . '</span><br>'
+        . 'Assignment <strong>#' . e((string) $assignment->id) . '</strong><br>'
+        . 'Printed: <strong>' . e(now()->format('M j, Y · g:i A')) . '</strong>';
+
+    $pdfOrientation = 'landscape';
+@endphp
 <!doctype html>
 <html lang="en">
 <head>
     <meta charset="utf-8">
-    <title>{{ $assignment->title }} — Classroom Assignment Performance Report</title>
+    <title>{{ $assignment->title }} — Class Performance Report</title>
     <style>
-        @page {
-            margin: 26pt 28pt 36pt 28pt;
-            size: letter landscape;
-        }
-        * {
-            box-sizing: border-box;
-        }
-        body {
-            color: #0f172a;
-            font-family: 'DejaVu Sans', Arial, Helvetica, sans-serif;
-            font-size: 10pt;
-            line-height: 1.45;
-            margin: 0;
-            padding: 0;
-            background: #ffffff;
-        }
-        h1, h2, h3, p { margin: 0; padding: 0; }
+        @include('pdf.partials.base-styles')
 
-        /* HEADER BANNER - INK-FRIENDLY MODERN ACADEMIC */
-        .masthead {
-            border-bottom: 2pt solid #0f172a;
-            padding-bottom: 8pt;
-            margin-bottom: 10pt;
-        }
-        .masthead table { width: 100%; border-collapse: collapse; }
-        .masthead-eyebrow {
-            color: #0284c7;
-            font-size: 8.5pt;
-            font-weight: bold;
-            letter-spacing: 1pt;
-            text-transform: uppercase;
-            margin-bottom: 3pt;
-        }
-        .masthead-title {
-            color: #0f172a;
-            font-size: 19pt;
-            font-weight: bold;
-            line-height: 1.2;
-            letter-spacing: -0.2pt;
-        }
-        .masthead-subtitle {
-            color: #475569;
-            font-size: 9.5pt;
-            margin-top: 3pt;
-        }
-        .masthead-badge {
-            background: #f8fafc;
-            border: 1pt solid #cbd5e1;
-            border-radius: 4pt;
-            padding: 5pt 9pt;
-            text-align: right;
-            font-size: 8.5pt;
-            color: #475569;
-            line-height: 1.4;
-        }
-        .masthead-status {
-            display: inline-block;
-            font-size: 8pt;
-            font-weight: bold;
-            text-transform: uppercase;
-            letter-spacing: 0.5pt;
-            padding: 1.5pt 6pt;
-            border-radius: 3pt;
-            margin-bottom: 2pt;
-        }
-        .status-published { background: #dcfce7; color: #166534; border: 1pt solid #86efac; }
-        .status-closed { background: #fee2e2; color: #991b1b; border: 1pt solid #fca5a5; }
-
-        /* METADATA STRIP */
-        .meta-strip {
-            background: #f8fafc;
-            border: 1pt solid #e2e8f0;
-            border-radius: 5pt;
-            padding: 7pt 10pt;
-            margin-bottom: 12pt;
-        }
-        .meta-table {
+        .meta-strip-table {
             width: 100%;
             border-collapse: collapse;
         }
-        .meta-table td {
+
+        .meta-strip-table td {
             vertical-align: top;
-            padding: 0 8pt;
-            border-right: 1pt solid #e2e8f0;
+            padding: 0 9pt;
+            border-right: 0.6pt solid #cbd5e1;
         }
-        .meta-table td:first-child { padding-left: 0; }
-        .meta-table td:last-child { border-right: none; padding-right: 0; }
-        .meta-label {
-            font-size: 8pt;
-            font-weight: bold;
-            text-transform: uppercase;
-            color: #64748b;
-            letter-spacing: 0.4pt;
-            margin-bottom: 2pt;
+
+        .meta-strip-table td:first-child {
+            padding-left: 0;
         }
-        .meta-val {
-            font-size: 9.5pt;
-            font-weight: 600;
-            color: #0f172a;
+
+        .meta-strip-table td:last-child {
+            border-right: none;
+            padding-right: 0;
         }
-        .instructions-callout {
-            border-top: 1pt dashed #cbd5e1;
-            margin-top: 6pt;
-            padding-top: 5pt;
+
+        .meta-strip-val {
             font-size: 9pt;
-            color: #334155;
-            line-height: 1.4;
+            font-weight: 600;
+            color: #10234a;
         }
 
-        /* STATS KPI CARDS */
-        .stats-table {
+        .instructions-strip {
+            border-top: 0.6pt dashed #cbd5e1;
+            margin-top: 7pt;
+            padding-top: 6pt;
+            font-size: 8.5pt;
+            color: #10234a;
+            line-height: 1.42;
+        }
+
+        .diag-summary-table {
             width: 100%;
             border-collapse: collapse;
-            margin-bottom: 12pt;
         }
-        .stat-card {
-            background: #f8fafc;
-            border: 1pt solid #cbd5e1;
-            border-radius: 5pt;
-            padding: 7pt 10pt;
-            text-align: center;
-            width: 25%;
+
+        .diag-summary-table td {
+            vertical-align: middle;
+            padding: 0 9pt;
+            border-right: 0.6pt solid #cbd5e1;
         }
-        .stat-val {
-            color: #0f172a;
-            font-size: 20pt;
-            font-weight: bold;
-            display: block;
+
+        .diag-summary-table td:first-child {
+            padding-left: 0;
+        }
+
+        .diag-summary-table td:last-child {
+            border-right: none;
+            padding-right: 0;
+        }
+
+        .diag-metric-num {
+            font-size: 15pt;
+            font-weight: 700;
             line-height: 1.1;
-        }
-        .stat-lbl {
-            color: #64748b;
-            font-size: 8.5pt;
-            font-weight: bold;
-            text-transform: uppercase;
-            letter-spacing: 0.4pt;
-            margin-top: 3pt;
-            display: block;
-        }
-        .stat-sub {
-            color: #64748b;
-            font-size: 8pt;
-            margin-top: 2pt;
-            display: block;
+            color: #10234a;
         }
 
-        /* SECTION HEADINGS */
-        .section-heading {
-            border-left: 3pt solid #0f172a;
-            padding-left: 6pt;
-            font-size: 11.5pt;
-            font-weight: bold;
-            text-transform: uppercase;
-            letter-spacing: 0.5pt;
-            color: #0f172a;
-            margin: 12pt 0 7pt;
+        .stem-snippet {
+            font-size: 8.2pt;
+            line-height: 1.38;
+            color: #10234a;
         }
 
-        /* DATA TABLES */
-        table.data-table {
-            width: 100%;
-            border-collapse: collapse;
-            margin-bottom: 14pt;
-            table-layout: fixed;
-        }
-        table.data-table thead {
-            display: table-header-group;
-        }
-        table.data-table th {
-            background: #f1f5f9;
-            color: #1e293b;
-            font-size: 8.5pt;
-            font-weight: bold;
-            letter-spacing: 0.4pt;
-            padding: 5.5pt 7pt;
-            text-align: left;
-            text-transform: uppercase;
-            border-top: 1pt solid #cbd5e1;
-            border-bottom: 1.5pt solid #94a3b8;
-        }
-        table.data-table td {
-            border-bottom: 1pt solid #e2e8f0;
-            padding: 5.5pt 7pt;
-            vertical-align: middle;
-            font-size: 9.5pt;
-            word-wrap: break-word;
-        }
-        table.data-table tr:nth-child(even) td {
-            background: #fbfcfe;
-        }
-        table.data-table tbody tr {
-            page-break-inside: avoid;
-        }
-
-        /* STATUS BADGES */
-        .badge {
-            display: inline-block;
-            font-size: 8pt;
-            font-weight: bold;
-            padding: 2pt 5pt;
-            border-radius: 3pt;
-            text-transform: uppercase;
-            letter-spacing: 0.2pt;
-        }
-        .badge-completed { background: #dcfce7; color: #15803d; border: 1pt solid #86efac; }
-        .badge-late { background: #fffbeb; color: #b45309; border: 1pt solid #fde68a; }
-        .badge-progress { background: #eff6ff; color: #1d4ed8; border: 1pt solid #bfdbfe; }
-        .badge-pending { background: #f8fafc; color: #64748b; border: 1pt solid #cbd5e1; }
-        .badge-withdrawn { background: #fef2f2; color: #b91c1c; border: 1pt solid #fecaca; }
-
-        .badge-easy { background: #ecfdf5; color: #047857; border: 1pt solid #a7f3d0; }
-        .badge-medium { background: #fffbeb; color: #b45309; border: 1pt solid #fde68a; }
-        .badge-hard { background: #fef2f2; color: #b91c1c; border: 1pt solid #fecaca; }
-
-        .badge-mcq { background: #f1f5f9; color: #334155; border: 1pt solid #cbd5e1; font-size: 7.5pt; }
-        .badge-spr { background: #ede9fe; color: #5b21b6; border: 1pt solid #ddd6fe; font-size: 7.5pt; }
-
-        /* PROGRESS METER IN TABLE */
-        .meter-container {
-            width: 100%;
-            background: #e2e8f0;
-            height: 5pt;
-            border-radius: 2.5pt;
-            overflow: hidden;
-            margin-top: 2pt;
-        }
-        .meter-bar {
-            height: 5pt;
-            border-radius: 2.5pt;
-        }
-        .meter-red { background: #dc2626; }
-        .meter-amber { background: #d97706; }
-        .meter-green { background: #16a34a; }
-
-        /* INTERVENTION SUMMARY BOX */
-        .diag-banner {
-            background: #f8fafc;
-            border: 1pt solid #cbd5e1;
-            border-left: 3.5pt solid #0284c7;
-            border-radius: 5pt;
-            padding: 7pt 10pt;
-            margin-bottom: 10pt;
-        }
-        .diag-table {
-            width: 100%;
-            border-collapse: collapse;
-        }
-        .diag-table td {
-            vertical-align: middle;
-            padding: 0 8pt;
-            border-right: 1pt solid #e2e8f0;
-        }
-        .diag-table td:first-child { padding-left: 0; }
-        .diag-table td:last-child { border-right: none; padding-right: 0; }
-        .diag-num {
-            font-size: 16pt;
-            font-weight: bold;
-            color: #0f172a;
-            display: inline-block;
-            margin-right: 4pt;
-        }
-        .diag-txt {
-            font-size: 8pt;
-            color: #64748b;
-            text-transform: uppercase;
-            font-weight: bold;
-            letter-spacing: 0.4pt;
-        }
-
-        .missed-list {
-            margin-top: 2pt;
-            font-size: 8pt;
-            color: #dc2626;
+        .missed-students {
+            margin-top: 2.5pt;
+            font-size: 7.5pt;
+            color: #991b1b;
             line-height: 1.3;
         }
     </style>
 </head>
 <body>
-    @php
-        $assignedCount = (int) ($report['metrics']['assigned'] ?? 0);
-        $completedCount = (int) ($report['metrics']['completed'] ?? 0);
-        $inProgressCount = (int) ($report['metrics']['in_progress'] ?? 0);
-        $completionRate = $assignedCount > 0 ? (int) round(($completedCount / $assignedCount) * 100) : 0;
-        $notStartedCount = max(0, $assignedCount - $completedCount - $inProgressCount);
+    @include('pdf.partials.masthead', [
+        'eyebrow' => 'DFET SAT  ·  Class Performance Report',
+        'title' => $assignment->title,
+        'metaHtml' => $metaHtml,
+        'badgeHtml' => $badgeHtml,
+    ])
 
-        // Smart STEM formula cleaner for printed diagnostics
-        $cleanStem = function($text) {
-            if (!$text) return '—';
-            $s = strip_tags($text);
-            $replacements = [
-                '/\\\\frac\{([^}]+)\}\{([^}]+)\}/' => '$1/$2',
-                '/\\\\sqrt\{([^}]+)\}/' => '√($1)',
-                '/\\\\sqrt/' => '√',
-                '/\\\\cdot/' => '·',
-                '/\\\\times/' => '×',
-                '/\\\\le/' => '≤',
-                '/\\\\ge/' => '≥',
-                '/\\\\neq/' => '≠',
-                '/\\\\approx/' => '≈',
-                '/\\\\pm/' => '±',
-                '/\\\\pi/' => 'π',
-                '/\\\\theta/' => 'θ',
-                '/\\\\degree/' => '°',
-                '/\^2/' => '²',
-                '/\^3/' => '³',
-                '/\^0/' => '⁰',
-                '/\^1/' => '¹',
-                '/\$([^\$]+)\$/' => '$1',
-                '/\\\\\((.*?)\\\\\)/' => '$1',
-                '/\\\\\[(.*?)\\\\\]/' => '$1',
-                '/\s+/' => ' ',
-            ];
-            $s = preg_replace(array_keys($replacements), array_values($replacements), $s);
-            return trim($s ?? '');
-        };
-    @endphp
-
-    {{-- ========================================================================= --}}
-    {{-- SECTION 1: DOCUMENT HEADER & ADMINISTRATIVE METADATA                     --}}
-    {{-- ========================================================================= --}}
-    <div class="masthead">
-        <table>
+    {{-- Administrative Metadata Strip --}}
+    <div class="pdf-band" style="padding: 8pt 10pt;">
+        <table class="meta-strip-table">
             <tr>
                 <td>
-                    <div class="masthead-eyebrow">Digital SAT Platform &middot; Class Performance Report</div>
-                    <div class="masthead-title">{{ $assignment->title }}</div>
-                    <div class="masthead-subtitle">
-                        Classroom: <strong>{{ $assignment->classroom->name }}</strong> &nbsp;&bull;&nbsp;
-                        Test Form: <strong>{{ $assignment->test->title }}{{ $assignment->sectionSuffix() }}</strong> &nbsp;&bull;&nbsp;
-                        Teacher: <strong>{{ $assignment->teacher?->name ?? 'Course Instructor' }}</strong>
-                    </div>
+                    <div class="pdf-subsection-label">Available From</div>
+                    <div class="meta-strip-val">{{ $assignment->available_at ? $assignment->available_at->format('M j, Y · g:i A') : 'Open immediately' }}</div>
                 </td>
-                <td style="text-align: right; vertical-align: top; width: 25%;">
-                    <div class="masthead-badge">
-                        <span class="masthead-status {{ $assignment->status === 'published' ? 'status-published' : 'status-closed' }}">
-                            {{ ucfirst($assignment->status) }}
-                        </span><br>
-                        Assignment ID: <strong>#{{ $assignment->id }}</strong><br>
-                        Printed: <strong>{{ now()->format('M j, Y · g:i A') }}</strong>
-                    </div>
+                <td>
+                    <div class="pdf-subsection-label">Due Date</div>
+                    <div class="meta-strip-val">{{ $assignment->due_at ? $assignment->due_at->format('M j, Y · g:i A') : 'No deadline' }}</div>
+                </td>
+                <td>
+                    <div class="pdf-subsection-label">Timezone</div>
+                    <div class="meta-strip-val">{{ config('app.timezone') }}</div>
+                </td>
+                <td>
+                    <div class="pdf-subsection-label">Attempt Limit</div>
+                    <div class="meta-strip-val">{{ $assignment->attempt_limit }} {{ Str::plural('attempt', $assignment->attempt_limit) }}</div>
+                </td>
+                <td>
+                    <div class="pdf-subsection-label">Clock Mode</div>
+                    <div class="meta-strip-val">{{ $assignment->isTimedExam() ? 'Standard Timed' : 'Flexible Clock' }}</div>
+                </td>
+                <td>
+                    <div class="pdf-subsection-label">Scope</div>
+                    <div class="meta-strip-val">{{ $assignment->isSectionAssignment() ? $assignment->sectionLabel() . ' Only' : 'Full Practice Exam' }}</div>
                 </td>
             </tr>
         </table>
-    </div>
-
-    {{-- METADATA STRIP --}}
-    <div class="meta-strip">
-        <table class="meta-table">
-            <tr>
-                <td>
-                    <div class="meta-label">Available From</div>
-                    <div class="meta-val">
-                        {{ $assignment->available_at ? $assignment->available_at->format('M j, Y · g:i A') : 'Open immediately' }}
-                    </div>
-                </td>
-                <td>
-                    <div class="meta-label">Due Date</div>
-                    <div class="meta-val">
-                        {{ $assignment->due_at ? $assignment->due_at->format('M j, Y · g:i A') : 'No deadline' }}
-                    </div>
-                </td>
-                <td>
-                    <div class="meta-label">Timezone</div>
-                    <div class="meta-val">Asia/Ho_Chi_Minh</div>
-                </td>
-                <td>
-                    <div class="meta-label">Attempt Limit</div>
-                    <div class="meta-val">{{ $assignment->attempt_limit }} {{ Str::plural('attempt', $assignment->attempt_limit) }}</div>
-                </td>
-                <td>
-                    <div class="meta-label">Clock Mode</div>
-                    <div class="meta-val">{{ $assignment->isTimedExam() ? 'Standard Timed' : 'Flexible Clock' }}</div>
-                </td>
-                <td>
-                    <div class="meta-label">Assignment Scope</div>
-                    <div class="meta-val">{{ $assignment->isSectionAssignment() ? $assignment->sectionLabel() . ' Only' : 'Full Practice Exam' }}</div>
-                </td>
-            </tr>
-        </table>
-        @if(filled($assignment->instructions))
-            <div class="instructions-callout">
-                <strong>Teacher Instructions:</strong> {{ $assignment->instructions }}
+        @if (filled($assignment->instructions))
+            <div class="instructions-strip">
+                <strong class="text-navy">Teacher Instructions:</strong> {{ $assignment->instructions }}
             </div>
         @endif
     </div>
 
-    {{-- SUMMARY STATS CARDS --}}
-    <table class="stats-table">
+    {{-- 4-KPI Summary Strip --}}
+    <table class="pdf-kpi-table pdf-kpi-table--4">
         <tr>
-            <td class="stat-card">
-                <span class="stat-val">{{ $assignedCount }}</span>
-                <span class="stat-lbl">Assigned Students</span>
-                <span class="stat-sub">Active class roster</span>
+            <td class="pdf-kpi-cell">
+                <span class="pdf-kpi-val">{{ $assignedCount }}</span>
+                <span class="pdf-kpi-lbl">Assigned Students</span>
+                <span class="pdf-kpi-sub">Active class roster</span>
             </td>
-            <td class="stat-card">
-                <span class="stat-val" style="color: #16a34a;">{{ $completedCount }}</span>
-                <span class="stat-lbl">Completed Attempts</span>
-                <span class="stat-sub">{{ $completionRate }}% class completion rate</span>
+            <td class="pdf-kpi-gap"></td>
+            <td class="pdf-kpi-cell">
+                <span class="pdf-kpi-val text-positive">{{ $completedCount }}</span>
+                <span class="pdf-kpi-lbl">Completed Attempts</span>
+                <span class="pdf-kpi-sub">{{ $completionRate }}% class completion rate</span>
             </td>
-            <td class="stat-card">
-                <span class="stat-val" style="color: #2563eb;">{{ $inProgressCount }}</span>
-                <span class="stat-lbl">In Progress</span>
-                <span class="stat-sub">{{ $notStartedCount }} not yet started</span>
+            <td class="pdf-kpi-gap"></td>
+            <td class="pdf-kpi-cell">
+                <span class="pdf-kpi-val text-rw">{{ $inProgressCount }}</span>
+                <span class="pdf-kpi-lbl">In Progress</span>
+                <span class="pdf-kpi-sub">{{ $notStartedCount }} not yet started</span>
             </td>
-            <td class="stat-card">
-                <span class="stat-val" style="color: #0f172a;">
+            <td class="pdf-kpi-gap"></td>
+            <td class="pdf-kpi-cell">
+                <span class="pdf-kpi-val">
                     @if ($assignment->assign_type === 'section')
-                        {{ $assignment->section_type === 'reading_writing' ? ($report['metrics']['average_rw'] ? $report['metrics']['average_rw'] . ' / 800' : '—') : ($report['metrics']['average_math'] ? $report['metrics']['average_math'] . ' / 800' : '—') }}
+                        {{ $assignment->section_type === 'reading_writing'
+                            ? ($report['metrics']['average_rw'] ? $report['metrics']['average_rw'] . ' / 800' : '—')
+                            : ($report['metrics']['average_math'] ? $report['metrics']['average_math'] . ' / 800' : '—') }}
                     @else
                         {{ $report['metrics']['average_score'] ? $report['metrics']['average_score'] . ' / 1600' : '—' }}
                     @endif
                 </span>
-                <span class="stat-lbl">Class Average Score</span>
-                <span class="stat-sub">
+                <span class="pdf-kpi-lbl">Class Average Score</span>
+                <span class="pdf-kpi-sub">
                     @if ($assignment->assign_type === 'section')
                         {{ $assignment->sectionLabel() }} Section Average
                     @else
@@ -428,22 +191,22 @@
         </tr>
     </table>
 
-    {{-- ========================================================================= --}}
-    {{-- SECTION 1: STUDENT ROSTER & INDIVIDUAL TEST RESULTS                       --}}
-    {{-- ========================================================================= --}}
-    <div class="section-heading">Student Roster &amp; Test Results ({{ $assignedCount }} Students)</div>
-    <table class="data-table">
+    {{-- ===================================================================== --}}
+    {{-- SECTION 1: STUDENT ROSTER & TEST RESULTS                              --}}
+    {{-- ===================================================================== --}}
+    <div class="pdf-section-title">Student Roster &amp; Test Results ({{ $assignedCount }} Students)</div>
+    <table class="pdf-table">
         <thead>
             <tr>
-                <th style="width: 4%; text-align: center;">#</th>
-                <th style="width: 25%;">Student Name &amp; Email</th>
-                <th style="width: 13%; text-align: center;">Attempt Status</th>
-                <th style="width: 11%; text-align: center;">Attempts</th>
-                <th style="width: 16%; text-align: center;">Completed At</th>
-                <th style="width: 11%; text-align: center;">Best Score</th>
+                <th class="center" style="width: 4%;">#</th>
+                <th style="width: 26%;">Student Name &amp; Email</th>
+                <th class="center" style="width: 13%;">Attempt Status</th>
+                <th class="num" style="width: 11%;">Attempts</th>
+                <th style="width: 16%;">Completed At</th>
+                <th class="num" style="width: 10%;">Best Score</th>
                 @if ($assignment->assign_type !== 'section')
-                    <th style="width: 10%; text-align: center;">R&amp;W (800)</th>
-                    <th style="width: 10%; text-align: center;">Math (800)</th>
+                    <th class="num" style="width: 10%;">R&amp;W (800)</th>
+                    <th class="num" style="width: 10%;">Math (800)</th>
                 @endif
             </tr>
         </thead>
@@ -454,11 +217,11 @@
                     $statusText = $isWithdrawn
                         ? 'Withdrawn'
                         : ($row['in_progress'] ? 'In progress' : ($row['best'] ? ($row['late'] ? 'Completed late' : 'Completed') : 'Not started'));
-                    
-                    $badgeClass = $isWithdrawn 
-                        ? 'badge-withdrawn' 
-                        : ($row['in_progress'] ? 'badge-progress' : ($row['best'] ? ($row['late'] ? 'badge-late' : 'badge-completed') : 'badge-pending'));
-                    
+
+                    $badgeClass = $isWithdrawn
+                        ? 'badge-alert'
+                        : ($row['in_progress'] ? 'badge-rw' : ($row['best'] ? ($row['late'] ? 'badge-caution' : 'badge-positive') : 'badge-neutral'));
+
                     $best = $row['best'];
                     $bestScore = $best
                         ? ($assignment->assign_type === 'section'
@@ -468,42 +231,36 @@
                     $maxAllowed = $row['recipient']->maxAllowedAttempts();
                 @endphp
                 <tr>
-                    <td style="text-align: center; color: #64748b; font-size: 8.5pt;">{{ $loop->iteration }}</td>
+                    <td class="center text-muted small">{{ $loop->iteration }}</td>
                     <td>
-                        <strong style="color: #0f172a; font-size: 9.5pt;">{{ $row['recipient']->student->name }}</strong><br>
-                        <span style="color: #64748b; font-size: 8pt;">{{ $row['recipient']->student->email }}</span>
+                        <strong class="text-navy">{{ $row['recipient']->student->name }}</strong><br>
+                        <span class="small text-muted">{{ $row['recipient']->student->email }}</span>
                     </td>
-                    <td style="text-align: center;">
-                        <span class="badge {{ $badgeClass }}">{{ $statusText }}</span>
-                    </td>
-                    <td style="text-align: center; font-size: 9.5pt;">
+                    <td class="center"><span class="badge {{ $badgeClass }}">{{ $statusText }}</span></td>
+                    <td class="num">
                         <strong>{{ $row['completed_count'] }}</strong> / {{ $maxAllowed }}
-                        @if($row['recipient']->extra_attempts > 0)
-                            <br><span style="font-size: 8pt; color: #047857; font-weight: bold;">(+{{ $row['recipient']->extra_attempts }} bonus)</span>
+                        @if ($row['recipient']->extra_attempts > 0)
+                            <br><span class="small text-positive semibold">(+{{ $row['recipient']->extra_attempts }} bonus)</span>
                         @endif
                     </td>
-                    <td style="text-align: center; color: #475569; font-size: 8.5pt;">
+                    <td class="small text-muted">
                         {{ $best?->completed_at ? $best->completed_at->format('M j, Y · g:i A') : '—' }}
                     </td>
-                    <td style="text-align: center;">
-                        @if($bestScore)
-                            <strong style="color: #0f172a; font-size: 11pt;">{{ $bestScore }}</strong>
+                    <td class="num">
+                        @if ($bestScore)
+                            <strong style="font-size: 9.5pt;">{{ $bestScore }}</strong>
                         @else
-                            <span style="color: #94a3b8;">—</span>
+                            <span class="text-muted">—</span>
                         @endif
                     </td>
                     @if ($assignment->assign_type !== 'section')
-                        <td style="text-align: center; color: #0284c7; font-weight: bold; font-size: 9.5pt;">
-                            {{ $best?->score_reading_writing ?? '—' }}
-                        </td>
-                        <td style="text-align: center; color: #d97706; font-weight: bold; font-size: 9.5pt;">
-                            {{ $best?->score_math ?? '—' }}
-                        </td>
+                        <td class="num bold text-rw">{{ $best?->score_reading_writing ?? '—' }}</td>
+                        <td class="num bold text-math">{{ $best?->score_math ?? '—' }}</td>
                     @endif
                 </tr>
             @empty
                 <tr>
-                    <td colspan="{{ $assignment->assign_type === 'section' ? 6 : 8 }}" style="text-align: center; color: #64748b; font-style: italic; padding: 14pt;">
+                    <td colspan="{{ $assignment->assign_type === 'section' ? 6 : 8 }}" class="center text-muted" style="padding: 14pt;">
                         No students assigned to this classroom assignment yet.
                     </td>
                 </tr>
@@ -511,51 +268,56 @@
         </tbody>
     </table>
 
-    {{-- ========================================================================= --}}
-    {{-- SECTION 2: ITEM & QUESTION ANALYSIS (DEDICATED PAGE)                      --}}
-    {{-- ========================================================================= --}}
-    @if(!empty($report['questionAnalysis']))
+    {{-- ===================================================================== --}}
+    {{-- SECTION 2: ITEM & QUESTION ANALYSIS (DEDICATED PAGE)                  --}}
+    {{-- ===================================================================== --}}
+    @if (! empty($report['questionAnalysis']))
         <div style="page-break-before: always;"></div>
 
         @php
             $analysisItems = collect($report['questionAnalysis']);
             $totalQuestions = $analysisItems->count();
             $highRiskCount = $analysisItems->where('incorrect_rate', '>=', 50)->count();
-            $moderateRiskCount = $analysisItems->whereBetween('incorrect_rate', [25, 49.99])->count();
+            $moderateRiskCount = $analysisItems->filter(fn ($i) => $i['incorrect_rate'] >= 25 && $i['incorrect_rate'] < 50)->count();
             $lowRiskCount = $analysisItems->where('incorrect_rate', '<', 25)->count();
-            
-            // Determine most challenging domain
-            $domainBreakdown = $analysisItems->groupBy(fn($i) => $i['question']->skill_domain ?? 'General')
-                ->map(fn($group) => round($group->average('incorrect_rate')))
+
+            $domainBreakdown = $analysisItems
+                ->groupBy(fn ($i) => $i['question']->skill_domain ?? 'General')
+                ->map(fn ($group) => round($group->average('incorrect_rate')))
                 ->sortDesc();
             $mostChallengingDomain = $domainBreakdown->keys()->first();
             $mostChallengingAvg = $domainBreakdown->first();
         @endphp
 
-        <div class="section-heading">Item &amp; Question Analysis (Class Difficulty Breakdown)</div>
+        <div class="pdf-section-title" style="margin-top: 0;">Item &amp; Question Analysis (Form Sequence &middot; {{ $totalQuestions }} {{ Str::plural('Item', $totalQuestions) }})</div>
+        <div class="pdf-section-desc">Ordered by test form section and module so items align directly with classroom review.</div>
 
-        {{-- STRATEGIC INTERVENTION SUMMARY BANNER --}}
-        <div class="diag-banner">
-            <table class="diag-table">
+        {{-- Class Diagnostic Summary Banner --}}
+        <div class="pdf-band" style="border-left: 3pt solid #2f5bea; padding: 8pt 10pt; margin-bottom: 10pt;">
+            <table class="diag-summary-table">
                 <tr>
-                    <td style="width: 25%;">
-                        <span class="diag-num">{{ $totalQuestions }}</span>
-                        <span class="diag-txt">Questions<br>Analyzed</span>
+                    <td style="width: 18%;">
+                        <div class="diag-metric-num">{{ $totalQuestions }}</div>
+                        <div class="pdf-subsection-label" style="margin-top: 2pt;">Questions Analyzed</div>
                     </td>
-                    <td style="width: 25%;">
-                        <span class="diag-num" style="color: #dc2626;">{{ $highRiskCount }}</span>
-                        <span class="diag-txt">High Error Items<br>(&ge; 50% incorrect)</span>
+                    <td style="width: 19%;">
+                        <div class="diag-metric-num text-alert">{{ $highRiskCount }}</div>
+                        <div class="pdf-subsection-label" style="margin-top: 2pt;">High Error (&ge;50%)</div>
                     </td>
-                    <td style="width: 25%;">
-                        <span class="diag-num" style="color: #d97706;">{{ $moderateRiskCount }}</span>
-                        <span class="diag-txt">Moderate Error Items<br>(25% &ndash; 49% error)</span>
+                    <td style="width: 19%;">
+                        <div class="diag-metric-num text-caution">{{ $moderateRiskCount }}</div>
+                        <div class="pdf-subsection-label" style="margin-top: 2pt;">Moderate (25&ndash;49%)</div>
                     </td>
-                    <td style="width: 25%;">
-                        <div class="meta-label">Highest Error Domain</div>
-                        <div style="font-size: 9.5pt; font-weight: bold; color: #0f172a; white-space: nowrap; overflow: hidden;">
-                            {{ Str::headline(str_replace('_', ' ', $mostChallengingDomain ?? 'General')) }}
-                            @if($mostChallengingAvg !== null)
-                                <span style="color: #dc2626; font-size: 8.5pt;">({{ $mostChallengingAvg }}% avg)</span>
+                    <td style="width: 16%;">
+                        <div class="diag-metric-num text-positive">{{ $lowRiskCount }}</div>
+                        <div class="pdf-subsection-label" style="margin-top: 2pt;">Low Error (&lt;25%)</div>
+                    </td>
+                    <td style="width: 28%;">
+                        <div class="pdf-subsection-label">Highest Error Domain</div>
+                        <div class="bold text-navy" style="font-size: 9pt; line-height: 1.3;">
+                            {{ $mostChallengingDomain ? \App\Support\SatTaxonomy::domainLabel((string) $mostChallengingDomain) : 'General' }}
+                            @if ($mostChallengingAvg !== null)
+                                <span class="text-alert small">({{ $mostChallengingAvg }}% avg)</span>
                             @endif
                         </div>
                     </td>
@@ -563,16 +325,16 @@
             </table>
         </div>
 
-        <table class="data-table">
+        <table class="pdf-table">
             <thead>
                 <tr>
-                    <th style="width: 12%;">Item / Module</th>
-                    <th style="width: 6%; text-align: center;">Type</th>
-                    <th style="width: 36%;">Question Prompt Snippet</th>
-                    <th style="width: 17%;">Skill Domain</th>
-                    <th style="width: 8%; text-align: center;">Difficulty</th>
-                    <th style="width: 6%; text-align: center;">Key</th>
-                    <th style="width: 15%; text-align: right;">Incorrect Rate</th>
+                    <th style="width: 14%;">Item / Section</th>
+                    <th class="center" style="width: 6%;">Type</th>
+                    <th style="width: 34%;">Question Prompt</th>
+                    <th style="width: 16%;">Skill Domain</th>
+                    <th class="center" style="width: 8%;">Difficulty</th>
+                    <th class="center" style="width: 6%;">Key</th>
+                    <th class="num" style="width: 16%;">Incorrect Rate</th>
                 </tr>
             </thead>
             <tbody>
@@ -580,43 +342,48 @@
                     @php
                         $q = $analysis['question'];
                         $rate = (float) $analysis['incorrect_rate'];
-                        $meterColor = $rate >= 50 ? 'meter-red' : ($rate >= 25 ? 'meter-amber' : 'meter-green');
-                        $diff = strtolower($q->difficulty ?? 'medium');
-                        $diffClass = $diff === 'easy' ? 'badge-easy' : ($diff === 'hard' ? 'badge-hard' : 'badge-medium');
-                        $isSpr = ($q->question_type ?? '') === 'spr';
+                        $isMathItem = ($analysis['section_type'] ?? '') === \App\Models\Section::TYPE_MATH
+                            || ($analysis['section_label'] ?? '') === 'Math';
+                        $isSpr = in_array($q->question_type ?? '', [\App\Models\Question::TYPE_SPR, 'spr'], true);
+                        $diff = strtolower((string) ($q->difficulty ?? 'medium'));
+                        $diffClass = $diff === 'easy' ? 'badge-positive' : ($diff === 'hard' ? 'badge-alert' : 'badge-caution');
+                        $riskLabel = $rate >= 50 ? 'High' : ($rate >= 25 ? 'Mod' : 'Low');
+                        $riskBadge = $rate >= 50 ? 'badge-alert' : ($rate >= 25 ? 'badge-caution' : 'badge-positive');
+                        $riskText = $rate >= 50 ? 'text-alert' : ($rate >= 25 ? 'text-caution' : 'text-positive');
+                        $meterClass = $rate >= 50 ? 'meter-alert' : ($rate >= 25 ? 'meter-caution' : 'meter-positive');
+                        $domainName = ! empty($q->skill_domain)
+                            ? \App\Support\SatTaxonomy::domainLabel((string) $q->skill_domain)
+                            : 'General Domain';
                     @endphp
                     <tr>
                         <td>
-                            <strong style="color: #0f172a; font-size: 9.5pt;">Q{{ $analysis['position'] }}</strong><br>
-                            <span style="color: #64748b; font-size: 8pt;">{{ $analysis['module_label'] }}</span>
+                            <strong class="text-navy">Q{{ $analysis['position'] }}</strong>
+                            <span class="badge {{ $isMathItem ? 'badge-math' : 'badge-rw' }}" style="margin-left: 2pt;">
+                                {{ $isMathItem ? 'Math' : 'R&W' }}
+                            </span><br>
+                            <span class="small text-muted">{{ $analysis['module_label'] }}</span>
                         </td>
-                        <td style="text-align: center;">
-                            <span class="badge {{ $isSpr ? 'badge-spr' : 'badge-mcq' }}">{{ $isSpr ? 'SPR' : 'MCQ' }}</span>
+                        <td class="center">
+                            <span class="badge {{ $isSpr ? 'badge-math' : 'badge-neutral' }}">{{ $isSpr ? 'SPR' : 'MCQ' }}</span>
                         </td>
                         <td>
-                            <div style="max-height: 2.8em; overflow: hidden; line-height: 1.4; color: #1e293b; font-size: 9pt;">
-                                {{ Str::limit($cleanStem($q->stem), 125) }}
+                            <div class="stem-snippet">{!! \App\Support\PdfDocument::formatMathSnippet($q->stem, 160) !!}</div>
+                        </td>
+                        <td class="small">{{ $domainName }}</td>
+                        <td class="center"><span class="badge {{ $diffClass }}">{{ ucfirst($diff) }}</span></td>
+                        <td class="center bold text-positive" style="font-size: 9pt;">{{ $analysis['correct_answer'] }}</td>
+                        <td class="num">
+                            <div>
+                                <span class="badge {{ $riskBadge }}" style="margin-right: 3pt;">{{ $riskLabel }}</span>
+                                <span class="bold {{ $riskText }}">{{ round($rate) }}%</span>
+                                <span class="small text-muted">({{ count($analysis['incorrect_students']) }}/{{ $analysis['total_presented'] }})</span>
                             </div>
-                        </td>
-                        <td style="color: #334155; font-size: 8.5pt;">
-                            {{ Str::headline(str_replace('_', ' ', $q->skill_domain ?? 'General Domain')) }}
-                        </td>
-                        <td style="text-align: center;">
-                            <span class="badge {{ $diffClass }}">{{ ucfirst($diff) }}</span>
-                        </td>
-                        <td style="text-align: center;">
-                            <strong style="color: #16a34a; font-size: 10pt;">{{ $analysis['correct_answer'] }}</strong>
-                        </td>
-                        <td style="text-align: right;">
-                            <div style="font-weight: bold; color: {{ $rate >= 50 ? '#dc2626' : ($rate >= 25 ? '#d97706' : '#16a34a') }}; font-size: 9.5pt;">
-                                {{ round($rate) }}% <span style="font-weight: normal; color: #64748b; font-size: 8pt;">({{ count($analysis['incorrect_students']) }}/{{ $analysis['total_presented'] }})</span>
+                            <div class="meter-track">
+                                <div class="meter-fill {{ $meterClass }}" style="width: {{ min(100, max(0, $rate)) }}%;"></div>
                             </div>
-                            <div class="meter-container">
-                                <div class="meter-bar {{ $meterColor }}" style="width: {{ min(100, $rate) }}%;"></div>
-                            </div>
-                            @if($rate >= 50 && !empty($analysis['incorrect_students']))
-                                <div class="missed-list" title="Students who missed or omitted this question">
-                                    Missed: {{ collect($analysis['incorrect_students'])->pluck('student.name')->take(4)->implode(', ') }}@if(count($analysis['incorrect_students']) > 4)+{{ count($analysis['incorrect_students']) - 4 }}@endif
+                            @if ($rate >= 50 && ! empty($analysis['incorrect_students']))
+                                <div class="missed-students">
+                                    Missed: {{ collect($analysis['incorrect_students'])->pluck('student.name')->take(4)->implode(', ') }}@if (count($analysis['incorrect_students']) > 4) +{{ count($analysis['incorrect_students']) - 4 }}@endif
                                 </div>
                             @endif
                         </td>

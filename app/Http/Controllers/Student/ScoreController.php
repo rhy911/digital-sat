@@ -5,7 +5,7 @@ namespace App\Http\Controllers\Student;
 use App\Http\Controllers\Controller;
 use App\Models\UserTest;
 use App\Services\ScoreReportService;
-use Barryvdh\DomPDF\Facade\Pdf;
+use App\Support\PdfDocument;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -138,9 +138,14 @@ class ScoreController extends Controller
             optional($report['userTest']->completed_at)->format('Y-m-d') ?: now()->format('Y-m-d')
         );
 
-        return Pdf::loadView('student.scores.export-pdf', $report)
-            ->setPaper('letter')
-            ->download($filename);
+        return PdfDocument::render(
+            'student.scores.export-pdf',
+            $report,
+            'portrait',
+            'Practice Score Report',
+            (string) ($report['userTest']->test->title ?: 'Score Report'),
+            'en'
+        )->stream($filename);
     }
 
     // -------------------------------------------------------------------------

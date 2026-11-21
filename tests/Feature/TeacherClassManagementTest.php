@@ -1063,4 +1063,61 @@ class TeacherClassManagementTest extends TestCase
         $resp = $this->actingAs($teacher)->getJson(route('teacher.assignments.analysis', $assignment));
         $resp->assertOk();
     }
+
+    public function test_assignment_export_print_renders_section_badges_risk_labels_spr_and_timezone(): void
+    {
+        $teacher = $this->teacher();
+        $student = $this->student();
+        $classroom = $this->classroom($teacher);
+        ClassroomMembership::create([
+            'classroom_id' => $classroom->id,
+            'student_id' => $student->id,
+            'status' => 'active',
+        ]);
+
+        $test = $this->testFor($teacher);
+        $rwSection = Section::create(['test_id' => $test->id, 'name' => 'Reading and Writing', 'type' => 'reading_writing', 'order' => 1, 'created_by' => $teacher->id]);
+        $rwModule = Module::create(['section_id' => $rwSection->id, 'module_number' => 1, 'difficulty_level' => 'standard', 'duration_minutes' => 32, 'total_questions' => 1, 'order' => 1, 'created_by' => $teacher->id]);
+        $rwQuestion = Question::create(['stem' => 'Choose the most precise transition.', 'question_type' => 'multiple_choice', 'difficulty' => 'easy', 'section_type' => 'reading_writing', 'skill_domain' => 'expression_of_ideas', 'is_complete' => true, 'created_by' => $teacher->id]);
+        \App\Models\AnswerChoice::create(['question_id' => $rwQuestion->id, 'label' => 'A', 'content' => 'However,', 'is_correct' => true, 'order' => 1]);
+        $rwModule->questions()->attach($rwQuestion->id, ['position' => 1]);
+
+        $mathSection = Section::create(['test_id' => $test->id, 'name' => 'Math', 'type' => 'math', 'order' => 2, 'created_by' => $teacher->id]);
+        $mathModule = Module::create(['section_id' => $mathSection->id, 'module_number' => 1, 'difficulty_level' => 'standard', 'duration_minutes' => 35, 'total_questions' => 1, 'order' => 1, 'created_by' => $teacher->id]);
+        $mathQuestion = Question::create(['stem' => 'If \\sin(\\theta) = 1, find x.', 'question_type' => Question::TYPE_SPR, 'difficulty' => 'hard', 'section_type' => 'math', 'skill_domain' => 'geometry_trigonometry', 'calculator_allowed' => true, 'is_complete' => true, 'created_by' => $teacher->id]);
+        $mathModule->questions()->attach($mathQuestion->id, ['position' => 1]);
+
+        $assignment = $this->assignment($classroom, $test, ['status' => 'published', 'published_at' => now()]);
+        AssignmentRecipient::create(['assignment_id' => $assignment->id, 'student_id' => $student->id, 'assigned_at' => now()]);
+
+        $attempt = UserTest::create([
+            'user_id' => $student->id,
+            'test_id' => $test->id,
+            'assignment_id' => $assignment->id,
+            'status' => 'completed',
+            'completed_at' => now(),
+            'total_score' => 1210,
+            'score_reading_writing' => 650,
+            'score_math' => 560,
+        ]);
+        UserTestAnswer::create(['user_test_id' => $attempt->id, 'module_id' => $rwModule->id, 'question_id' => $rwQuestion->id, 'selected_answer' => 'A', 'is_correct' => true, 'time_spent' => 30]);
+        UserTestAnswer::create(['user_test_id' => $attempt->id, 'module_id' => $mathModule->id, 'question_id' => $mathQuestion->id, 'selected_answer' => '0', 'is_correct' => false, 'time_spent' => 95]);
+
+        $report = app(\App\Services\AssignmentReportService::class)->build($assignment, perPage: null);
+        $html = view('teacher.assignments.export-print', compact('assignment', 'report'))->render();
+
+        $this->assertStringContainsString((string) config('app.timezone'), $html);
+        $this->assertStringContainsString('R&amp;W', $html);
+        $this->assertStringContainsString('Math', $html);
+        $this->assertStringContainsString('SPR', $html);
+        $this->assertStringContainsString('High', $html);
+        $this->assertStringContainsString('Low', $html);
+        $this->assertStringContainsString('sin(<span class="pdf-math-glyph">θ</span>)', $html);
+
+        $response = $this->actingAs($teacher)->get(route('teacher.assignments.export.print', $assignment));
+        $response->assertOk()
+            ->assertHeader('Content-Type', 'application/pdf');
+        $this->assertStringStartsWith('%PDF-', $response->getContent());
+        $this->assertStringContainsString('PlusJakartaSans', $response->getContent());
+    }
 }

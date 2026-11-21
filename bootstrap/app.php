@@ -51,5 +51,6 @@ return Application::configure(basePath: dirname(__DIR__))
         // per-module submit locks are what actually guard correctness.
         $schedule->command('assignments:finalize-expired')->everyMinute()->withoutOverlapping(5);
         $schedule->command('public-trial:purge')->everyFiveMinutes()->withoutOverlapping(10);
+        $schedule->command('pdf:prune-temp')->hourly()->withoutOverlapping(5);
     })
     ->create();

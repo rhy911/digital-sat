@@ -63,13 +63,13 @@
                         </p>
                     </div>
                     <div class="flex items-center gap-2.5">
-                        <x-ui.button :href="route('teacher.classes.students.progress.export-pdf', [$classroom, $student, 'lang' => 'vi'])" variant="secondary" size="sm">
+                        <x-ui.button :href="route('teacher.classes.students.progress.export-pdf', [$classroom, $student, 'lang' => 'vi'])" target="_blank" rel="noopener noreferrer" variant="secondary" size="sm">
                             <x-slot:icon>
                                 <x-ui.icon name="download" class="w-4 h-4" aria-hidden="true" />
                             </x-slot:icon>
                             Xuất PDF (VI)
                         </x-ui.button>
-                        <x-ui.button :href="route('teacher.classes.students.progress.export-pdf', [$classroom, $student, 'lang' => 'en'])" variant="secondary" size="sm">
+                        <x-ui.button :href="route('teacher.classes.students.progress.export-pdf', [$classroom, $student, 'lang' => 'en'])" target="_blank" rel="noopener noreferrer" variant="secondary" size="sm">
                             <x-slot:icon>
                                 <x-ui.icon name="download" class="w-4 h-4" aria-hidden="true" />
                             </x-slot:icon>

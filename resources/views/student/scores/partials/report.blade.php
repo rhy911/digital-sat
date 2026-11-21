@@ -132,7 +132,7 @@
                     Review questions
                 </a>
 
-                <a href="{{ route('student.scores.export-pdf', $userTest) }}" class="sd-action-btn secondary">
+                <a href="{{ route('student.scores.export-pdf', $userTest) }}" target="_blank" rel="noopener noreferrer" class="sd-action-btn secondary">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                         stroke-width="2" aria-hidden="true">
                         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />

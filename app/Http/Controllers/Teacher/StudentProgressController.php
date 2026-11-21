@@ -9,7 +9,7 @@ use App\Models\UserTest;
 use App\Services\ProgressChartService;
 use App\Services\ProgressDossierService;
 use App\Services\ProgressPdfChartService;
-use Barryvdh\DomPDF\Facade\Pdf;
+use App\Support\PdfDocument;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Schema;
@@ -79,11 +79,9 @@ class StudentProgressController extends Controller
         }
         $completedTests = $attemptQuery->get();
 
+        $locale = strtolower((string) $request->query('lang', 'vi')) === 'en' ? 'en' : 'vi';
         $dossier = $dossierService->build($completedTests, $student->target_score);
-        $pdfCharts = $pdfChartService->forDossier($dossier);
-
-        $lang = strtolower($request->query('lang', 'vi'));
-        $viewName = $lang === 'en' ? 'pdf.progress-report' : 'pdf.progress-report-vi';
+        $pdfCharts = $pdfChartService->forDossier($dossier, $locale);
 
         $filename = sprintf(
             'student-progress-%s-%s-%s.pdf',
@@ -92,17 +90,22 @@ class StudentProgressController extends Controller
             now()->format('Y-m-d')
         );
 
-        /** @var \Illuminate\Http\Response $response */
-        $response = Pdf::loadView($viewName, [
-            'student' => $student,
-            'teacher' => $teacher,
-            'classroom' => $classroom,
-            'dossier' => $dossier,
-            'svgTotalTrend' => $pdfCharts['svgTotalTrend'],
-            'svgSectionTrend' => $pdfCharts['svgSectionTrend'],
-        ])
-            ->setPaper('letter')
-            ->download($filename);
+        $response = PdfDocument::render(
+            'pdf.progress-report',
+            [
+                'student' => $student,
+                'teacher' => $teacher,
+                'classroom' => $classroom,
+                'dossier' => $dossier,
+                'locale' => $locale,
+                'svgTotalTrend' => $pdfCharts['svgTotalTrend'],
+                'svgSectionTrend' => $pdfCharts['svgSectionTrend'],
+            ],
+            'portrait',
+            (string) trans('pdf.progress.doc_title', [], $locale),
+            (string) ($student->name ?: 'Student'),
+            $locale
+        )->stream($filename);
 
         return $response->header('Cache-Control', 'no-cache, no-store, max-age=0, must-revalidate')
             ->header('Pragma', 'no-cache')
