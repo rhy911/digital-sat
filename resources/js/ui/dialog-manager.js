@@ -12,9 +12,26 @@ const managedInertElements = new Set();
 let initialized = false;
 
 function visibleFocusableElements(dialog) {
-    return Array.from(dialog.querySelectorAll(FOCUSABLE_SELECTOR)).filter(element => {
+    const visible = Array.from(dialog.querySelectorAll(FOCUSABLE_SELECTOR)).filter(element => {
         const style = window.getComputedStyle(element);
         return element.getClientRects().length > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+    });
+
+    const checkedByGroup = new Map();
+    visible.forEach(element => {
+        if (element.tagName === 'INPUT' && element.type === 'radio' && element.name && element.checked) {
+            checkedByGroup.set(element.name, element);
+        }
+    });
+
+    const seenGroups = new Set();
+    return visible.filter(element => {
+        if (element.tagName !== 'INPUT' || element.type !== 'radio' || !element.name) return true;
+        const checked = checkedByGroup.get(element.name);
+        if (checked) return element === checked;
+        if (seenGroups.has(element.name)) return false;
+        seenGroups.add(element.name);
+        return true;
     });
 }
 
@@ -91,7 +108,7 @@ function trapFocus(event) {
     if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
         event.preventDefault();
         last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
+    } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
         event.preventDefault();
         first.focus();
     }

@@ -173,27 +173,24 @@ class ExamSessionService
             if ($user) {
                 User::where('id', $user->id)->lockForUpdate()->first();
 
-                // Scoped by (user, test), not (user, session): the DB enforces at most
-                // one in-progress, non-assignment attempt per (test_id, user_id) via
-                // uq_user_test_active_practice, so a signed-in user who already has an
-                // in-progress attempt on this exact test — independent practice, or a
-                // different exam session — collides with that constraint otherwise.
-                $existing = UserTest::where('user_id', $user->id)
+                // Scoped by (user, test), not (user, session): joining a live
+                // exam session supersedes any in-progress non-assignment practice
+                // attempts on this exact test (including concurrent section slots).
+                $existingSessionAttempt = UserTest::where('user_id', $user->id)
                     ->where('test_id', $session->test_id)
+                    ->where('exam_session_id', $session->id)
                     ->where('status', 'in_progress')
                     ->whereNull('assignment_id')
                     ->latest('updated_at')
                     ->first();
 
-                if ($existing && (int) $existing->exam_session_id === (int) $session->id) {
+                if ($existingSessionAttempt) {
                     abort_if($session->status === ExamSession::STATUS_CLOSED || $session->isExpired(), 409, 'This exam session has closed.');
 
-                    $this->engine->issueInitialModule($existing, $session->test);
+                    $this->engine->issueInitialModule($existingSessionAttempt, $session->test);
 
-                    return $existing;
+                    return $existingSessionAttempt;
                 }
-            } else {
-                $existing = null;
             }
 
             abort_unless($session->canJoin(), 409, 'This exam session is not currently open.');
@@ -203,11 +200,13 @@ class ExamSessionService
                 User::where('id', $user->id)->lockForUpdate()->first();
             }
 
-            if ($existing) {
-                // Same precedent as AttemptController::startTest's 'fresh' mode:
-                // the newly joined session wins, the stale attempt is abandoned.
-                $existing->update(['status' => 'abandoned']);
-            }
+            // Same precedent as AttemptController::startTest's 'fresh' mode:
+            // the newly joined session wins, stale non-assignment attempts are abandoned.
+            UserTest::where('user_id', $user->id)
+                ->where('test_id', $session->test_id)
+                ->where('status', 'in_progress')
+                ->whereNull('assignment_id')
+                ->update(['status' => 'abandoned']);
 
             $attempt = UserTest::create([
                 'user_id' => $user->id,
@@ -256,10 +255,9 @@ class ExamSessionService
                     continue;
                 }
                 if ($attempt->status === 'in_progress' && ! $attempt->assignment_id) {
-                    // The real account may already be mid-attempt on this exact
-                    // test — uq_user_test_active_practice allows only one such
-                    // row per (test, user). Leave this one with the guest rather
-                    // than lose it to a constraint violation.
+                    // Conservatively preserve the guest attempt on the real account whenever
+                    // any unlinked in-progress attempt already exists on that test (even
+                    // though uq_user_test_active_practice is now scoped by section slot).
                     $collides = UserTest::where('user_id', $realUser->id)
                         ->where('test_id', $attempt->test_id)
                         ->where('status', 'in_progress')

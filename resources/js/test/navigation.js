@@ -753,11 +753,16 @@ export async function submitModule(options = {}) {
         window.location.href = homeUrl;
       };
 
-      const isResultTarget = Boolean(window.isPublicTrial || (homeUrl && homeUrl.includes('/result')));
-      const alertMsg = isResultTarget
-        ? `Test completed. Redirecting to your results in <strong id="completion-countdown">5</strong> seconds.`
-        : `Test completed. You will be redirected home in <strong id="completion-countdown">5</strong> seconds.`;
-      const btnLabel = isResultTarget ? "View Results" : "Back to Home";
+      const isScoreTarget = Boolean(homeUrl && homeUrl.includes('/scores/'));
+      const isResultTarget = Boolean(window.isPublicTrial || (homeUrl && homeUrl.includes('/result')) || isScoreTarget);
+      const alertMsg = data.requires_merge
+        ? `Section completed! Redirecting to choose sections to merge your full test score in <strong id="completion-countdown">5</strong> seconds.`
+        : isResultTarget
+          ? `Test completed. Redirecting to your results in <strong id="completion-countdown">5</strong> seconds.`
+          : `Test completed. You will be redirected home in <strong id="completion-countdown">5</strong> seconds.`;
+      const btnLabel = data.requires_merge
+        ? "Choose Sections to Merge"
+        : (isResultTarget ? "View Results" : "Back to Home");
 
       showCustomAlert(
         alertMsg,

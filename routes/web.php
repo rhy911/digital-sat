@@ -235,6 +235,7 @@ Route::middleware(['auth', 'verified'])->prefix('engine')->group(function () {
 
     Route::get('/test/{test_id}/attempt-options', [AttemptController::class, 'attemptOptions'])->name('engine.test.attempt-options');
     Route::post('/test/start/{test_id}', [AttemptController::class, 'startTest'])->name('engine.test.start');
+    Route::post('/test/{test_id}/merge-sections', [AttemptController::class, 'mergeSections'])->name('engine.test.merge-sections');
     Route::get('/test/timing', [AnswerController::class, 'timing'])->name('engine.test.timing');
       Route::post('/test/control', [AnswerController::class, 'control'])->name('engine.test.control');
     Route::post('/test/autosave-module', [AnswerController::class, 'autosave'])

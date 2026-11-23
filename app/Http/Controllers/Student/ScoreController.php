@@ -3,7 +3,10 @@
 namespace App\Http\Controllers\Student;
 
 use App\Http\Controllers\Controller;
+use App\Models\Section;
+use App\Models\Test;
 use App\Models\UserTest;
+use App\Services\AttemptEngine;
 use App\Services\ScoreReportService;
 use App\Support\PdfDocument;
 use Illuminate\Support\Facades\Auth;
@@ -31,7 +34,7 @@ class ScoreController extends Controller
         return redirect()->route('student.scores.show', $latest);
     }
 
-    public function show(UserTest $userTest): \Illuminate\Http\RedirectResponse|\Illuminate\View\View|\Illuminate\Http\Response
+    public function show(UserTest $userTest, AttemptEngine $engine): \Illuminate\Http\RedirectResponse|\Illuminate\View\View|\Illuminate\Http\Response
     {
         $authUser = Auth::user();
         $this->authorize('view', $userTest);
@@ -113,6 +116,44 @@ class ScoreController extends Controller
             default => route('student.progress'),
         };
 
+        $sectionMergeState = null;
+        $remainingSectionPractice = null;
+        $mergeTargetTestId = null;
+
+        if (! $authUser->is_guest && (int) $authUser->id === (int) $userTest->user_id
+            && $userTest->attempt_type === 'section'
+            && $userTest->exam_session_id === null && ! $userTest->is_public_trial && $userTest->test) {
+            $userTest->loadMissing(['test.sections', 'test.family.currentPublishedTest', 'mergeAliasAsSource']);
+            if ($userTest->mergeAliasAsSource === null) {
+                $sectionMergeState = $engine->serializeMergeState((int) $authUser->id, $userTest->test);
+                $family = $userTest->test->family;
+                $preferredTest = ($family && $family->is_published && $family->currentPublishedTest)
+                    ? $family->currentPublishedTest
+                    : $userTest->test;
+                $mergeTargetTestId = (int) $preferredTest->id;
+
+                if ($sectionMergeState['supports_section_practice'] && $userTest->section_type) {
+                    $isTargetLaunchable = $preferredTest->status === 'active'
+                        && $preferredTest->superseded_at === null
+                        && (! $family || $family->is_published)
+                        && Test::visibleTo($authUser)->whereKey($preferredTest->id)->exists();
+
+                    if ($isTargetLaunchable) {
+                        $oppositeType = $userTest->section_type === Section::TYPE_RW
+                            ? Section::TYPE_MATH
+                            : Section::TYPE_RW;
+                        $remainingSectionPractice = [
+                            'label' => $oppositeType === Section::TYPE_RW ? 'Reading & Writing' : 'Math',
+                            'url' => route('home.practice', [
+                                'test_id' => $mergeTargetTestId,
+                                'section' => $oppositeType,
+                            ]),
+                        ];
+                    }
+                }
+            }
+        }
+
         return view('student.scores.show', array_merge(
             [
                 'user' => $userTest->user,
@@ -120,6 +161,9 @@ class ScoreController extends Controller
                 'attempts' => $attempts,
                 'selectedUlid' => $userTest->ulid,
                 'progressUrl' => $progressUrl,
+                'sectionMergeState' => $sectionMergeState,
+                'mergeTargetTestId' => $mergeTargetTestId,
+                'remainingSectionPractice' => $remainingSectionPractice,
             ],
             $this->reportService->buildReportData($this->loadForReport($userTest))
         ));

@@ -132,6 +132,18 @@
                     Review questions
                 </a>
 
+                @if (! empty($sectionMergeState['requires_merge']) || ! empty($sectionMergeState['can_optional_merge']))
+                    <button type="button" id="btn-open-section-merge" class="sd-action-btn primary">
+                        {{ ! empty($sectionMergeState['requires_merge']) ? 'Choose sections to merge score' : 'Merge with completed section' }}
+                    </button>
+                @endif
+
+                @if (! empty($remainingSectionPractice) && empty($sectionMergeState['requires_merge']))
+                    <a href="{{ $remainingSectionPractice['url'] }}" id="btn-practice-remaining-section" class="sd-action-btn secondary">
+                        Practice {{ $remainingSectionPractice['label'] }} section
+                    </a>
+                @endif
+
                 <a href="{{ route('student.scores.export-pdf', $userTest) }}" target="_blank" rel="noopener noreferrer" class="sd-action-btn secondary">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                         stroke-width="2" aria-hidden="true">

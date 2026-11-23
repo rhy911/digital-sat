@@ -1048,9 +1048,129 @@ export function initScoreDetailsPage() {
         if (e.target === this) closeModal();
     });
 
+    const sectionMergeModal = document.getElementById('sectionMergeModal');
+    const sectionMergeForm = document.getElementById('sectionMergeForm');
+    if (sectionMergeModal && sectionMergeForm) {
+        const mergePreviewEl = document.getElementById('sectionMergePreview');
+        const mergeErrorEl = document.getElementById('sectionMergeError');
+        const mergeSubmitBtn = document.getElementById('btnConfirmSectionMerge');
+
+        const syncMergePreview = () => SectionMergeUI.updatePreview(
+            sectionMergeForm.querySelector('input[name="rw_attempt_ulid"]:checked'),
+            sectionMergeForm.querySelector('input[name="math_attempt_ulid"]:checked'),
+            mergePreviewEl
+        );
+
+        const openSectionMergeModal = () => {
+            syncMergePreview();
+            if (mergeErrorEl) mergeErrorEl.hidden = true;
+            if (!sectionMergeModal.classList.contains('is-open')) {
+                sectionMergeModal.classList.remove('hidden');
+                window.dispatchEvent(new CustomEvent('open-modal', { detail: 'sectionMergeModal' }));
+                requestAnimationFrame(() => sectionMergeModal.classList.add('is-open'));
+            }
+        };
+
+        const closeSectionMergeModal = () => {
+            window.dispatchEvent(new CustomEvent('close-modal', { detail: 'sectionMergeModal' }));
+        };
+
+        window.addEventListener('close-modal', (e) => {
+            if (e.detail !== 'sectionMergeModal') return;
+            sectionMergeModal.classList.remove('is-open');
+            setTimeout(() => {
+                if (!sectionMergeModal.classList.contains('is-open')) {
+                    sectionMergeModal.classList.add('hidden');
+                }
+            }, 180);
+        });
+
+        document.getElementById('btn-open-section-merge')?.addEventListener('click', openSectionMergeModal);
+        document.getElementById('btn-banner-section-merge')?.addEventListener('click', openSectionMergeModal);
+        document.getElementById('sectionMergeCloseBtn')?.addEventListener('click', closeSectionMergeModal);
+        document.getElementById('sectionMergeCancelBtn')?.addEventListener('click', closeSectionMergeModal);
+        sectionMergeModal.addEventListener('click', (e) => {
+            if (e.target === sectionMergeModal) closeSectionMergeModal();
+        });
+        sectionMergeForm.addEventListener('change', syncMergePreview);
+        sectionMergeForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const data = await SectionMergeUI.submitMerge({
+                url: sectionMergeForm.dataset.mergeUrl,
+                rwUlid: sectionMergeForm.querySelector('input[name="rw_attempt_ulid"]:checked')?.value,
+                mathUlid: sectionMergeForm.querySelector('input[name="math_attempt_ulid"]:checked')?.value,
+                errorEl: mergeErrorEl,
+                buttons: [mergeSubmitBtn],
+                keepDisabledOnSuccess: true,
+            });
+            if (data) {
+                window.location.href = data.results_url || window.location.href;
+            }
+        });
+
+        syncMergePreview();
+        if (sectionMergeModal.dataset.autoOpen === 'true') {
+            openSectionMergeModal();
+        }
+    }
+
     applyFilters({ resetPage: false });
 }
 window.initScoreDetailsPage = initScoreDetailsPage;
+
+export const SectionMergeUI = {
+    updatePreview(rwInput, mathInput, previewEl) {
+        if (!previewEl) return;
+        const rwScore = rwInput?.dataset.score ? Number(rwInput.dataset.score) : NaN;
+        const mathScore = mathInput?.dataset.score ? Number(mathInput.dataset.score) : NaN;
+        if (Number.isFinite(rwScore) && Number.isFinite(mathScore)) {
+            previewEl.hidden = false;
+            previewEl.textContent = '';
+            previewEl.append('Combined full test score preview: ');
+            const strong = document.createElement('strong');
+            strong.textContent = `${rwScore + mathScore} / 1600`;
+            previewEl.append(strong, ` (${rwScore} R&W + ${mathScore} Math)`);
+        } else {
+            previewEl.hidden = true;
+        }
+    },
+
+    async submitMerge({ url, rwUlid, mathUlid, errorEl, buttons = [], keepDisabledOnSuccess = false }) {
+        if (!url || !rwUlid || !mathUlid) return null;
+        buttons.forEach((btn) => { if (btn) btn.disabled = true; });
+        if (errorEl) errorEl.hidden = true;
+        let data = null;
+        try {
+            const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                    'X-CSRF-TOKEN': csrf,
+                },
+                body: JSON.stringify({ rw_attempt_ulid: rwUlid, math_attempt_ulid: mathUlid }),
+            });
+            const body = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                throw new Error(body.message || 'Could not merge the selected sections.');
+            }
+            data = body;
+            return data;
+        } catch (err) {
+            if (errorEl) {
+                errorEl.textContent = err.message || 'Could not merge the selected sections.';
+                errorEl.hidden = false;
+            }
+            return null;
+        } finally {
+            if (!data || !keepDisabledOnSuccess) {
+                buttons.forEach((btn) => { if (btn) btn.disabled = false; });
+            }
+        }
+    },
+};
+window.SectionMergeUI = SectionMergeUI;
 
 // Global form submit confirmation interceptor using custom confirm modals
 document.addEventListener('submit', async (e) => {

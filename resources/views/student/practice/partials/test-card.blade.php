@@ -17,7 +17,24 @@
 
     $inProgressAttempt = $test->userTests->firstWhere('status', 'in_progress');
     $latestCompletedAttempt = $test->userTests->firstWhere('status', 'completed');
-    $isRetake = !$inProgressAttempt && $latestCompletedAttempt;
+    $cardMergeState = $mergeStatesByTestId[$test->id] ?? null;
+    $requiresMerge = ! empty($cardMergeState['requires_merge']);
+    $hasFreshRw = ! empty($cardMergeState['has_fresh_rw']);
+    $hasFreshMath = ! empty($cardMergeState['has_fresh_math']);
+    $hasPartialSection = ! empty($cardMergeState['supports_section_practice']) && ! $requiresMerge && ($hasFreshRw xor $hasFreshMath);
+    $partialSectionText = null;
+    if ($hasPartialSection) {
+        $doneCandidate = $hasFreshRw
+            ? ($cardMergeState['rw_candidates'][0] ?? null)
+            : ($cardMergeState['math_candidates'][0] ?? null);
+        $donePrefix = $hasFreshRw ? 'R&W' : 'Math';
+        $nextPrefix = $hasFreshRw ? 'Math' : 'R&W';
+        $doneScoreLabel = isset($doneCandidate['score']) && $doneCandidate['score'] !== null
+            ? $donePrefix.' '.$doneCandidate['score']
+            : $donePrefix.' done';
+        $partialSectionText = $doneScoreLabel.' · '.$nextPrefix.' remaining';
+    }
+    $isRetake = !$inProgressAttempt && !$requiresMerge && !$hasPartialSection && $latestCompletedAttempt;
     $isFeatured = $test->isLibraryFeatured();
     $category = trim((string) ($test->libraryCategory() ?? ''));
     $isHiddenFromPublic = ! $test->is_public;
@@ -61,6 +78,10 @@
         <span class="type-tag">{{ $test->test_type ? \Illuminate\Support\Str::headline($test->test_type) : 'Full-length' }}</span>
         @if ($inProgressAttempt)
             <span class="status-pill pending"><span class="d"></span>In Progress</span>
+        @elseif ($requiresMerge)
+            <span class="status-pill pending"><span class="d"></span>Ready to Merge</span>
+        @elseif ($hasPartialSection)
+            <span class="status-pill pending"><span class="d"></span>1/2 Sections</span>
         @elseif($latestCompletedAttempt)
             <span class="status-pill ok"><span class="d"></span>Completed</span>
         @else
@@ -80,16 +101,24 @@
         <span>{{ $sections->count() ?: '--' }} sections</span>
         <span class="dot-sep" aria-hidden="true">&bull;</span>
         <span>{{ $modules->count() ?: '--' }} modules</span>
-        @if ($latestCompletedAttempt?->total_score !== null)
+        @if ($partialSectionText)
+            <span class="dot-sep" aria-hidden="true">&bull;</span>
+            <span class="library-partial-hint">{{ $partialSectionText }}</span>
+        @elseif ($latestCompletedAttempt?->total_score !== null)
             <span class="dot-sep" aria-hidden="true">&bull;</span>
             <span>Best {{ $latestCompletedAttempt->total_score }}</span>
         @endif
     </div>
 
     <div class="test-card-action">
-        <button type="button" class="library-btn-primary {{ $isRetake ? 'library-btn-primary--retake' : '' }}" data-test-id="{{ $test->id }}">
+        <button type="button" class="library-btn-primary {{ $isRetake ? 'library-btn-primary--retake' : '' }}" data-test-id="{{ $test->id }}"
+            @if ($inProgressAttempt?->attempt_type === 'section' && $inProgressAttempt->section_type) data-section-type="{{ $inProgressAttempt->section_type }}" @endif>
             @if ($inProgressAttempt)
                 Resume practice
+            @elseif ($requiresMerge)
+                Merge sections
+            @elseif ($hasPartialSection)
+                Continue {{ $hasFreshRw ? 'Math' : 'R&W' }}
             @elseif($isRetake)
                 Retake test
             @else

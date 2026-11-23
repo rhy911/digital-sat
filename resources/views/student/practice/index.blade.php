@@ -80,6 +80,10 @@
                                         $attempt->test?->sections?->first()?->modules?->first()?->ulid;
                                     $currentModule = $attempt->currentModule;
                                     $currentSection = $currentModule?->section;
+                                    $isSectionResume = $attempt->attempt_type === 'section' && $attempt->section_type;
+                                    $resumeScopeLabel = $isSectionResume
+                                        ? ($attempt->section_type === 'reading_writing' ? 'R&W Section' : 'Math Section')
+                                        : null;
                                 @endphp
                                 <article class="library-resume-card">
                                     <div class="library-resume-card__info">
@@ -90,7 +94,12 @@
                                             </svg>
                                         </div>
                                         <div>
-                                            <span class="library-resume-card__title">{{ $attempt->test->title }}</span>
+                                            <div class="library-resume-card__title-row">
+                                                <span class="library-resume-card__title">{{ $attempt->test->title }}</span>
+                                                @if ($resumeScopeLabel)
+                                                    <span class="library-pill library-pill--category">{{ $resumeScopeLabel }}</span>
+                                                @endif
+                                            </div>
                                             <span class="library-resume-card__status">
                                                 @if ($currentModule && $currentSection)
                                                     Currently on: {{ $currentSection->name }} &bull; Module {{ $currentModule->module_number }}
@@ -110,7 +119,8 @@
                                                  only knows about self-study attempts, so an assignment attempt
                                                  keeps the direct link. --}}
                                             <button type="button" class="library-btn-primary"
-                                                data-test-id="{{ $attempt->test_id }}">
+                                                data-test-id="{{ $attempt->test_id }}"
+                                                @if ($isSectionResume) data-section-type="{{ $attempt->section_type }}" @endif>
                                                 Resume
                                             </button>
                                         @elseif ($moduleUlid)
@@ -230,6 +240,7 @@
                                         'test' => $test,
                                         'isAdmin' => $isAdmin,
                                         'typeLockReasons' => $typeLockReasons,
+                                        'mergeStatesByTestId' => $mergeStatesByTestId,
                                         'position' => $loop->iteration,
                                         'slot' => 'featured',
                                     ])
@@ -297,6 +308,7 @@
                                                     'test' => $test,
                                                     'isAdmin' => $isAdmin,
                                                     'typeLockReasons' => $typeLockReasons,
+                                                    'mergeStatesByTestId' => $mergeStatesByTestId,
                                                     'position' => $loop->iteration,
                                                     'slot' => 'group',
                                                 ])
@@ -335,42 +347,8 @@
         </div>
     </div>
 
-    <div id="attemptModal" class="ds-modal" aria-modal="true" role="dialog" aria-labelledby="attemptModalTitle">
-        <div class="ds-modal__backdrop"></div>
-
-        <div class="ds-modal__content">
-            <div class="ds-modal__icon ds-modal__icon--warning">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5"
-                    stroke="currentColor" class="h-6 w-6" aria-hidden="true">
-                    <path stroke-linecap="round" stroke-linejoin="round"
-                        d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
-                </svg>
-            </div>
-            <div>
-                <h3 id="attemptModalTitle" class="ds-modal__title">Resume or start fresh?</h3>
-                <p class="ds-modal__body">
-                    You have an unfinished attempt for this practice test. Continue where you left off or start a fresh
-                    attempt.
-                </p>
-            </div>
-
-            <div class="ds-modal__actions">
-                <x-ui.button id="btnContinueAttempt" type="button" variant="primary">
-                    Continue in progress
-                </x-ui.button>
-                <x-ui.button id="btnFreshAttempt" type="button" variant="secondary">
-                    Start fresh
-                </x-ui.button>
-                <x-ui.button id="btnCancelAttempt" type="button" variant="secondary"
-                    style="border-color: transparent; background: transparent;">
-                    Cancel
-                </x-ui.button>
-            </div>
-        </div>
-    </div>
-
-    <!-- READY START MODAL FOR FRESH PRACTICE TESTS -->
-    <div id="readyStartModal" class="ds-modal" aria-modal="true" role="dialog" aria-labelledby="readyStartModalTitle">
+    <!-- UNIFIED PRACTICE MODE, RESUME & READINESS MODAL -->
+    <div id="readyStartModal" class="ds-modal library-practice-modal" aria-modal="true" role="dialog" aria-labelledby="readyStartModalTitle">
         <div class="ds-modal__backdrop"></div>
 
         <div class="ds-modal__content">
@@ -383,7 +361,20 @@
             </div>
             <div>
                 <h3 id="readyStartModalTitle" class="ds-modal__title">Ready to Begin Practice Test?</h3>
-                <div class="ds-modal__body mt-2 text-xs text-slate-600 leading-relaxed">
+                <p id="readyStartModalSubtitle" class="ds-modal__body" style="margin-bottom: 0.75rem;"></p>
+
+                <div id="practiceScopePicker" class="practice-mode-list" role="group" aria-label="Choose practice scope" hidden></div>
+
+                <div id="practiceOptionalMergeBanner" class="practice-modal-note practice-modal-note--info" hidden>
+                    <span>You have an earlier completed section available to merge into a full score.</span>
+                    <x-ui.button id="btnOpenOptionalMerge" type="button" variant="primary" size="sm">
+                        Merge sections
+                    </x-ui.button>
+                </div>
+
+                <div id="practiceSlotNotice" class="practice-modal-note" hidden></div>
+
+                <div id="practiceReadinessBody" class="ds-modal__body mt-2 text-xs text-slate-600 leading-relaxed" style="text-align: left; margin-bottom: 0;">
                     Review your readiness before launching:
                     <ul class="list-disc pl-4 mt-2 space-y-1 text-xs text-slate-600">
                         <li>Ensure you have a stable internet connection.</li>
@@ -393,11 +384,63 @@
                 </div>
             </div>
 
-            <div class="ds-modal__actions mt-4">
+            <div id="practiceResumeActions" class="ds-modal__actions mt-4" hidden>
+                <x-ui.button id="btnContinueAttempt" type="button" variant="primary">
+                    Continue in progress
+                </x-ui.button>
+                <x-ui.button id="btnFreshAttempt" type="button" variant="secondary">
+                    Start fresh
+                </x-ui.button>
+                <x-ui.button id="btnCancelAttempt" type="button" variant="secondary"
+                    style="border-color: transparent; background: transparent;">
+                    Cancel
+                </x-ui.button>
+            </div>
+
+            <div id="practiceFreshActions" class="ds-modal__actions mt-4">
                 <x-ui.button id="btnConfirmReadyStart" type="button" variant="primary">
                     I'm Ready — Begin Test
                 </x-ui.button>
                 <x-ui.button id="btnCancelReadyStart" type="button" variant="secondary">
+                    Cancel
+                </x-ui.button>
+            </div>
+        </div>
+    </div>
+
+    <!-- SECTION MERGE PICKER MODAL -->
+    <div id="libraryMergeModal" class="ds-modal library-edit-modal library-merge-modal" aria-modal="true" role="dialog" aria-labelledby="libraryMergeModalTitle">
+        <div class="ds-modal__backdrop"></div>
+
+        <div class="ds-modal__content">
+            <h3 id="libraryMergeModalTitle" class="ds-modal__title">You have completed a full test, choose sections to merge score</h3>
+            <p class="library-edit-hint" style="margin-top: 6px; margin-bottom: 12px;">
+                Choose one Reading &amp; Writing section and one Math section to combine into your full test score. The newest attempts are selected by default, and unselected attempts stay saved in My Scores.
+            </p>
+            <div id="libraryMergeErrors" class="library-edit-errors" role="alert" hidden></div>
+
+            <div class="section-merge-columns">
+                <fieldset class="section-merge-column">
+                    <legend class="section-merge-column__title">Reading &amp; Writing</legend>
+                    <div id="libraryMergeRwList" class="section-merge-options"></div>
+                </fieldset>
+                <fieldset class="section-merge-column">
+                    <legend class="section-merge-column__title">Math</legend>
+                    <div id="libraryMergeMathList" class="section-merge-options"></div>
+                </fieldset>
+            </div>
+
+            <div id="libraryMergePreview" class="section-merge-preview" hidden></div>
+
+            <div class="ds-modal__actions mt-4">
+                <x-ui.button id="btnMergeAndViewScore" type="button" variant="primary">
+                    Merge &amp; View Score Report
+                </x-ui.button>
+                <x-ui.button id="btnMergeAndContinue" type="button" variant="secondary">
+                    Merge &amp; Choose Next Practice
+                </x-ui.button>
+                <x-ui.button id="btnCancelMerge" type="button" variant="secondary"
+                    style="border-color: transparent; background: transparent;">
                     Cancel
                 </x-ui.button>
             </div>
@@ -554,104 +597,75 @@
                 }
             }
 
-            let lastFocusedElement = null;
-            let activeKeydownListener = null;
+            let mergedInModalSession = false;
+            let isTransitioningModals = false;
 
-            function showAttemptOptionsModal(testId, options) {
-                const modal = document.getElementById('attemptModal');
+            function openAnimatedModal(modal) {
                 const backdrop = modal?.querySelector('.ds-modal__backdrop');
                 const content = modal?.querySelector('.ds-modal__content');
-                const btnContinue = document.getElementById('btnContinueAttempt');
-                const btnFresh = document.getElementById('btnFreshAttempt');
-                const btnCancel = document.getElementById('btnCancelAttempt');
+                if (!modal || !backdrop || !content) return;
 
-                if (!modal || !backdrop || !content || !btnContinue || !btnFresh || !btnCancel) {
-                    return;
+                if (modal._closeTimer) {
+                    window.clearTimeout(modal._closeTimer);
+                    modal._closeTimer = null;
+                }
+                if (modal._openTimer) {
+                    window.clearTimeout(modal._openTimer);
+                    modal._openTimer = null;
                 }
 
-                hideAjaxError();
-                lastFocusedElement = document.activeElement;
-                const canStartFresh = options.can_start_fresh !== false;
-                btnFresh.hidden = !canStartFresh;
-
-                btnContinue.onclick = function() {
-                    hideAttemptModal();
-                    const redirectUrl =
-                        `/engine/session/${options.latest_in_progress_current_module_ulid}?attempt=${options.latest_in_progress_ulid}`;
-                    navigateAfterLoaderPaint(redirectUrl);
-                };
-
-                btnFresh.onclick = function() {
-                    if (!canStartFresh) {
-                        return;
-                    }
-                    hideAttemptModal();
-                    startTestFresh(testId, options.first_module_ulid);
-                };
-
-                btnCancel.onclick = hideAttemptModal;
-
-                // Escape key and Focus Trap
-                activeKeydownListener = function(e) {
-                    if (e.key === 'Escape') {
-                        hideAttemptModal();
-                        e.preventDefault();
-                        return;
-                    }
-                    if (e.key === 'Tab') {
-                        const focusables = [btnContinue, btnFresh, btnCancel].filter(btn => !btn.hidden);
-                        const first = focusables[0];
-                        const last = focusables[focusables.length - 1];
-                        if (e.shiftKey) {
-                            if (document.activeElement === first) {
-                                last.focus();
-                                e.preventDefault();
-                            }
-                        } else {
-                            if (document.activeElement === last) {
-                                first.focus();
-                                e.preventDefault();
-                            }
-                        }
-                    }
-                };
-
+                modal.querySelectorAll('[data-dialog-initial-focus]').forEach((el) => el.removeAttribute('data-dialog-initial-focus'));
+                modal.querySelector('.ds-modal__actions button:not([hidden]):not(:disabled)')
+                    ?.setAttribute('data-dialog-initial-focus', '1');
+                backdrop.onclick = () => window.dispatchEvent(new CustomEvent('close-modal', { detail: modal.id }));
                 modal.classList.add('show');
-                window.setTimeout(() => {
+                window.dispatchEvent(new CustomEvent('open-modal', { detail: modal.id }));
+                modal._openTimer = window.setTimeout(() => {
                     backdrop.classList.add('is-visible');
                     content.classList.add('is-visible');
-                    btnContinue.focus();
+                    modal._openTimer = null;
                 }, 10);
-
-                window.addEventListener('keydown', activeKeydownListener);
             }
 
-            function hideAttemptModal() {
-                const modal = document.getElementById('attemptModal');
+            function closeAnimatedModal(modal, { transitioning = false } = {}) {
+                if (!modal) return;
+                if (transitioning) {
+                    isTransitioningModals = true;
+                }
+                window.dispatchEvent(new CustomEvent('close-modal', { detail: modal.id }));
+            }
+
+            window.addEventListener('close-modal', (e) => {
+                if (e.detail !== 'readyStartModal' && e.detail !== 'libraryMergeModal') return;
+                const modal = document.getElementById(e.detail);
                 const backdrop = modal?.querySelector('.ds-modal__backdrop');
                 const content = modal?.querySelector('.ds-modal__content');
+                if (!modal || !backdrop || !content) return;
 
-                if (!modal || !backdrop || !content) {
-                    return;
+                if (modal._openTimer) {
+                    window.clearTimeout(modal._openTimer);
+                    modal._openTimer = null;
+                }
+                if (modal._closeTimer) {
+                    window.clearTimeout(modal._closeTimer);
+                    modal._closeTimer = null;
                 }
 
-                if (activeKeydownListener) {
-                    window.removeEventListener('keydown', activeKeydownListener);
-                    activeKeydownListener = null;
-                }
+                const wasTransition = isTransitioningModals;
+                isTransitioningModals = false;
 
                 backdrop.classList.remove('is-visible');
                 content.classList.remove('is-visible');
-                window.setTimeout(() => {
+                modal._closeTimer = window.setTimeout(() => {
                     modal.classList.remove('show');
-                    if (lastFocusedElement) {
-                        lastFocusedElement.focus();
-                        lastFocusedElement = null;
+                    modal._closeTimer = null;
+                    if (!wasTransition && mergedInModalSession) {
+                        window.location.reload();
                     }
-                }, 250);
-            }
+                }, 220);
+            });
 
-            async function startTestFresh(testId, firstModuleUlid) {
+            async function startTestFresh(testId, firstModuleUlid, sectionType = null) {
                 const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
 
                 hideAjaxError();
@@ -667,12 +681,14 @@
                         },
                         body: JSON.stringify({
                             mode: 'fresh',
-                            confirm_fresh: true
+                            confirm_fresh: true,
+                            section_type: sectionType,
                         }),
                     });
 
                     if (!response.ok) {
-                        throw new Error('Failed to start test');
+                        const errBody = await response.json().catch(() => ({}));
+                        throw new Error(errBody.message || 'Failed to start test');
                     }
 
                     const data = await response.json();
@@ -687,43 +703,359 @@
                 } catch (err) {
                     console.error(err);
                     hideLoadingScreen();
-                    showAjaxError('Could not start a new attempt. Please try again.');
+                    showAjaxError(err.message || 'Could not start a new attempt. Please try again.');
                 }
             }
 
-            function showReadyStartModal(testId, firstModuleUlid) {
-                const modal = document.getElementById('readyStartModal');
-                const backdrop = modal?.querySelector('.ds-modal__backdrop');
-                const content = modal?.querySelector('.ds-modal__content');
-                const btnConfirm = document.getElementById('btnConfirmReadyStart');
-                const btnCancel = document.getElementById('btnCancelReadyStart');
+            function renderMergeCandidates(container, name, candidates, defaultUlid) {
+                if (!container) return;
+                container.replaceChildren();
+                candidates.forEach((candidate, idx) => {
+                    const label = document.createElement('label');
+                    label.className = 'section-merge-option';
 
-                if (!modal || !backdrop || !content || !btnConfirm || !btnCancel) {
-                    startTestFresh(testId, firstModuleUlid);
-                    return;
-                }
+                    const radio = document.createElement('input');
+                    radio.type = 'radio';
+                    radio.name = name;
+                    radio.value = candidate.ulid;
+                    radio.dataset.score = candidate.score === null ? '' : String(candidate.score);
+                    radio.checked = candidate.ulid === defaultUlid || (!defaultUlid && idx === 0);
+
+                    const body = document.createElement('span');
+                    body.className = 'section-merge-option__body';
+
+                    const top = document.createElement('span');
+                    top.className = 'section-merge-option__top';
+                    const scoreStrong = document.createElement('strong');
+                    scoreStrong.textContent = candidate.score !== null ? `${candidate.score} / 800` : 'Completed (Raw)';
+                    top.appendChild(scoreStrong);
+
+                    if (idx === 0) {
+                        const tag = document.createElement('span');
+                        tag.className = 'section-merge-tag is-newest';
+                        tag.textContent = 'Newest';
+                        top.appendChild(tag);
+                    } else if (!candidate.is_fresh) {
+                        const tag = document.createElement('span');
+                        tag.className = 'section-merge-tag';
+                        tag.textContent = 'Earlier candidate';
+                        top.appendChild(tag);
+                    }
+
+                    const meta = document.createElement('span');
+                    meta.className = 'section-merge-option__meta';
+                    meta.textContent = candidate.completed_at_label || 'Completed';
+
+                    body.append(top, meta);
+                    label.append(radio, body);
+                    container.appendChild(label);
+                });
+            }
+
+            function showLibraryMergeModal(testId, options, preferredSection = null) {
+                const modal = document.getElementById('libraryMergeModal');
+                const rwList = document.getElementById('libraryMergeRwList');
+                const mathList = document.getElementById('libraryMergeMathList');
+                const previewEl = document.getElementById('libraryMergePreview');
+                const errorEl = document.getElementById('libraryMergeErrors');
+                const btnView = document.getElementById('btnMergeAndViewScore');
+                const btnContinue = document.getElementById('btnMergeAndContinue');
+                const btnCancel = document.getElementById('btnCancelMerge');
+                if (!modal || !rwList || !mathList || !btnView || !btnContinue || !btnCancel) return;
+
+                const mergeState = options.merge_state || {};
+                renderMergeCandidates(rwList, 'lib_merge_rw', mergeState.rw_candidates || [], mergeState.default_rw_ulid);
+                renderMergeCandidates(mathList, 'lib_merge_math', mergeState.math_candidates || [], mergeState.default_math_ulid);
+
+                const syncPreview = () => window.SectionMergeUI?.updatePreview(
+                    rwList.querySelector('input:checked'),
+                    mathList.querySelector('input:checked'),
+                    previewEl
+                );
+
+                rwList.onchange = syncPreview;
+                mathList.onchange = syncPreview;
+                syncPreview();
+                if (errorEl) errorEl.hidden = true;
+
+                const submitMerge = async (redirectAfter) => {
+                    const data = await window.SectionMergeUI?.submitMerge({
+                        url: `/engine/test/${testId}/merge-sections`,
+                        rwUlid: rwList.querySelector('input:checked')?.value,
+                        mathUlid: mathList.querySelector('input:checked')?.value,
+                        errorEl,
+                        buttons: [btnView, btnContinue],
+                        keepDisabledOnSuccess: redirectAfter,
+                    });
+                    if (!data) return;
+
+                    mergedInModalSession = true;
+                    closeAnimatedModal(modal, { transitioning: true });
+                    if (redirectAfter && data.results_url) {
+                        window.location.href = data.results_url;
+                    } else {
+                        await openPracticeOptions(testId, preferredSection, 230);
+                    }
+                };
+
+                btnView.onclick = () => submitMerge(true);
+                btnContinue.onclick = () => submitMerge(false);
+                btnCancel.onclick = () => closeAnimatedModal(modal);
+
+                openAnimatedModal(modal);
+            }
+
+            function showPracticeStartModal(testId, options, preferredSection = null) {
+                const modal = document.getElementById('readyStartModal');
+                const titleEl = document.getElementById('readyStartModalTitle');
+                const subtitleEl = document.getElementById('readyStartModalSubtitle');
+                const scopePicker = document.getElementById('practiceScopePicker');
+                const optionalMergeBanner = document.getElementById('practiceOptionalMergeBanner');
+                const btnOpenOptionalMerge = document.getElementById('btnOpenOptionalMerge');
+                const slotNotice = document.getElementById('practiceSlotNotice');
+                const readinessBody = document.getElementById('practiceReadinessBody');
+                const resumeActions = document.getElementById('practiceResumeActions');
+                const freshActions = document.getElementById('practiceFreshActions');
+
+                const btnContinue = document.getElementById('btnContinueAttempt');
+                const btnFresh = document.getElementById('btnFreshAttempt');
+                const btnCancelResume = document.getElementById('btnCancelAttempt');
+                const btnConfirm = document.getElementById('btnConfirmReadyStart');
+                const btnCancelFresh = document.getElementById('btnCancelReadyStart');
+
+                if (!modal || !btnConfirm || !btnCancelFresh) return;
 
                 hideAjaxError();
 
-                const hideReadyModal = function() {
-                    backdrop.classList.remove('is-visible');
-                    content.classList.remove('is-visible');
-                    window.setTimeout(() => modal.classList.remove('show'), 250);
+                const scopes = options.scopes || {};
+                const supportsSections = Boolean(options.supports_section_practice && scopes.reading_writing && scopes.math);
+                const scopeOrder = supportsSections ? ['full', 'reading_writing', 'math'] : ['full'];
+                const canStartFresh = options.can_start_fresh !== false;
+
+                let selectedScope = (preferredSection && scopes[preferredSection] && (canStartFresh || scopes[preferredSection].in_progress))
+                    ? preferredSection
+                    : (scopes[options.recommended_scope] ? options.recommended_scope : 'full');
+
+                if (optionalMergeBanner) {
+                    const requiresMerge = Boolean(options.merge_state?.requires_merge);
+                    const canOptionalMerge = Boolean(options.merge_state?.can_optional_merge);
+                    optionalMergeBanner.hidden = !(requiresMerge || canOptionalMerge);
+                    optionalMergeBanner.classList.toggle('practice-modal-note--warn', requiresMerge);
+                    optionalMergeBanner.classList.toggle('practice-modal-note--info', !requiresMerge);
+                    const bannerCopy = optionalMergeBanner.querySelector('span');
+                    if (bannerCopy) {
+                        bannerCopy.textContent = requiresMerge
+                            ? 'You have completed a full test — choose sections to merge before starting a new retake.'
+                            : 'You have an earlier completed section available to merge into a full score.';
+                    }
+                    if (btnOpenOptionalMerge) {
+                        const labelTarget = btnOpenOptionalMerge.querySelector('span:last-child') || btnOpenOptionalMerge;
+                        labelTarget.textContent = requiresMerge ? 'Choose sections to merge' : 'Merge sections';
+                    }
+                }
+                if (btnOpenOptionalMerge) {
+                    btnOpenOptionalMerge.onclick = () => {
+                        closeAnimatedModal(modal, { transitioning: true });
+                        window.setTimeout(() => showLibraryMergeModal(testId, options, selectedScope === 'full' ? null : selectedScope), 230);
+                    };
+                }
+
+                const buildScopeBadge = (scope) => {
+                    if (scope.in_progress) {
+                        const modNum = scope.in_progress.module_number ? ` · Module ${scope.in_progress.module_number}` : '';
+                        return { text: `In progress${modNum}`, cls: 'is-progress' };
+                    }
+                    if (!canStartFresh) {
+                        return { text: 'Unavailable', cls: '' };
+                    }
+                    if (scope.completes_full_test) {
+                        return { text: 'Completes full score', cls: 'is-recommended' };
+                    }
+                    if (scope.latest_completed) {
+                        const sc = scope.latest_completed.score !== null && scope.latest_completed.max_score
+                            ? ` · ${scope.latest_completed.score}/${scope.latest_completed.max_score}`
+                            : '';
+                        return { text: `Completed${sc}`, cls: 'is-done' };
+                    }
+                    return { text: 'Not started', cls: '' };
                 };
 
-                btnConfirm.onclick = function() {
-                    hideReadyModal();
-                    startTestFresh(testId, firstModuleUlid);
+                const renderScopeCards = (restoreFocus = false) => {
+                    if (!scopePicker) return;
+                    scopePicker.hidden = !supportsSections;
+                    if (!supportsSections) {
+                        scopePicker.replaceChildren();
+                        return;
+                    }
+                    scopePicker.replaceChildren();
+                    scopeOrder.forEach((key) => {
+                        const scope = scopes[key];
+                        if (!scope) return;
+
+                        const isSelected = selectedScope === key;
+                        const isDisabled = !canStartFresh && !scope.in_progress;
+
+                        const optionBtn = document.createElement('button');
+                        optionBtn.type = 'button';
+                        optionBtn.className = `practice-mode-option${isSelected ? ' is-selected' : ''}`;
+                        optionBtn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+                        optionBtn.disabled = isDisabled;
+
+                        const left = document.createElement('span');
+                        left.className = 'practice-mode-option__main';
+                        const nameEl = document.createElement('strong');
+                        nameEl.textContent = scope.label;
+                        const metaEl = document.createElement('span');
+                        metaEl.className = 'practice-mode-option__meta';
+                        metaEl.textContent = `${scope.duration_minutes || '--'} min · ${scope.module_count || '--'} modules`;
+                        left.append(nameEl, metaEl);
+
+                        const badgeInfo = buildScopeBadge(scope);
+                        const badgeEl = document.createElement('span');
+                        badgeEl.className = `practice-mode-badge ${badgeInfo.cls}`;
+                        badgeEl.textContent = badgeInfo.text;
+
+                        optionBtn.append(left, badgeEl);
+                        optionBtn.onclick = () => {
+                            if (isDisabled) return;
+                            selectedScope = key;
+                            renderScopeCards(true);
+                            syncSelectedScopeState();
+                        };
+                        scopePicker.appendChild(optionBtn);
+                    });
+
+                    if (restoreFocus) {
+                        scopePicker.querySelector('[aria-pressed="true"]')?.focus();
+                    }
                 };
 
-                btnCancel.onclick = hideReadyModal;
+                const syncSelectedScopeState = () => {
+                    const activeScope = scopes[selectedScope] || scopes.full || {};
+                    const scopeSectionArg = selectedScope === 'full' ? null : selectedScope;
+                    const scopeLabel = activeScope.label || 'Practice Test';
+                    const inProgress = activeScope.in_progress || null;
 
-                modal.classList.add('show');
-                window.setTimeout(() => {
-                    backdrop.classList.add('is-visible');
-                    content.classList.add('is-visible');
-                    btnConfirm.focus();
-                }, 10);
+                    const rwActive = scopes.reading_writing?.in_progress;
+                    const mathActive = scopes.math?.in_progress;
+                    const fullActive = scopes.full?.in_progress;
+
+                    if (titleEl) {
+                        titleEl.textContent = inProgress
+                            ? (supportsSections ? `Resume ${scopeLabel}?` : 'Resume or start fresh?')
+                            : (supportsSections ? 'Choose how to practice' : 'Ready to Begin Practice Test?');
+                    }
+                    if (subtitleEl) {
+                        if (inProgress) {
+                            subtitleEl.textContent = `You have an unfinished ${supportsSections ? scopeLabel.toLowerCase() + ' ' : ''}attempt. Continue where you left off or start fresh.`;
+                            subtitleEl.hidden = false;
+                        } else if (supportsSections) {
+                            subtitleEl.textContent = 'Take the full SAT or practice Reading & Writing and Math independently.';
+                            subtitleEl.hidden = false;
+                        } else {
+                            subtitleEl.textContent = '';
+                            subtitleEl.hidden = true;
+                        }
+                    }
+
+                    if (slotNotice) {
+                        slotNotice.className = 'practice-modal-note';
+                        if (selectedScope === 'full' && !inProgress && (rwActive || mathActive)) {
+                            const activeNames = [rwActive && 'Reading & Writing', mathActive && 'Math'].filter(Boolean).join(' and ');
+                            slotNotice.textContent = `Starting a Full Test will replace your in-progress ${activeNames} attempt.`;
+                            slotNotice.classList.add('practice-modal-note--warn');
+                            slotNotice.hidden = false;
+                        } else if (scopeSectionArg && !inProgress && fullActive) {
+                            slotNotice.textContent = `Starting ${scopeLabel} will replace your in-progress Full Practice Test attempt.`;
+                            slotNotice.classList.add('practice-modal-note--warn');
+                            slotNotice.hidden = false;
+                        } else if (scopeSectionArg && !inProgress && ((scopeSectionArg === 'math' && rwActive) || (scopeSectionArg === 'reading_writing' && mathActive))) {
+                            const otherName = scopeSectionArg === 'math' ? 'Reading & Writing' : 'Math';
+                            slotNotice.textContent = `Your in-progress ${otherName} attempt will stay saved so you can resume it anytime.`;
+                            slotNotice.classList.add('practice-modal-note--info');
+                            slotNotice.hidden = false;
+                        } else {
+                            slotNotice.hidden = true;
+                        }
+                    }
+
+                    if (inProgress) {
+                        if (readinessBody) readinessBody.hidden = true;
+                        if (freshActions) freshActions.hidden = true;
+                        if (resumeActions) resumeActions.hidden = false;
+                        if (btnContinue) {
+                            btnContinue.textContent = supportsSections ? `Continue ${scopeLabel}` : 'Continue in progress';
+                            btnContinue.onclick = () => {
+                                closeAnimatedModal(modal, { transitioning: true });
+                                const targetMod = inProgress.current_module_ulid || activeScope.first_module_ulid || options.first_module_ulid;
+                                navigateAfterLoaderPaint(`/engine/session/${targetMod}?attempt=${inProgress.ulid}`);
+                            };
+                        }
+                        if (btnFresh) {
+                            btnFresh.hidden = !canStartFresh;
+                            btnFresh.textContent = supportsSections ? `Start fresh ${scopeLabel}` : 'Start fresh';
+                            btnFresh.onclick = () => {
+                                if (!canStartFresh) return;
+                                closeAnimatedModal(modal, { transitioning: true });
+                                startTestFresh(testId, activeScope.first_module_ulid || options.first_module_ulid, scopeSectionArg);
+                            };
+                        }
+                        if (btnCancelResume) {
+                            btnCancelResume.onclick = () => closeAnimatedModal(modal);
+                        }
+                    } else {
+                        if (readinessBody) readinessBody.hidden = false;
+                        if (resumeActions) resumeActions.hidden = true;
+                        if (freshActions) freshActions.hidden = false;
+                        if (btnConfirm) {
+                            const isRetakeScope = Boolean(activeScope.latest_completed);
+                            btnConfirm.disabled = !canStartFresh;
+                            btnConfirm.textContent = supportsSections
+                                ? (isRetakeScope ? `Retake ${scopeLabel}` : `I'm Ready — Begin ${scopeLabel}`)
+                                : "I'm Ready — Begin Test";
+                            btnConfirm.onclick = () => {
+                                if (!canStartFresh) return;
+                                closeAnimatedModal(modal, { transitioning: true });
+                                startTestFresh(testId, activeScope.first_module_ulid || options.first_module_ulid, scopeSectionArg);
+                            };
+                        }
+                        btnCancelFresh.onclick = () => closeAnimatedModal(modal);
+                    }
+                };
+
+                renderScopeCards();
+                syncSelectedScopeState();
+                openAnimatedModal(modal);
+            }
+
+            async function openPracticeOptions(testId, preferredSection = null, minDelayMs = 0) {
+                hideAjaxError();
+                try {
+                    const [response] = await Promise.all([
+                        fetch(`/engine/test/${testId}/attempt-options`, {
+                            headers: { 'Accept': 'application/json' },
+                        }),
+                        minDelayMs > 0 ? new Promise((resolve) => window.setTimeout(resolve, minDelayMs)) : Promise.resolve(),
+                    ]);
+
+                    if (!response.ok) {
+                        throw new Error('Failed to load attempt options');
+                    }
+
+                    const optionsData = await response.json();
+                    const scopes = optionsData.scopes || {};
+                    const explicitInProgress = preferredSection && scopes[preferredSection]?.in_progress;
+
+                    if (optionsData.merge_state?.requires_merge && !explicitInProgress) {
+                        showLibraryMergeModal(testId, optionsData, preferredSection);
+                        return;
+                    }
+
+                    showPracticeStartModal(testId, optionsData, preferredSection);
+                } catch (err) {
+                    console.error(err);
+                    showAjaxError('An error occurred while loading attempt options. Please try again.');
+                }
             }
 
             document.addEventListener('DOMContentLoaded', function() {
@@ -736,38 +1068,17 @@
                     if (!testId) {
                         return;
                     }
-
-                    hideAjaxError();
-                    try {
-                        const response = await fetch(`/engine/test/${testId}/attempt-options`, {
-                            headers: {
-                                'Accept': 'application/json',
-                            },
-                        });
-
-                        if (!response.ok) {
-                            throw new Error('Failed to load attempt options');
-                        }
-
-                        const optionsData = await response.json();
-
-                        if (optionsData.has_in_progress) {
-                            showAttemptOptionsModal(testId, optionsData);
-                            return;
-                        }
-
-                        showReadyStartModal(testId, optionsData.first_module_ulid);
-                    } catch (err) {
-                        console.error(err);
-                        showAjaxError(
-                            'An error occurred while loading attempt options. Please try again.'
-                        );
-                    }
+                    mergedInModalSession = false;
+                    const preferredSection = action.dataset.sectionType || null;
+                    await openPracticeOptions(testId, preferredSection);
                 });
 
-                const selectedTestId = new URLSearchParams(window.location.search).get('test_id');
+                const params = new URLSearchParams(window.location.search);
+                const selectedTestId = params.get('test_id');
+                const selectedSection = params.get('section');
                 if (selectedTestId) {
-                    document.querySelector(`.test-index-card [data-test-id="${selectedTestId}"], .library-resume-card [data-test-id="${selectedTestId}"]`)?.click();
+                    mergedInModalSession = false;
+                    openPracticeOptions(selectedTestId, selectedSection);
                 }
             });
         </script>

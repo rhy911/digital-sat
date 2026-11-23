@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Engine;
 
 use App\Http\Controllers\Controller;
+use App\Models\Module;
+use App\Models\Section;
 use App\Models\Test;
 use App\Models\TestFamily;
 use App\Models\User;
@@ -13,6 +15,7 @@ use App\Services\TestStructureService;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -49,7 +52,9 @@ class AttemptController extends Controller
             }
         }
 
-        $latestInProgress = $this->findInProgressSelfStudyAttempt($user, $test);
+        $test->loadMissing('sections.modules');
+        $activeAttempts = $this->findInProgressSelfStudyAttempts($user, $test);
+        $latestInProgress = $activeAttempts->first();
 
         if (! $visibleTest && ! $latestInProgress) {
             abort(404);
@@ -57,28 +62,52 @@ class AttemptController extends Controller
 
         $firstModule = $this->engine->firstModule($test);
         $firstModuleUlid = $firstModule ? $firstModule->ulid : null;
+        $mergeState = $user->is_guest
+            ? ['supports_section_practice' => false, 'requires_merge' => false, 'can_optional_merge' => false, 'has_fresh_rw' => false, 'has_fresh_math' => false, 'default_rw_ulid' => null, 'default_math_ulid' => null, 'rw_candidates' => [], 'math_candidates' => []]
+            : $this->engine->serializeMergeState((int) $user->id, $test);
+
+        $scopes = $this->buildScopeOptions($user, $test, $activeAttempts, $mergeState, $firstModuleUlid);
+        $recommendedScope = $this->resolveRecommendedScope($latestInProgress, $mergeState);
 
         return response()->json([
-            'has_in_progress' => ! empty($latestInProgress),
+            'has_in_progress' => $activeAttempts->isNotEmpty(),
             'latest_in_progress_ulid' => $latestInProgress?->ulid,
             'latest_in_progress_current_module_ulid' => $latestInProgress?->currentModule->ulid ?? $firstModuleUlid,
             'first_module_ulid' => $firstModuleUlid,
-            'can_continue' => ! empty($latestInProgress),
+            'can_continue' => $activeAttempts->isNotEmpty(),
             'can_start_fresh' => (bool) $visibleTest,
+            'supports_section_practice' => (bool) $mergeState['supports_section_practice'],
+            'recommended_scope' => $recommendedScope,
+            'scopes' => $scopes,
+            'merge_state' => $mergeState,
         ]);
     }
 
     public function startTest(Request $request, int|string $testId): JsonResponse
     {
         $user = Auth::user();
-        $mode = $request->input('mode', 'fresh');
+        $data = $request->validate([
+            'mode' => ['nullable', 'in:continue,fresh'],
+            'confirm_fresh' => ['nullable', 'boolean'],
+            'section_type' => ['nullable', 'in:reading_writing,math'],
+        ]);
+        $mode = $data['mode'] ?? 'fresh';
+        $sectionType = $data['section_type'] ?? null;
+
         $visibleTest = Test::visibleTo($user)->where('id', $testId)->where('status', 'active')->first();
         $test = $visibleTest;
 
         if (! $test && ! $user->is_guest && $mode === 'continue') {
             $candidate = Test::where('id', $testId)->where('status', 'active')->first();
-            if ($candidate && $this->findInProgressSelfStudyAttempt($user, $candidate)) {
-                $test = $candidate;
+            if ($candidate) {
+                $activeAttempts = $this->findInProgressSelfStudyAttempts($user, $candidate);
+                $canContinueSlot = $sectionType === null
+                    ? $activeAttempts->contains(fn (UserTest $a) => $a->attempt_type !== 'section')
+                        || (! $this->engine->supportsSectionPractice($candidate) && $activeAttempts->isNotEmpty())
+                    : $activeAttempts->contains(fn (UserTest $a) => $a->attempt_type === 'section' && $a->section_type === $sectionType);
+                if ($canContinueSlot) {
+                    $test = $candidate;
+                }
             }
         }
 
@@ -88,6 +117,7 @@ class AttemptController extends Controller
 
         $isPublicTrial = (bool) ($user->is_guest ?? false);
         if ($isPublicTrial) {
+            abort_if($sectionType !== null, 403, 'Section practice is not available for guest trials.');
             abort_unless(in_array($test->ulid, array_filter(config('public_trial.tests')), true), 403);
             try {
                 $this->structures->validatePublicTrial($test);
@@ -96,7 +126,14 @@ class AttemptController extends Controller
             }
         }
 
-        $attempt = $this->startPracticeAttempt($user, $test, $mode, $isPublicTrial, $request->boolean('confirm_fresh'));
+        $attempt = $this->startPracticeAttempt(
+            $user,
+            $test,
+            $mode,
+            $isPublicTrial,
+            $request->boolean('confirm_fresh'),
+            $sectionType
+        );
         if ($isPublicTrial) {
             $request->session()->put('public_trial_session', true);
         }
@@ -104,15 +141,60 @@ class AttemptController extends Controller
         return response()->json([
             'user_test_id' => $attempt->id,
             'user_test_ulid' => $attempt->ulid,
+            'attempt_type' => $attempt->attempt_type,
+            'section_type' => $attempt->section_type,
             'module_id' => (int) $attempt->current_module_id,
             'first_module_ulid' => $attempt->currentModule->ulid,
             'redirect_url' => route('engine.session', ['ulid' => $attempt->currentModule->ulid]).'?attempt='.$attempt->ulid,
         ]);
     }
 
-    public function startPracticeAttempt(?User $user, Test $test, string $mode = 'continue', bool $isPublicTrial = false, bool $confirmFresh = false): UserTest
+    public function mergeSections(Request $request, int|string $testId): JsonResponse
     {
+        $user = Auth::user();
+        abort_if($user === null || $user->is_guest, 403);
+
+        $data = $request->validate([
+            'rw_attempt_ulid' => ['required', 'string'],
+            'math_attempt_ulid' => ['required', 'string'],
+        ]);
+
+        $test = Test::withTrashed()->findOrFail($testId);
+        $familyIds = $this->engine->familyTestIds($test);
+
+        $rwAttempt = UserTest::where('ulid', $data['rw_attempt_ulid'])
+            ->where('user_id', $user->id)
+            ->whereIn('test_id', $familyIds)
+            ->firstOrFail();
+
+        $mathAttempt = UserTest::where('ulid', $data['math_attempt_ulid'])
+            ->where('user_id', $user->id)
+            ->whereIn('test_id', $familyIds)
+            ->firstOrFail();
+
+        $merged = $this->engine->mergeSelectedSectionAttempts($user, $rwAttempt, $mathAttempt);
+
+        return response()->json([
+            'status' => 'merged',
+            'merged_attempt_ulid' => $merged->ulid,
+            'total_score' => $merged->total_score,
+            'score_reading_writing' => $merged->score_reading_writing,
+            'score_math' => $merged->score_math,
+            'results_url' => route('student.scores.show', $merged, false),
+        ]);
+    }
+
+    public function startPracticeAttempt(
+        ?User $user,
+        Test $test,
+        string $mode = 'continue',
+        bool $isPublicTrial = false,
+        bool $confirmFresh = false,
+        ?string $sectionType = null
+    ): UserTest {
         abort_unless(in_array($mode, ['continue', 'fresh'], true), 422);
+        abort_unless($sectionType === null || in_array($sectionType, [Section::TYPE_RW, Section::TYPE_MATH], true), 422);
+        abort_if($isPublicTrial && $sectionType !== null, 403, 'Section practice is not available for guest trials.');
         abort_if($user === null && ! $isPublicTrial, 401);
 
         $clientIp = (string) request()->ip();
@@ -121,44 +203,76 @@ class AttemptController extends Controller
         $ipHash = hash_hmac('sha256', $normalizedIp, (string) config('app.key'));
         $ipLock = $isPublicTrial ? Cache::lock("public_trial_ip_start:{$ipHash}", 30) : null;
 
-        $start = function () use ($user, $test, $mode, $isPublicTrial, $confirmFresh, $ipHash): array {
-            return DB::transaction(function () use ($user, $test, $mode, $isPublicTrial, $confirmFresh, $ipHash) {
+        $start = function () use ($user, $test, $mode, $isPublicTrial, $confirmFresh, $sectionType, $ipHash): array {
+            return DB::transaction(function () use ($user, $test, $mode, $isPublicTrial, $confirmFresh, $sectionType, $ipHash) {
                 $owner = $user;
                 if ($owner) {
                     // Lock the user record to serialize attempt starts/modifications.
                     User::whereKey($owner->id)->lockForUpdate()->first();
                 }
 
-                $familyTestIds = $test->test_family_id
-                    ? DB::table('tests')->where('test_family_id', $test->test_family_id)->pluck('id')
-                    : collect([$test->id]);
+                $familyTestIds = $this->engine->familyTestIds($test);
 
-                $active = $owner ? UserTest::where('user_id', $owner->id)->whereIn('test_id', $familyTestIds)
-                    ->whereNull('assignment_id')->where('status', 'in_progress')->latest('updated_at')->first() : null;
-                abort_if($active !== null && $active->exam_session_id !== null, 409, 'This test is already active in a teacher-led exam. Finish that session before starting practice.');
+                $activeAttempts = $owner
+                    ? UserTest::where('user_id', $owner->id)
+                        ->whereIn('test_id', $familyTestIds)
+                        ->whereNull('assignment_id')
+                        ->where('status', 'in_progress')
+                        ->orderByDesc('updated_at')
+                        ->orderByDesc('id')
+                        ->lockForUpdate()
+                        ->get()
+                    : collect();
 
-                if ($active?->is_public_trial && $active->isGuestTrialExpired()) {
-                    $active->update(['status' => 'abandoned']);
-                    $active = null;
+                abort_if(
+                    $activeAttempts->contains(fn (UserTest $a) => $a->exam_session_id !== null),
+                    409,
+                    'This test is already active in a teacher-led exam. Finish that session before starting practice.'
+                );
+
+                $activeAttempts = $activeAttempts->filter(function (UserTest $attempt): bool {
+                    if ($attempt->is_public_trial && $attempt->isGuestTrialExpired()) {
+                        $attempt->update(['status' => 'abandoned']);
+
+                        return false;
+                    }
+
+                    return true;
+                })->values();
+
+                $supportsSectionPractice = $this->engine->supportsSectionPractice($test);
+                $fullSlot = $activeAttempts->first(fn (UserTest $a) => $a->attempt_type !== 'section');
+
+                if ($sectionType !== null) {
+                    $sameSlot = $activeAttempts->first(fn (UserTest $a) => $a->attempt_type === 'section' && $a->section_type === $sectionType);
+                    $continueTarget = $sameSlot;
+                    $conflicts = collect([$sameSlot, $fullSlot])->filter()->values();
+                } else {
+                    $continueTarget = $fullSlot ?? (! $supportsSectionPractice ? $activeAttempts->first() : null);
+                    $conflicts = $activeAttempts;
                 }
 
-                if ($isPublicTrial && $active) {
+                if ($isPublicTrial && $continueTarget) {
                     $mode = 'continue';
                 }
 
-                abort_if($mode === 'fresh' && $active && ! $confirmFresh, 409, 'Confirm before replacing your in-progress practice test.');
+                abort_if(
+                    $conflicts->isNotEmpty() && ($mode === 'fresh' || ! $continueTarget) && ! $confirmFresh,
+                    409,
+                    'Confirm before replacing your in-progress practice test.'
+                );
 
-                if ($mode !== 'fresh' && $active) {
-                    if ($isPublicTrial && ! $active->is_public_trial) {
-                        $active->forceFill(['is_public_trial' => true])->save();
+                if ($mode !== 'fresh' && $continueTarget) {
+                    if ($isPublicTrial && ! $continueTarget->is_public_trial) {
+                        $continueTarget->forceFill(['is_public_trial' => true])->save();
                     }
                     if ($isPublicTrial) {
-                        $active->renewGuestTrialActivity();
+                        $continueTarget->renewGuestTrialActivity();
                     }
-                    $activeTest = $active->test;
-                    $this->engine->issueInitialModule($active, $activeTest);
+                    $activeTest = $continueTarget->test;
+                    $this->engine->issueInitialModule($continueTarget, $activeTest);
 
-                    return [$active, false];
+                    return [$continueTarget, false];
                 }
 
                 if ($test->test_family_id) {
@@ -171,10 +285,30 @@ class AttemptController extends Controller
                     }
                 }
                 abort_if($test->status !== 'active' || $test->superseded_at !== null, 403, 'This practice test is not available for new starts.');
+                $test->loadMissing('sections');
 
-                $attemptAttributes = $test->test_type === Test::TYPE_MODULE_ONLY
-                    ? ['attempt_type' => 'section', 'section_type' => $test->sections()->value('type')]
-                    : [];
+                if ($sectionType !== null) {
+                    abort_unless(
+                        $test->sections->contains('type', $sectionType),
+                        422,
+                        'This test does not contain the requested section.'
+                    );
+                }
+
+                if ($owner && ! $isPublicTrial) {
+                    $mergeState = $this->engine->sectionMergeState((int) $owner->id, $test, lockForUpdate: true);
+                    abort_if(
+                        $mergeState['requires_merge'],
+                        409,
+                        'You have completed a full test. Please choose which completed sections to merge before starting a new retake.'
+                    );
+                }
+
+                $attemptAttributes = match (true) {
+                    $sectionType !== null => ['attempt_type' => 'section', 'section_type' => $sectionType],
+                    $test->test_type === Test::TYPE_MODULE_ONLY => ['attempt_type' => 'section', 'section_type' => $test->sections->first()?->type],
+                    default => ['attempt_type' => 'full', 'section_type' => null],
+                };
 
                 if ($isPublicTrial) {
                     $this->structures->validatePublicTrial($test);
@@ -186,8 +320,8 @@ class AttemptController extends Controller
                 if (! $owner) {
                     $owner = $this->guests->provisionGuest('Guest');
                 }
-                if ($mode === 'fresh' && $active) {
-                    $active->update(['status' => 'abandoned']);
+                if ($conflicts->isNotEmpty()) {
+                    UserTest::whereIn('id', $conflicts->pluck('id')->all())->update(['status' => 'abandoned']);
                 }
 
                 $now = now()->utc();
@@ -230,11 +364,12 @@ class AttemptController extends Controller
         return $attempt;
     }
 
-    private function findInProgressSelfStudyAttempt(User $user, Test $test): ?UserTest
+    /**
+     * @return Collection<int, UserTest>
+     */
+    private function findInProgressSelfStudyAttempts(User $user, Test $test): Collection
     {
-        $familyTestIds = $test->test_family_id
-            ? DB::table('tests')->where('test_family_id', $test->test_family_id)->pluck('id')
-            : collect([$test->id]);
+        $familyTestIds = $this->engine->familyTestIds($test);
 
         return UserTest::where('user_id', $user->id)
             ->whereIn('test_id', $familyTestIds)
@@ -242,8 +377,128 @@ class AttemptController extends Controller
             ->whereNull('exam_session_id')
             ->where('status', 'in_progress')
             ->where(fn ($query) => $query->whereNull('guest_trial_expires_at')->orWhere('guest_trial_expires_at', '>', now()->utc()))
-            ->latest('updated_at')
-            ->first();
+            ->with('currentModule.section')
+            ->orderByDesc('updated_at')
+            ->orderByDesc('id')
+            ->get();
+    }
+
+    /**
+     * @param  Collection<int, UserTest>  $activeAttempts
+     * @param  array<string, mixed>  $mergeState
+     * @return array<string, mixed>
+     */
+    private function buildScopeOptions(
+        User $user,
+        Test $test,
+        Collection $activeAttempts,
+        array $mergeState,
+        ?string $firstModuleUlid
+    ): array {
+        $familyTestIds = $this->engine->familyTestIds($test);
+        $isFullLength = in_array($test->test_type, [Test::TYPE_FULL, Test::TYPE_ADAPTIVE_FULL], true);
+        $fullDuration = $isFullLength
+            ? (2 * Module::RW_DURATION) + (2 * Module::MATH_DURATION)
+            : ($test->total_duration_minutes ?: $test->sections->sum(
+                fn (Section $section) => $section->modules->unique('module_number')->sum('duration_minutes')
+            ));
+        $fullModuleCount = $isFullLength
+            ? 4
+            : $test->sections->sum(fn (Section $section) => $section->modules->unique('module_number')->count());
+
+        $formatInProgress = function (?UserTest $attempt) use ($firstModuleUlid): ?array {
+            if (! $attempt) {
+                return null;
+            }
+            $mod = $attempt->currentModule;
+
+            return [
+                'ulid' => $attempt->ulid,
+                'current_module_ulid' => $mod->ulid ?? $firstModuleUlid,
+                'module_number' => $mod?->module_number,
+            ];
+        };
+
+        $fullSlot = $activeAttempts->first(fn (UserTest $a) => $a->attempt_type !== 'section');
+        $fullInProgress = $fullSlot ?? (! $mergeState['supports_section_practice'] ? $activeAttempts->first() : null);
+        $latestFullCompleted = $user->is_guest
+            ? null
+            : UserTest::where('user_id', $user->id)
+                ->whereIn('test_id', $familyTestIds)
+                ->where('status', 'completed')
+                ->where('attempt_type', 'full')
+                ->whereNull('exam_session_id')
+                ->excludingAbsorbedSections()
+                ->orderByDesc('completed_at')
+                ->orderByDesc('id')
+                ->first();
+
+        $scopes = [
+            'full' => [
+                'label' => 'Full Practice Test',
+                'duration_minutes' => (int) $fullDuration,
+                'module_count' => (int) $fullModuleCount,
+                'first_module_ulid' => $firstModuleUlid,
+                'in_progress' => $formatInProgress($fullInProgress),
+                'latest_completed' => $latestFullCompleted ? [
+                    'score' => $latestFullCompleted->total_score !== null ? (int) $latestFullCompleted->total_score : null,
+                    'max_score' => $latestFullCompleted->total_score !== null ? 1600 : null,
+                ] : null,
+            ],
+        ];
+
+        if (! $mergeState['supports_section_practice']) {
+            return $scopes;
+        }
+
+        foreach ([Section::TYPE_RW => 'Reading & Writing', Section::TYPE_MATH => 'Math'] as $secType => $secLabel) {
+            $section = $test->sections->firstWhere('type', $secType);
+            if (! $section) {
+                continue;
+            }
+
+            $secDuration = $isFullLength
+                ? 2 * ($secType === Section::TYPE_RW ? Module::RW_DURATION : Module::MATH_DURATION)
+                : $section->modules->unique('module_number')->sum('duration_minutes');
+            $secModuleCount = $isFullLength
+                ? 2
+                : $section->modules->unique('module_number')->count();
+            $secFirstModule = $section->modules->sortBy([['module_number', 'asc'], ['order', 'asc'], ['id', 'asc']])->first();
+
+            $secInProgress = $activeAttempts->first(
+                fn (UserTest $a) => $a->attempt_type === 'section' && $a->section_type === $secType
+            );
+            $isRw = $secType === Section::TYPE_RW;
+            $candidates = $mergeState[$isRw ? 'rw_candidates' : 'math_candidates'];
+            $oppositeFresh = (bool) $mergeState[$isRw ? 'has_fresh_math' : 'has_fresh_rw'];
+            $thisFresh = (bool) $mergeState[$isRw ? 'has_fresh_rw' : 'has_fresh_math'];
+
+            $scopes[$secType] = [
+                'label' => $secLabel.' Only',
+                'duration_minutes' => (int) $secDuration,
+                'module_count' => (int) $secModuleCount,
+                'first_module_ulid' => $secFirstModule?->ulid,
+                'in_progress' => $formatInProgress($secInProgress),
+                'latest_completed' => $candidates[0] ?? null,
+                'completes_full_test' => ! $thisFresh && $oppositeFresh,
+            ];
+        }
+
+        return $scopes;
+    }
+
+    /**
+     * @param  array<string, mixed>  $mergeState
+     */
+    private function resolveRecommendedScope(?UserTest $latestInProgress, array $mergeState): string
+    {
+        return match (true) {
+            $latestInProgress !== null && $latestInProgress->attempt_type === 'section' && $latestInProgress->section_type !== null => $latestInProgress->section_type,
+            $latestInProgress !== null, ! $mergeState['supports_section_practice'] => 'full',
+            ! empty($mergeState['has_fresh_rw']) && empty($mergeState['has_fresh_math']) => Section::TYPE_MATH,
+            ! empty($mergeState['has_fresh_math']) && empty($mergeState['has_fresh_rw']) => Section::TYPE_RW,
+            default => 'full',
+        };
     }
 
     private function assertPublicTrialCreationAllowed(string $ipHash): void

@@ -138,12 +138,87 @@
                     </div>
                 </div>
 
+                @if (! empty($sectionMergeState['requires_merge']) || ! empty($sectionMergeState['can_optional_merge']))
+                    <div class="section-merge-banner {{ ! empty($sectionMergeState['requires_merge']) ? 'is-required' : '' }}" role="region" aria-label="Combine completed sections">
+                        <div class="section-merge-banner__copy">
+                            @if (! empty($sectionMergeState['requires_merge']))
+                                <strong>You have completed a full test, choose sections to merge score.</strong>
+                                <span>Select one Reading &amp; Writing and one Math section below to combine into a full 1600 score report. Unselected attempts stay saved in My Scores.</span>
+                            @else
+                                <strong>You have a completed opposite section available to combine.</strong>
+                                <span>Optionally merge this section with an earlier unmerged attempt, or continue practicing fresh retakes freely.</span>
+                            @endif
+                        </div>
+                        <x-ui.button type="button" variant="primary" size="sm" id="btn-banner-section-merge">
+                            {{ ! empty($sectionMergeState['requires_merge']) ? 'Choose sections to merge' : 'Merge sections' }}
+                        </x-ui.button>
+                    </div>
+                @endif
+
                 @include('student.scores.partials.report')
             </div>
         </div>
     </div>
 
     @include('student.scores.partials.modal')
+
+    @if (! empty($sectionMergeState['rw_candidates']) && ! empty($sectionMergeState['math_candidates']) && ! empty($mergeTargetTestId))
+        <div id="sectionMergeModal" class="sd-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sectionMergeModalTitle"
+            data-auto-open="{{ (! empty($sectionMergeState['requires_merge']) && $userTest->attempt_type === 'section') ? 'true' : 'false' }}">
+            <div class="sd-modal sd-merge-modal" tabindex="-1">
+                <div class="sd-modal-header">
+                    <h3 class="sd-modal-title" id="sectionMergeModalTitle">You have completed a full test, choose sections to merge score</h3>
+                    <button class="sd-modal-close" id="sectionMergeCloseBtn" type="button" aria-label="Close merge dialog" data-dialog-initial-focus>
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+                            <line x1="18" y1="6" x2="6" y2="18" />
+                            <line x1="6" y1="6" x2="18" y2="18" />
+                        </svg>
+                    </button>
+                </div>
+                <form id="sectionMergeForm" data-merge-url="{{ route('engine.test.merge-sections', ['test_id' => $mergeTargetTestId]) }}">
+                    <div class="sd-modal-body">
+                        <p class="section-merge-intro">
+                            Choose one Reading &amp; Writing section and one Math section to combine into your full test report. The newest section attempts are selected by default, and any unselected attempts will remain in My Scores as separate section reports.
+                        </p>
+                        <div id="sectionMergeError" class="section-merge-error" role="alert" hidden></div>
+                        <div class="section-merge-columns">
+                            @foreach ([
+                                ['legend' => 'Reading & Writing', 'name' => 'rw_attempt_ulid', 'candidates' => $sectionMergeState['rw_candidates'], 'default' => $sectionMergeState['default_rw_ulid']],
+                                ['legend' => 'Math', 'name' => 'math_attempt_ulid', 'candidates' => $sectionMergeState['math_candidates'], 'default' => $sectionMergeState['default_math_ulid']],
+                            ] as $column)
+                                <fieldset class="section-merge-column">
+                                    <legend class="section-merge-column__title">{{ $column['legend'] }}</legend>
+                                    @foreach ($column['candidates'] as $idx => $candidate)
+                                        <label class="section-merge-option">
+                                            <input type="radio" name="{{ $column['name'] }}" value="{{ $candidate['ulid'] }}"
+                                                data-score="{{ $candidate['score'] ?? '' }}"
+                                                @checked($candidate['ulid'] === $column['default'])>
+                                            <span class="section-merge-option__body">
+                                                <span class="section-merge-option__top">
+                                                    <strong>{{ $candidate['score'] !== null ? $candidate['score'].' / 800' : 'Completed (Raw)' }}</strong>
+                                                    @if ($idx === 0)
+                                                        <span class="section-merge-tag is-newest">Newest</span>
+                                                    @elseif (! $candidate['is_fresh'])
+                                                        <span class="section-merge-tag">Earlier candidate</span>
+                                                    @endif
+                                                </span>
+                                                <span class="section-merge-option__meta">{{ $candidate['completed_at_label'] }}</span>
+                                            </span>
+                                        </label>
+                                    @endforeach
+                                </fieldset>
+                            @endforeach
+                        </div>
+                        <div class="section-merge-preview" id="sectionMergePreview" hidden></div>
+                    </div>
+                    <div class="sd-modal-footer">
+                        <button type="button" class="sd-modal-btn-close" id="sectionMergeCancelBtn">Later</button>
+                        <x-ui.button type="submit" variant="primary" id="btnConfirmSectionMerge">Merge selected sections</x-ui.button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    @endif
 
     <x-slot name="scripts">
         <script>

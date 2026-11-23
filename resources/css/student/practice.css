@@ -988,8 +988,161 @@
     }
 }
 
+/* ---------- Section Practice Mode Picker & Merge Modal ---------- */
+.library-resume-card__title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.library-partial-hint {
+    color: var(--ds-brand-hover);
+    font-weight: 600;
+}
+
+.library-practice-modal .ds-modal__content {
+    max-width: 32rem;
+    max-height: calc(100vh - 2rem);
+    overflow-y: auto;
+}
+
+.library-merge-modal .ds-modal__content {
+    max-width: 40rem;
+}
+
+.practice-mode-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+
+.practice-mode-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    padding: 11px 14px;
+    border: 1.5px solid var(--ds-border-default);
+    border-radius: 12px;
+    background: var(--ds-surface);
+    color: var(--ds-text-primary);
+    text-align: left;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+    transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.practice-mode-option:hover:not(:disabled) {
+    border-color: var(--ds-brand);
+    background: var(--ds-surface-soft);
+}
+
+.practice-mode-option:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.practice-mode-option.is-selected {
+    border-color: var(--ds-brand);
+    background: var(--ds-brand-soft);
+    box-shadow: inset 0 0 0 1px var(--ds-brand);
+}
+
+.practice-mode-option[aria-pressed="true"] .practice-mode-option__main strong::before {
+    content: "\2713\00a0";
+    color: var(--ds-brand);
+}
+
+.practice-mode-option__main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.practice-mode-option__main strong {
+    font-size: 0.9375rem;
+    font-weight: 700;
+    color: var(--ds-text-primary);
+}
+
+.practice-mode-option__meta {
+    font-size: 0.8125rem;
+    color: var(--ds-text-secondary);
+}
+
+.practice-mode-badge {
+    flex-shrink: 0;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    background: var(--ds-surface-muted);
+    color: var(--ds-text-secondary);
+}
+
+.practice-mode-badge.is-progress {
+    background: var(--ds-warning-soft);
+    color: var(--ds-warning-strong);
+}
+
+.practice-mode-badge.is-recommended {
+    background: var(--ds-brand-soft);
+    color: var(--ds-brand-active);
+}
+
+.practice-mode-badge.is-done {
+    background: var(--ds-progress-soft);
+    color: var(--ds-progress-strong);
+}
+
+.practice-modal-note {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    border: 1px solid var(--ds-border-default);
+    background: var(--ds-surface-soft);
+    color: var(--ds-text-primary);
+}
+
+.practice-modal-note--info {
+    background: var(--ds-brand-soft);
+    border-color: var(--ds-brand-line);
+    color: var(--ds-brand-active);
+}
+
+.practice-modal-note--warn {
+    background: var(--ds-warning-soft);
+    border-color: var(--ui-action-bg);
+    color: var(--ds-warning-strong);
+}
+
 @media (prefers-reduced-motion: reduce) {
-    .library-sort-option {
+    .library-sort-option,
+    .practice-mode-option {
         transition: none;
+    }
+}
+
+@media (forced-colors: active) {
+    .practice-mode-option,
+    .practice-modal-note {
+        border: 1px solid ButtonText;
+    }
+
+    .practice-mode-option[aria-pressed="true"] {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
     }
 }

@@ -1214,7 +1214,7 @@ class AttemptEngine
             }
 
             // Acquire owner lock first
-            User::withTrashed()->whereKey($ownerId)->lockForUpdate()->first();
+            $owner = User::withTrashed()->whereKey($ownerId)->lockForUpdate()->first();
 
             // Re-check durable receipt under lock using current reads
             $existing = UserTestModuleSubmission::where('user_test_id', $userTestId)
@@ -1237,25 +1237,8 @@ class AttemptEngine
             if (! $userTest) {
                 throw new \RuntimeException('Test attempt not found.');
             }
-
-            $oppositeId = null;
-            if ($userTest->attempt_type === 'section' && $userTest->section_type) {
-                $oppositeSectionType = $userTest->section_type === 'reading_writing' ? 'math' : 'reading_writing';
-                $oppositeId = UserTest::where('user_id', $userTest->user_id)
-                    ->where('test_id', $userTest->test_id)
-                    ->where('attempt_type', 'section')
-                    ->where('section_type', $oppositeSectionType)
-                    ->where('status', 'completed')
-                    ->where('id', '!=', $userTest->id)
-                    ->whereDoesntHave('mergeAliasAsSource')
-                    ->latest('completed_at')
-                    ->lockForUpdate()
-                    ->value('id');
-            }
-
-            $opposite = null;
-            if ($oppositeId) {
-                $opposite = UserTest::where('id', $oppositeId)->lockForUpdate()->first();
+            if ($owner) {
+                $userTest->setRelation('user', $owner);
             }
 
             $attempt = $userTest;
@@ -1365,15 +1348,55 @@ class AttemptEngine
                 } catch (UniqueConstraintViolationException) {
                 }
 
+                $opposite = null;
+                $oppositeHasFresh = false;
+                $supportsSectionPractice = $this->supportsSectionPractice($test);
+                if ($isSectionCompleted && $supportsSectionPractice && ! $attempt->is_public_trial && $attempt->exam_session_id === null) {
+                    $mergeState = $this->sectionMergeState(
+                        (int) $attempt->user_id,
+                        $test,
+                        lockForUpdate: true,
+                        excludeAttemptId: (int) $attempt->id,
+                    );
+                    $isRwSection = $attempt->section_type === Section::TYPE_RW;
+                    $sameCandidates = $mergeState[$isRwSection ? 'rw_candidates' : 'math_candidates'];
+                    $oppositeCandidates = $mergeState[$isRwSection ? 'math_candidates' : 'rw_candidates'];
+                    $oppositeHasFresh = $mergeState[$isRwSection ? 'has_fresh_math' : 'has_fresh_rw'];
+
+                    // Silent auto-merge only when there is a clean 1+1 fresh pair with no leftover or retake ambiguity.
+                    if ($sameCandidates->isEmpty()
+                        && $oppositeCandidates->count() === 1
+                        && $oppositeHasFresh) {
+                        $opposite = $oppositeCandidates->first();
+                        if ($opposite && $owner) {
+                            $opposite->setRelation('user', $owner);
+                        }
+                    }
+                }
+
                 $destinationAttempt = $attempt;
+                $didAutoMerge = false;
 
                 if ($isSectionCompleted && $opposite && $opposite->status === 'completed' && $opposite->attempt_type === 'section'
                     && ! UserTestMergeAlias::where('source_user_test_id', $opposite->id)->lockForUpdate()->exists()
                     && ! UserTestMergeAlias::where('source_user_test_id', $attempt->id)->lockForUpdate()->exists()) {
                     $destinationAttempt = $this->mergeSectionAttempts($attempt, $opposite, $test);
+                    $didAutoMerge = true;
                 }
 
-                $result += $this->completionDestination($destinationAttempt);
+                $destinationPayload = $this->completionDestination($destinationAttempt);
+                if ($isSectionCompleted && $supportsSectionPractice && ! $didAutoMerge
+                    && ! $attempt->is_public_trial
+                    && $attempt->assignment_id === null
+                    && $attempt->exam_session_id === null
+                    && ! $owner?->is_guest) {
+                    $destinationPayload['redirect_url'] = route('student.scores.show', $destinationAttempt, false);
+                    if ($oppositeHasFresh) {
+                        $result['requires_merge'] = true;
+                    }
+                }
+
+                $result += $destinationPayload;
 
                 if ($attempt->exists) {
                     UserTestModuleSubmission::where('user_test_id', $attempt->id)
@@ -1660,15 +1683,361 @@ class AttemptEngine
         return $result;
     }
 
+    /**
+     * @return \Illuminate\Support\Collection<int, int>
+     */
+    public function familyTestIds(Test $test): \Illuminate\Support\Collection
+    {
+        if (! $test->test_family_id) {
+            return collect([(int) $test->id]);
+        }
+
+        return DB::table('tests')
+            ->where('test_family_id', $test->test_family_id)
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id);
+    }
+
+    public function isAttemptFresh(UserTest $attempt, ?UserTestMergeAlias $latestMergeAlias): bool
+    {
+        if (! $latestMergeAlias) {
+            return true;
+        }
+
+        $completedAt = $attempt->completed_at ?? $attempt->updated_at;
+        $mergeAt = $latestMergeAlias->created_at;
+        if (! $completedAt || ! $mergeAt) {
+            return true;
+        }
+
+        if ($completedAt->gt($mergeAt)) {
+            return true;
+        }
+        if ($completedAt->lt($mergeAt)) {
+            return false;
+        }
+
+        return (int) $attempt->id > max(
+            (int) $latestMergeAlias->source_user_test_id,
+            (int) $latestMergeAlias->destination_user_test_id
+        );
+    }
+
+    /**
+     * Compute unmerged completed section candidates and merge gating flags for one user + test family.
+     *
+     * @return array{
+     *     supports_section_practice: bool,
+     *     latest_merge_alias: ?UserTestMergeAlias,
+     *     rw_candidates: \Illuminate\Support\Collection<int, UserTest>,
+     *     math_candidates: \Illuminate\Support\Collection<int, UserTest>,
+     *     has_fresh_rw: bool,
+     *     has_fresh_math: bool,
+     *     requires_merge: bool,
+     *     can_optional_merge: bool,
+     * }
+     */
+    public function sectionMergeState(int $userId, Test $test, bool $lockForUpdate = false, ?int $excludeAttemptId = null): array
+    {
+        $familyTestIds = $this->familyTestIds($test);
+
+        $latestAliasQuery = UserTestMergeAlias::query()
+            ->where('user_id', $userId)
+            ->whereIn(
+                'destination_user_test_id',
+                UserTest::where('user_id', $userId)
+                    ->whereIn('test_id', $familyTestIds)
+                    ->select('id')
+            )
+            ->orderByDesc('created_at')
+            ->orderByDesc('id');
+        if ($lockForUpdate) {
+            $latestAliasQuery->lockForUpdate();
+        }
+        $latestMergeAlias = $latestAliasQuery->first();
+
+        $candidatesQuery = UserTest::query()
+            ->where('user_id', $userId)
+            ->whereIn('test_id', $familyTestIds)
+            ->where('attempt_type', 'section')
+            ->where('status', 'completed')
+            ->whereNull('exam_session_id')
+            ->whereDoesntHave('mergeAliasAsSource')
+            ->when($excludeAttemptId !== null, fn ($q) => $q->where('id', '!=', $excludeAttemptId))
+            ->orderByDesc('completed_at')
+            ->orderByDesc('id');
+        if ($lockForUpdate) {
+            $candidatesQuery->lockForUpdate();
+        }
+
+        return $this->buildMergeStateFromData($test, $candidatesQuery->get(), $latestMergeAlias);
+    }
+
+    /**
+     * Format merge state for JSON/Blade UI consumption.
+     *
+     * @return array<string, mixed>
+     */
+    public function serializeMergeState(int $userId, Test $test): array
+    {
+        return $this->formatSerializedMergeState($this->sectionMergeState($userId, $test));
+    }
+
+    /**
+     * Batch-compute serialized merge states across tests/families for library cards in constant queries.
+     *
+     * @param  \Illuminate\Support\Collection<int, Test>  $tests
+     * @return array<int, array<string, mixed>>
+     */
+    public function serializeMergeStatesForTests(int $userId, \Illuminate\Support\Collection $tests): array
+    {
+        if ($tests->isEmpty()) {
+            return [];
+        }
+
+        $familyKeyByTestId = [];
+        $familyIds = [];
+        foreach ($tests as $test) {
+            if ($test->test_family_id) {
+                $familyIds[] = (int) $test->test_family_id;
+            } else {
+                $familyKeyByTestId[(int) $test->id] = 'test:'.$test->id;
+            }
+        }
+
+        $familyIds = array_values(array_unique($familyIds));
+        if ($familyIds !== []) {
+            $familyMembers = DB::table('tests')
+                ->whereIn('test_family_id', $familyIds)
+                ->get(['id', 'test_family_id']);
+            foreach ($familyMembers as $row) {
+                $familyKeyByTestId[(int) $row->id] = 'family:'.(int) $row->test_family_id;
+            }
+        }
+
+        $allTestIds = array_keys($familyKeyByTestId);
+        if ($allTestIds === []) {
+            return [];
+        }
+
+        $candidates = UserTest::query()
+            ->where('user_id', $userId)
+            ->whereIn('test_id', $allTestIds)
+            ->where('attempt_type', 'section')
+            ->where('status', 'completed')
+            ->whereNull('exam_session_id')
+            ->whereDoesntHave('mergeAliasAsSource')
+            ->orderByDesc('completed_at')
+            ->orderByDesc('id')
+            ->get();
+
+        if ($candidates->isEmpty()) {
+            return [];
+        }
+
+        $candidatesByFamily = $candidates->groupBy(
+            fn (UserTest $attempt): string => $familyKeyByTestId[(int) $attempt->test_id] ?? ('test:'.$attempt->test_id)
+        );
+
+        $activeTestIds = array_keys(array_filter(
+            $familyKeyByTestId,
+            fn (string $key): bool => $candidatesByFamily->has($key)
+        ));
+
+        $latestAliasByFamily = [];
+        $aliases = UserTestMergeAlias::query()
+            ->join('user_tests as dest', 'dest.id', '=', 'user_test_merge_aliases.destination_user_test_id')
+            ->where('user_test_merge_aliases.user_id', $userId)
+            ->whereIn('dest.test_id', $activeTestIds)
+            ->orderByDesc('user_test_merge_aliases.created_at')
+            ->orderByDesc('user_test_merge_aliases.id')
+            ->select(['user_test_merge_aliases.*', 'dest.test_id as _dest_test_id'])
+            ->get();
+
+        foreach ($aliases as $alias) {
+            $destTestId = (int) $alias->getAttribute('_dest_test_id');
+            $key = $familyKeyByTestId[$destTestId] ?? ('test:'.$destTestId);
+            $latestAliasByFamily[$key] ??= $alias;
+        }
+
+        $result = [];
+        foreach ($tests as $test) {
+            if (! $this->supportsSectionPractice($test)) {
+                continue;
+            }
+            $key = $test->test_family_id ? 'family:'.$test->test_family_id : 'test:'.$test->id;
+            $familyCandidates = $candidatesByFamily->get($key);
+            if (! $familyCandidates || $familyCandidates->isEmpty()) {
+                continue;
+            }
+
+            $state = $this->buildMergeStateFromData($test, $familyCandidates, $latestAliasByFamily[$key] ?? null);
+            $result[(int) $test->id] = $this->formatSerializedMergeState($state);
+        }
+
+        return $result;
+    }
+
+    public function supportsSectionPractice(Test $test): bool
+    {
+        $test->loadMissing('sections');
+
+        return $test->sections->contains('type', Section::TYPE_RW)
+            && $test->sections->contains('type', Section::TYPE_MATH);
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, UserTest>  $candidates
+     * @return array{
+     *     supports_section_practice: bool,
+     *     latest_merge_alias: ?UserTestMergeAlias,
+     *     rw_candidates: \Illuminate\Support\Collection<int, UserTest>,
+     *     math_candidates: \Illuminate\Support\Collection<int, UserTest>,
+     *     has_fresh_rw: bool,
+     *     has_fresh_math: bool,
+     *     requires_merge: bool,
+     *     can_optional_merge: bool,
+     * }
+     */
+    private function buildMergeStateFromData(
+        Test $test,
+        \Illuminate\Support\Collection $candidates,
+        ?UserTestMergeAlias $latestMergeAlias,
+    ): array {
+        $supportsSections = $this->supportsSectionPractice($test);
+        if (! $supportsSections) {
+            return [
+                'supports_section_practice' => false,
+                'latest_merge_alias' => null,
+                'rw_candidates' => collect(),
+                'math_candidates' => collect(),
+                'has_fresh_rw' => false,
+                'has_fresh_math' => false,
+                'requires_merge' => false,
+                'can_optional_merge' => false,
+            ];
+        }
+
+        $rwCandidates = $candidates->where('section_type', Section::TYPE_RW)->values();
+        $mathCandidates = $candidates->where('section_type', Section::TYPE_MATH)->values();
+
+        $hasFreshRw = $rwCandidates->contains(fn (UserTest $a) => $this->isAttemptFresh($a, $latestMergeAlias));
+        $hasFreshMath = $mathCandidates->contains(fn (UserTest $a) => $this->isAttemptFresh($a, $latestMergeAlias));
+
+        $requiresMerge = $hasFreshRw && $hasFreshMath;
+        $canOptionalMerge = ! $requiresMerge && $rwCandidates->isNotEmpty() && $mathCandidates->isNotEmpty();
+
+        return [
+            'supports_section_practice' => true,
+            'latest_merge_alias' => $latestMergeAlias,
+            'rw_candidates' => $rwCandidates,
+            'math_candidates' => $mathCandidates,
+            'has_fresh_rw' => $hasFreshRw,
+            'has_fresh_math' => $hasFreshMath,
+            'requires_merge' => $requiresMerge,
+            'can_optional_merge' => $canOptionalMerge,
+        ];
+    }
+
+    /**
+     * @param  array{
+     *     supports_section_practice: bool,
+     *     latest_merge_alias: ?UserTestMergeAlias,
+     *     rw_candidates: \Illuminate\Support\Collection<int, UserTest>,
+     *     math_candidates: \Illuminate\Support\Collection<int, UserTest>,
+     *     has_fresh_rw: bool,
+     *     has_fresh_math: bool,
+     *     requires_merge: bool,
+     *     can_optional_merge: bool,
+     * }  $state
+     * @return array<string, mixed>
+     */
+    private function formatSerializedMergeState(array $state): array
+    {
+        $alias = $state['latest_merge_alias'];
+
+        $format = function (UserTest $attempt) use ($alias): array {
+            $isRw = $attempt->section_type === Section::TYPE_RW;
+            $score = $isRw ? $attempt->score_reading_writing : $attempt->score_math;
+
+            return [
+                'ulid' => $attempt->ulid,
+                'score' => $score !== null ? (int) $score : null,
+                'max_score' => $score !== null ? 800 : null,
+                'completed_at_label' => $attempt->completed_at?->format('M j, Y g:i A') ?? 'Completed',
+                'is_fresh' => $this->isAttemptFresh($attempt, $alias),
+            ];
+        };
+
+        $rw = $state['rw_candidates']->map($format)->values()->all();
+        $math = $state['math_candidates']->map($format)->values()->all();
+
+        return [
+            'supports_section_practice' => $state['supports_section_practice'],
+            'requires_merge' => $state['requires_merge'],
+            'can_optional_merge' => $state['can_optional_merge'],
+            'has_fresh_rw' => $state['has_fresh_rw'],
+            'has_fresh_math' => $state['has_fresh_math'],
+            'default_rw_ulid' => $rw[0]['ulid'] ?? null,
+            'default_math_ulid' => $math[0]['ulid'] ?? null,
+            'rw_candidates' => $rw,
+            'math_candidates' => $math,
+        ];
+    }
+
+    public function mergeSelectedSectionAttempts(User $user, UserTest $rwAttempt, UserTest $mathAttempt): UserTest
+    {
+        return DB::transaction(function () use ($user, $rwAttempt, $mathAttempt): UserTest {
+            User::withTrashed()->whereKey($user->id)->lockForUpdate()->firstOrFail();
+
+            $ids = collect([(int) $rwAttempt->id, (int) $mathAttempt->id])->unique()->sort()->values()->all();
+            if (count($ids) !== 2) {
+                throw new UnprocessableEntityHttpException('Choose one Reading & Writing attempt and one Math attempt.');
+            }
+
+            $locked = UserTest::whereIn('id', $ids)->lockForUpdate()->get()->keyBy('id');
+            /** @var ?UserTest $rw */
+            $rw = $locked->get((int) $rwAttempt->id);
+            /** @var ?UserTest $math */
+            $math = $locked->get((int) $mathAttempt->id);
+
+            if (! $rw || ! $math || (int) $rw->user_id !== (int) $user->id || (int) $math->user_id !== (int) $user->id) {
+                throw new AuthorizationException('These section attempts are not available to merge.');
+            }
+
+            if ($rw->status !== 'completed' || $math->status !== 'completed'
+                || $rw->attempt_type !== 'section' || $math->attempt_type !== 'section'
+                || $rw->section_type !== Section::TYPE_RW || $math->section_type !== Section::TYPE_MATH
+                || $rw->exam_session_id !== null || $math->exam_session_id !== null) {
+                throw new UnprocessableEntityHttpException('Choose one completed Reading & Writing attempt and one completed Math attempt.');
+            }
+
+            if (UserTestMergeAlias::whereIn('source_user_test_id', $ids)->lockForUpdate()->exists()) {
+                throw new ConflictHttpException('One of the selected section attempts has already been merged.');
+            }
+
+            $test = Test::withTrashed()->findOrFail($rw->test_id);
+            if (! $this->familyTestIds($test)->contains((int) $math->test_id)) {
+                throw new UnprocessableEntityHttpException('Selected sections must belong to the same test.');
+            }
+
+            return $this->mergeSectionAttempts($rw, $math, $test);
+        });
+    }
+
     protected function mergeSectionAttempts(UserTest $attempt, UserTest $opposite, Test $test): UserTest
     {
-        $first = ($attempt->completed_at && $opposite->completed_at && $attempt->completed_at->lt($opposite->completed_at))
-            ? $attempt
-            : $opposite;
+        $first = match (true) {
+            $attempt->completed_at && $opposite->completed_at && ! $attempt->completed_at->eq($opposite->completed_at)
+                => $attempt->completed_at->lt($opposite->completed_at) ? $attempt : $opposite,
+            ($attempt->assignment_id === null) !== ($opposite->assignment_id === null)
+                => $attempt->assignment_id === null ? $attempt : $opposite,
+            default => (int) $attempt->id <= (int) $opposite->id ? $attempt : $opposite,
+        };
         $second = $first->id === $attempt->id ? $opposite : $attempt;
 
-        $rwAttempt = $first->section_type === 'reading_writing' ? $first : $second;
-        $mathAttempt = $first->section_type === 'math' ? $first : $second;
+        $rwAttempt = $first->section_type === Section::TYPE_RW ? $first : $second;
+        $mathAttempt = $first->section_type === Section::TYPE_MATH ? $first : $second;
 
         $rwScore = $rwAttempt->score_reading_writing;
         $mathScore = $mathAttempt->score_math;

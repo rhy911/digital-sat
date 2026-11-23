@@ -17,7 +17,7 @@ class PracticeController extends Controller
 {
     public function __construct(private TestManagementService $testManagement) {}
 
-    public function index(): View
+    public function index(AttemptEngine $engine): View
     {
         $user = Auth::user();
         $isAdmin = $user->role === 'admin';
@@ -92,6 +92,10 @@ class PracticeController extends Controller
             ->orderByDesc('updated_at')
             ->get();
 
+        $mergeStatesByTestId = $user->is_guest
+            ? []
+            : $engine->serializeMergeStatesForTests((int) $user->id, $tests);
+
         $typeLockReasons = $isAdmin ? $this->testManagement->libraryTypeLockReasons($tests) : [];
         $libraryTypeOptions = $isAdmin ? Test::libraryTypeOptions() : [];
 
@@ -102,6 +106,7 @@ class PracticeController extends Controller
             'hasNamedGroups',
             'user',
             'inProgressAttempts',
+            'mergeStatesByTestId',
             'isAdmin',
             'typeLockReasons',
             'libraryTypeOptions',
