@@ -32,6 +32,7 @@
 .app-shell {
     display: grid;
     grid-template-columns: 74px var(--shell-sidebar-width, 304px) 1fr;
+    grid-template-rows: minmax(0, 1fr);
     height: 100vh;
     height: 100dvh;
     overflow: hidden;
@@ -82,6 +83,8 @@
     display: flex;
     flex-direction: column;
     align-items: center;
+    height: 100%;
+    min-height: 0;
     padding: 16px 0 12px;
     position: relative;
     z-index: 100;
@@ -92,6 +95,7 @@
 .rail-logo {
     width: 38px;
     height: 38px;
+    flex-shrink: 0;
     border-radius: 10px;
     background: rgba(255, 255, 255, 0.06);
     border: 1px solid rgba(255, 255, 255, 0.1);
@@ -135,11 +139,25 @@
     padding: 0 6px;
     overflow-y: auto;
     overflow-x: hidden;
-    scrollbar-width: none;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
 }
 
 .rail-nav::-webkit-scrollbar {
-    display: none;
+    width: 5px;
+}
+
+.rail-nav::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.rail-nav::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.22);
+    border-radius: 999px;
+}
+
+.rail-nav::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.36);
 }
 
 .rail-divider {
@@ -229,6 +247,7 @@
 
 .rail-bottom {
     margin-top: auto;
+    flex-shrink: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -300,6 +319,9 @@
     left: calc(100% + 12px);
     bottom: 0;
     min-width: 230px;
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+    overflow-y: auto;
     background: #ffffff;
     border: 1px solid var(--border-strong, #cbd5e1);
     border-radius: 12px;
@@ -440,7 +462,11 @@
 
 /* Notification Panel */
 .rail-bell__menu {
+    display: flex;
+    flex-direction: column;
     width: 320px;
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
     padding: 0;
     overflow: hidden;
 }
@@ -497,7 +523,11 @@
 }
 
 .rail-bell__list {
+    flex: 1 1 auto;
+    min-height: 0;
     max-height: 340px;
+    max-height: min(340px, calc(100vh - 120px));
+    max-height: min(340px, calc(100dvh - 120px));
     overflow-y: auto;
 }
 
@@ -1087,5 +1117,85 @@
         background: rgba(56, 120, 245, 0.35);
         color: #ffffff;
         box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+    }
+}
+
+/* ============ SHORT-HEIGHT LAPTOP COMPACTION ============ */
+@media (max-height: 760px) and (min-width: 641px) {
+    .icon-rail,
+    .icon-rail.icon-rail--product {
+        padding: 10px 0 8px;
+    }
+
+    .rail-logo,
+    .icon-rail--product .rail-logo {
+        width: 34px;
+        height: 34px;
+        margin-bottom: 8px;
+    }
+
+    .rail-nav {
+        gap: 3px;
+    }
+
+    .rail-divider {
+        margin: 3px auto;
+    }
+
+    .rail-item,
+    .icon-rail--product .rail-item,
+    .icon-rail--product .rail-bell__btn,
+    .icon-rail--product .rail-avatar__btn {
+        min-height: 44px;
+        padding: 5px 4px 4px;
+        gap: 2px;
+    }
+
+    .rail-bottom {
+        gap: 3px;
+        padding-top: 3px;
+    }
+}
+
+@media (max-height: 760px) and (min-width: 1280px) {
+    .icon-rail.icon-rail--product {
+        padding: 12px 12px 10px;
+    }
+
+    .icon-rail--product .rail-logo {
+        width: auto;
+        height: 36px;
+        margin-bottom: 10px;
+    }
+
+    .icon-rail--product .rail-logo__text {
+        font-size: 20px;
+    }
+
+    .icon-rail--product .rail-nav {
+        gap: 4px;
+    }
+
+    .icon-rail--product .rail-group__title {
+        padding: 4px 10px 2px;
+        margin-top: 0;
+        font-size: 10px;
+    }
+
+    .icon-rail--product .rail-divider {
+        margin: 2px 0;
+    }
+
+    .icon-rail--product .rail-item,
+    .icon-rail--product .rail-bell__btn,
+    .icon-rail--product .rail-avatar__btn {
+        min-height: 34px;
+        padding: 6px 10px;
+        gap: 10px;
+    }
+
+    .icon-rail--product .rail-bottom {
+        gap: 4px;
+        padding-top: 4px;
     }
 }
