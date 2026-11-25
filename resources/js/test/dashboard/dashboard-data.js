@@ -3,7 +3,7 @@ import { loadHeavyDependencies } from './utils/script-loader.js';
 import { showTableLoader, hideTableLoader } from './utils/table-loader.js';
 import {
     rebuildSectionTestTomSelect, rebuildModuleSectionTomSelect,
-    rebuildQuestionModuleTomSelect, rebuildQuestionPassageTomSelect,
+    rebuildQuestionModuleTomSelect,
 } from './utils/tomselect.js';
 import { renderTestsTable } from './components/tests.js';
 import { renderSectionsTable } from './components/sections.js';
@@ -11,7 +11,6 @@ import { renderModulesTable } from './components/modules.js';
 import { refreshRecycleBin } from './components/recycle-bin.js';
 import {
     renderQuestionsTable, renderQuestionsPagination, questionsListFetchUrl,
-    initRemoteQuestionPicker,
 } from './components/questions.js';
 
 // Core data-refresh / tab-render cluster for the test dashboard. These functions call
@@ -98,6 +97,10 @@ export function updateQuestionsFilter(patch = {}) {
     if ('section' in patch) window.__tdQuestionsSection = patch.section;
     if ('status' in patch) window.__tdQuestionsStatus = patch.status;
     if ('module' in patch) window.__tdQuestionsModule = patch.module;
+    if ('difficulty' in patch) window.__tdQuestionsDifficulty = patch.difficulty;
+    if ('domain' in patch) window.__tdQuestionsDomain = patch.domain;
+    if ('pretest' in patch) window.__tdQuestionsPretest = patch.pretest;
+    if ('per_page' in patch && patch.per_page) window.__tdQuestionsPerPage = Number(patch.per_page);
     window.__tdQuestionsPage = 'page' in patch ? patch.page : 1;
 }
 
@@ -106,6 +109,9 @@ export function resetQuestionsFilter() {
     window.__tdQuestionsSection = '';
     window.__tdQuestionsStatus = '';
     window.__tdQuestionsModule = '';
+    window.__tdQuestionsDifficulty = '';
+    window.__tdQuestionsDomain = '';
+    window.__tdQuestionsPretest = '';
     window.__tdQuestionsPage = 1;
 }
 
@@ -171,20 +177,15 @@ export async function refreshQuestionsTableOnly() {
 export function rebuildAllTomSelects(payload, preserve) {
     const p = preserve || {};
     const tests = payload.tests ? (payload.tests.data || payload.tests) : [];
-    const passages = payload.passages ? (payload.passages.data || payload.passages) : [];
-    const allModules = payload.allModules ? (payload.allModules.data || payload.allModules) : [];
     rebuildSectionTestTomSelect(tests, p.sectionTest, 'sectionTest');
     rebuildSectionTestTomSelect(tests, p.linkTest, 'linkTest');
+    rebuildSectionTestTomSelect(tests, p.bulkQuestionTest, 'bulkQuestionTest');
     rebuildModuleSectionTomSelect(tests, p.moduleSection, 'moduleSection');
     rebuildModuleSectionTomSelect(tests, p.linkSection, 'linkSection');
     rebuildQuestionModuleTomSelect(tests, p.questionModule, 'questionModule');
     rebuildQuestionModuleTomSelect(tests, p.bulkQuestionModule, 'bulkQuestionModule');
     rebuildQuestionModuleTomSelect(tests, p.builderModuleId, 'builderModuleId');
     rebuildQuestionModuleTomSelect(tests, p.questionsTableModuleFilter, 'questionsTableModuleFilter');
-    rebuildQuestionPassageTomSelect(passages, p.questionPassage);
-
-    initRemoteQuestionPicker('answerQuestionId', p.answerQuestionId);
-    initRemoteQuestionPicker('explanationQuestionId', p.explanationQuestionId);
 }
 
 export async function refreshTestDashboardData(preserveTomSelects) {
@@ -219,7 +220,7 @@ export async function refreshTestDashboardData(preserveTomSelects) {
     ]);
     if (!snapRes.ok) throw new Error('Snapshot request failed (' + snapRes.status + ')');
 
-    let payload = { tests: [], passages: [], allModules: [] };
+    let payload = { tests: [], allModules: [] };
     try { payload = await snapRes.json(); } catch (e) { console.error('Snapshot JSON parse failed'); }
 
     window.__tdLatestTests = payload.tests ? (payload.tests.data || payload.tests) : [];

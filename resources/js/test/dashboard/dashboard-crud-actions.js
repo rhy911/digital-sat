@@ -1,8 +1,8 @@
-import { BASE_URL } from './core/config.js';
+import { BASE_URL, QUESTION_DETACH_URL_TEMPLATE, dashboardJsonFetch, dashboardResourceUrl } from './core/config.js';
 import { showAlert, showCustomConfirm } from './utils/custom-alert.js';
 import { captureTomSelectPreservation } from './utils/tomselect.js';
 import { showTableLoader, hideTableLoader } from './utils/table-loader.js';
-import { getLocalTestById, updateTestStatus } from './components/tests.js';
+import { getLocalTestById, republishTest, updateTestStatus } from './components/tests.js';
 import { openEditQuestionModal } from './components/questions.js';
 import { refreshTestDashboardData } from './dashboard-data.js';
 
@@ -16,10 +16,24 @@ export function initTestDashboardDelegatedActions() {
     root.dataset.delegatedActionsBound = '1';
 
     root.addEventListener('click', async function (e) {
-        const btn = e.target.closest('.delete-test-btn, .delete-section-btn, .delete-module-btn, .delete-question-btn, .edit-question-btn, .clone-test-btn, .clone-module-btn, .change-test-status-btn, .reuse-section-btn, .reuse-module-btn, .convert-to-normal-btn');
+        const btn = e.target.closest('.delete-test-btn, .delete-section-btn, .delete-module-btn, .delete-question-btn, .detach-question-btn, .edit-question-btn, .clone-test-btn, .clone-module-btn, .change-test-status-btn, .republish-test-btn, .reuse-section-btn, .reuse-module-btn, .convert-to-normal-btn');
         if (!btn) return;
 
         const id = btn.getAttribute('data-id');
+        if (btn.classList.contains('detach-question-btn')) {
+            const moduleId = btn.getAttribute('data-module-id') || window.__tdQuestionsModule;
+            if (!moduleId) return;
+            if (!await showCustomConfirm(`Detach Question #${id} from this module? The question stays in the Question Bank.`, 'warning', 'Detach Question')) return;
+            try {
+                const detachUrl = `${dashboardResourceUrl(QUESTION_DETACH_URL_TEMPLATE, 'questions', id)}${QUESTION_DETACH_URL_TEMPLATE ? '' : '/detach'}?module_id=${encodeURIComponent(moduleId)}`;
+                const json = await dashboardJsonFetch(detachUrl, 'DELETE');
+                showAlert('success', json.message || 'Question detached.');
+                await refreshTestDashboardData(captureTomSelectPreservation(null));
+            } catch (err) {
+                showAlert('danger', err.message || 'Detach failed');
+            }
+            return;
+        }
         if (btn.classList.contains('reuse-section-btn') || btn.classList.contains('reuse-module-btn')) {
             window.dispatchEvent(new CustomEvent('open-content-reuse', {
                 detail: {
@@ -35,6 +49,11 @@ export function initTestDashboardDelegatedActions() {
             const action = status === 'active' ? 'Publish this test for students?' : status === 'archived' ? 'Archive this test?' : 'Return this test to draft?';
             if (!await showCustomConfirm(action, status === 'active' ? 'info' : 'warning', status === 'active' ? 'Publish Test' : 'Change Test Status')) return;
             await updateTestStatus(id, status, () => refreshTestDashboardData(captureTomSelectPreservation(null)));
+            return;
+        }
+        if (btn.classList.contains('republish-test-btn')) {
+            if (!await showCustomConfirm('Publish a new student-facing version incorporating current draft changes?', 'info', 'Republish Test')) return;
+            await republishTest(id, () => refreshTestDashboardData(captureTomSelectPreservation(null)));
             return;
         }
         if (btn.classList.contains('convert-to-normal-btn')) {
@@ -123,21 +142,22 @@ export function initTestDashboardDelegatedActions() {
         if (btn.classList.contains('delete-test-btn')) {
             url = `${BASE_URL}/tests/${id}`;
             const test = getLocalTestById(id);
-            if (test && test.user_tests_count > 0) {
+            if (test && Number(test.user_tests_count) > 0) {
+                const attemptsCount = Number(test.user_tests_count) || 0;
                 if (window.__currentUserRole === 'admin') {
                     const confirmHtml = `<div>
-                        <p class="text-sm text-slate-600 mb-3"><strong>Warning:</strong> This test has <strong>${test.user_tests_count} student attempts</strong>. Hard-deleting will permanently remove all student answers and test history.</p>
+                        <p class="text-sm text-slate-600 mb-3"><strong>Warning:</strong> This test has <strong>${attemptsCount} student attempts</strong>. Hard-deleting will permanently remove all student answers and test history.</p>
                         <label class="flex items-center gap-2 cursor-pointer mt-3 p-2.5 bg-slate-50 border border-slate-200 rounded-lg select-none">
                             <input type="checkbox" id="forceDeleteIrreversibleCheckbox" class="w-4 h-4 text-rose-600 border-slate-300 rounded focus:ring-rose-500 cursor-pointer">
                             <span class="text-sm font-bold text-rose-700">I understand this action is irreversible — delete all student data</span>
                         </label>
                     </div>`;
-                    if (!await showCustomConfirm(confirmHtml, 'warning', 'Force Delete Cascade')) {
+                    if (!await showCustomConfirm(confirmHtml, 'warning', 'Force Delete Cascade', { html: true })) {
                         return;
                     }
                     forceDeleteAttempts = true;
                 } else {
-                    showAlert('danger', `Cannot delete: this test has ${test.user_tests_count} student attempts.`);
+                    showAlert('danger', `Cannot delete: this test has ${attemptsCount} student attempts.`);
                     return;
                 }
             } else {

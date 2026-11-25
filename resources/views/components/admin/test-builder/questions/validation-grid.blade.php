@@ -58,7 +58,10 @@
                         required SAT fields in the grid before import.</div>
                 </div>
             </div>
-            <div class="flex gap-2 shrink-0">
+            <div class="flex flex-wrap gap-2 shrink-0">
+                <span
+                    class="inline-flex items-center px-3 py-1.5 rounded-full text-sm font-extrabold bg-sky-50 text-sky-700 border border-sky-200 tracking-wide"
+                    id="gridActionSummary">+0 Create · ~0 Update · -0 Remove</span>
                 <span
                     class="inline-flex items-center px-3 py-1.5 rounded-full text-sm font-extrabold bg-rose-50 text-rose-700 border border-rose-100 uppercase tracking-wide"
                     id="gridBlockerCount">0 Blocker(s)</span>
@@ -67,6 +70,8 @@
                     id="gridWarningCount">0 Warning(s)</span>
             </div>
         </div>
+
+        <div id="gridCapacityWarningBanner" class="hidden p-4 rounded-xl mb-5 bg-amber-50 border border-amber-300 text-amber-900 text-sm"></div>
 
         <!-- Spreadsheet container -->
         <div class="border border-slate-200 rounded-xl bg-white overflow-hidden mb-4">
@@ -84,6 +89,11 @@
                 </button>
             </div>
             <div class="flex flex-col sm:flex-row gap-2">
+                <button type="button"
+                    class="px-5 py-3 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-extrabold text-sm uppercase tracking-wider rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                    id="gridRenderPreviewBtn">
+                    <x-ui.icon name="eye" class="w-3.5 h-3.5 leading-none" /> Preview Rendered
+                </button>
                 <button type="button"
                     class="px-5 py-3 bg-sky-50 border border-sky-100 hover:bg-sky-100 text-sky-700 font-extrabold text-sm uppercase tracking-wider rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
                     id="gridRevalidateBtn">

@@ -7,27 +7,167 @@ use App\Models\Module;
 use App\Models\Passage;
 use App\Models\Question;
 use App\Models\QuestionExplanation;
+use App\Models\Section;
+use App\Models\Test;
+use App\Support\QuestionMediaUrl;
 use App\Support\SatTaxonomy;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\Response;
 use ZipArchive;
 
 class BulkQuestionImportService
 {
+    private const STAGED_PREVIEW_ROOT = 'temp/import_previews';
+
+    private TestManagementService $testManagement;
+
+    public function __construct(?TestManagementService $testManagement = null)
+    {
+        $this->testManagement = $testManagement ?? app(TestManagementService::class);
+    }
+
     /**
      * Decoupled ZIP import logic working directly on native UploadedFile and primitives.
      *
+     * @param  array<string, mixed>  $options
      * @return array<string, mixed>
      */
-    public function importZipFile(\Illuminate\Http\UploadedFile $file, int $moduleId, int $startPosition = 1): array
+    public function importZipFile(UploadedFile $file, int $moduleId = 0, int $startPosition = 1, string $mode = 'insert', array $options = []): array
+    {
+        $this->cleanupExpiredPreviewMedia();
+
+        $userId = (int) (auth()->id() ?? 0);
+        $stageToken = Str::random(32);
+
+        try {
+            $parsed = $this->parseZipArchive($file, [
+                'mode' => $mode,
+                'preview_token' => $stageToken,
+                'user_id' => $userId,
+            ]);
+
+            if (! empty($parsed['media_problems'])) {
+                throw ValidationException::withMessages($parsed['media_problems']);
+            }
+
+            $payload = array_merge($parsed['meta'], $options, [
+                'mode' => $mode,
+                'start_position' => $startPosition,
+                'items' => $parsed['items'],
+                'preview_token' => $stageToken,
+            ]);
+            if ($moduleId > 0 && empty($payload['test_id']) && empty($payload['create_new_test'])) {
+                $payload['module_id'] = $moduleId;
+            }
+
+            return $this->import($payload);
+        } finally {
+            $this->cleanupPreviewTokens([$stageToken]);
+        }
+    }
+
+    /**
+     * Parse and stage a ZIP file for unified preview without mutating public/media or DB.
+     *
+     * @param  array<string, mixed>  $options
+     * @return array<string, mixed>
+     */
+    public function previewZipFile(UploadedFile $file, array $options = []): array
+    {
+        $this->cleanupExpiredPreviewMedia();
+
+        $userId = (int) (auth()->id() ?? 0);
+        $previewToken = Str::random(32);
+
+        $parsed = $this->parseZipArchive($file, [
+            'mode' => $options['mode'] ?? 'insert',
+            'preview_token' => $previewToken,
+            'user_id' => $userId,
+        ]);
+
+        $payload = array_merge($parsed['meta'], $options, [
+            'items' => $parsed['items'],
+            'preview_token' => $previewToken,
+        ]);
+
+        $result = $this->preview($payload);
+
+        if (! empty($parsed['media_problems'])) {
+            foreach ($parsed['media_problems'] as $key => $messages) {
+                if (preg_match('/^items\.(\d+)\./', (string) $key, $m)) {
+                    $idx = (int) $m[1];
+                    if (isset($result['items'][$idx])) {
+                        $mergedErrors = array_values(array_unique(array_merge(
+                            (array) ($result['items'][$idx]['errors'] ?? []),
+                            (array) $messages
+                        )));
+                        $result['items'][$idx]['errors'] = $mergedErrors;
+                    }
+                }
+            }
+            $result['summary']['error_count'] = count(array_filter(
+                $result['items'],
+                fn (array $it): bool => ! empty($it['errors'])
+            ));
+        }
+
+        $result['preview_token'] = $previewToken;
+
+        return $result;
+    }
+
+    public function cleanupExpiredPreviewMedia(): void
+    {
+        try {
+            if (! Storage::exists(self::STAGED_PREVIEW_ROOT)) {
+                return;
+            }
+            $cutoff = now()->subHours(2)->getTimestamp();
+            foreach (Storage::directories(self::STAGED_PREVIEW_ROOT) as $userDir) {
+                foreach (Storage::directories($userDir) as $tokenDir) {
+                    if (Storage::lastModified($tokenDir) < $cutoff) {
+                        Storage::deleteDirectory($tokenDir);
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Failed cleaning expired preview media', ['error' => $e->getMessage()]);
+        }
+    }
+
+    public function resolveStagedPreviewMediaPath(int $userId, string $token, string $filename): ?string
+    {
+        if (! preg_match('/\A[A-Za-z0-9_-]{8,64}\z/', $token)) {
+            return null;
+        }
+        $safeName = basename($filename);
+        if ($safeName === '' || $safeName !== $filename || str_contains($safeName, '..')) {
+            return null;
+        }
+
+        $relPath = self::STAGED_PREVIEW_ROOT."/{$userId}/{$token}/{$safeName}";
+        if (! Storage::exists($relPath)) {
+            return null;
+        }
+
+        return Storage::path($relPath);
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     * @return array{items: list<array<string, mixed>>, media_problems: array<string, list<string>>, meta: array<string, mixed>}
+     */
+    private function parseZipArchive(UploadedFile $file, array $options = []): array
     {
         @ini_set('memory_limit', '512M');
-        if (!class_exists('ZipArchive')) {
+        if (! class_exists('ZipArchive')) {
             throw new \Exception('PHP ZipArchive extension is not installed or enabled.');
         }
 
@@ -37,6 +177,14 @@ class BulkQuestionImportService
         }
 
         $this->assertZipIsSafeToExtract($zip);
+
+        $mode = $this->resolveMode($options['mode'] ?? null);
+        $allowPartial = $mode !== 'insert';
+        $stageToken = trim((string) ($options['preview_token'] ?? ''));
+        if ($stageToken === '') {
+            $stageToken = Str::random(32);
+        }
+        $userId = (int) ($options['user_id'] ?? auth()->id() ?? 0);
 
         $tempDir = 'temp/import_' . Str::random(10);
         try {
@@ -51,30 +199,31 @@ class BulkQuestionImportService
 
             $allItems = [];
             $mediaProblems = [];
+            $meta = [];
+
             foreach ($dataFiles as $dataFile) {
-                $items = $this->parseZipDataFile($dataFile);
+                $parsedFile = $this->parseZipDataFileWithMeta($dataFile, $allowPartial);
+                $items = $parsedFile['items'];
+                if ($meta === [] && ! empty($parsedFile['meta'])) {
+                    $meta = $parsedFile['meta'];
+                }
 
                 // Media is resolved relative to THIS data file's folder. The
                 // offset keeps error keys aligned with the merged item list.
-                $items = $this->processZipMedia($items, $dataFile['base'], count($allItems), $mediaProblems);
+                $items = $this->processZipMedia($items, $dataFile['base'], count($allItems), $mediaProblems, $stageToken, $userId);
                 $allItems = array_merge($allItems, $items);
             }
 
-            if ($mediaProblems !== []) {
-                throw ValidationException::withMessages($mediaProblems);
-            }
-
-            return $this->import([
-                'module_id' => $moduleId,
-                'start_position' => $startPosition,
+            return [
                 'items' => $allItems,
-            ]);
+                'media_problems' => $mediaProblems,
+                'meta' => $meta,
+            ];
         } catch (ValidationException $e) {
-            // Already a precise, teacher-facing message — not a server fault.
             throw $e;
         } catch (\Exception $e) {
-            \Illuminate\Support\Facades\Log::error('ZIP Import Error: ' . $e->getMessage(), [
-                'trace' => $e->getTraceAsString()
+            Log::error('ZIP Import Error: ' . $e->getMessage(), [
+                'trace' => $e->getTraceAsString(),
             ]);
             throw $e;
         } finally {
@@ -101,7 +250,13 @@ class BulkQuestionImportService
             if ($stat === false) continue;
 
             $filename = $stat['name'];
-            if (str_contains($filename, '..') || str_starts_with($filename, '/') || str_starts_with($filename, '\\')) {
+            if (
+                str_contains($filename, "\0")
+                || str_contains($filename, '..')
+                || str_starts_with($filename, '/')
+                || str_starts_with($filename, '\\')
+                || preg_match('/^[A-Za-z]:/', $filename)
+            ) {
                 $zip->close();
                 throw ValidationException::withMessages(['zip_file' => ['ZIP file contains invalid paths (path traversal risk).']]);
             }
@@ -119,17 +274,82 @@ class BulkQuestionImportService
     {
         Storage::makeDirectory($tempDir);
         $tempPath = Storage::path($tempDir);
+        $realTempPath = realpath($tempPath);
+        $maxTotalSize = 1024 * 1024 * 200; // 200 MB actual decompressed cap
+        $writtenBytes = 0;
 
-        if (!$zip->extractTo($tempPath)) {
+        try {
+            for ($i = 0; $i < $zip->numFiles; $i++) {
+                $stat = $zip->statIndex($i);
+                if ($stat === false) {
+                    continue;
+                }
+
+                $entryName = str_replace('\\', '/', (string) $stat['name']);
+                if ($entryName === '' || str_ends_with($entryName, '/')) {
+                    continue;
+                }
+
+                $destPath = $tempPath.DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, ltrim($entryName, '/'));
+                $parentDir = dirname($destPath);
+                if (is_file($parentDir) || (! is_dir($parentDir) && ! @mkdir($parentDir, 0775, true))) {
+                    throw ValidationException::withMessages([
+                        'zip_file' => ['The ZIP file could not be extracted. It may contain conflicting paths or be corrupt.'],
+                    ]);
+                }
+
+                $realParent = realpath($parentDir);
+                if ($realTempPath === false || $realParent === false || ($realParent !== $realTempPath && ! str_starts_with($realParent, $realTempPath.DIRECTORY_SEPARATOR))) {
+                    throw ValidationException::withMessages([
+                        'zip_file' => ['ZIP file contains invalid paths (path traversal risk).'],
+                    ]);
+                }
+
+                if (is_dir($destPath)) {
+                    throw ValidationException::withMessages([
+                        'zip_file' => ['The ZIP file could not be extracted. It may contain conflicting paths or be corrupt.'],
+                    ]);
+                }
+
+                $stream = $zip->getStream($stat['name']);
+                $out = null;
+                try {
+                    $out = $stream !== false ? @fopen($destPath, 'wb') : false;
+                    if ($stream === false || $out === false) {
+                        // A server path in the message would leak infrastructure detail and
+                        // tells the teacher nothing; a corrupt archive is the usual cause.
+                        throw ValidationException::withMessages([
+                            'zip_file' => ['The ZIP file could not be extracted. It may be corrupt — try re-creating the archive.'],
+                        ]);
+                    }
+
+                    while (! feof($stream)) {
+                        $chunk = fread($stream, 65536);
+                        if ($chunk === false) {
+                            throw ValidationException::withMessages([
+                                'zip_file' => ['The ZIP file could not be extracted. It may be corrupt — try re-creating the archive.'],
+                            ]);
+                        }
+                        $writtenBytes += strlen($chunk);
+                        if ($writtenBytes > $maxTotalSize) {
+                            throw ValidationException::withMessages(['zip_file' => ['ZIP file uncompressed size is too large.']]);
+                        }
+                        if ($chunk !== '') {
+                            fwrite($out, $chunk);
+                        }
+                    }
+                } finally {
+                    if (is_resource($stream)) {
+                        fclose($stream);
+                    }
+                    if (is_resource($out)) {
+                        fclose($out);
+                    }
+                }
+            }
+        } finally {
             $zip->close();
-
-            // A server path in the message would leak infrastructure detail and
-            // tells the teacher nothing; a corrupt archive is the usual cause.
-            throw ValidationException::withMessages([
-                'zip_file' => ['The ZIP file could not be extracted. It may be corrupt — try re-creating the archive.'],
-            ]);
         }
-        $zip->close();
 
         return $tempPath;
     }
@@ -193,9 +413,9 @@ class BulkQuestionImportService
 
     /**
      * @param  array<string, mixed>  $dataFile
-     * @return list<array<string, mixed>>
+     * @return array{items: list<array<string, mixed>>, meta: array<string, mixed>}
      */
-    private function parseZipDataFile(array $dataFile): array
+    private function parseZipDataFileWithMeta(array $dataFile, bool $allowPartial = false): array
     {
         $name = basename($dataFile['path']);
         $raw = file_get_contents($dataFile['path']);
@@ -229,11 +449,20 @@ class BulkQuestionImportService
                 ]);
             }
 
-            return $items;
+            $meta = [];
+            if (is_array($decoded)) {
+                foreach (['module', 'mode'] as $metaKey) {
+                    if (isset($decoded[$metaKey])) {
+                        $meta[$metaKey] = $decoded[$metaKey];
+                    }
+                }
+            }
+
+            return ['items' => $items, 'meta' => $meta];
         }
 
         try {
-            $items = $this->parseCsvToItems($raw);
+            $items = $this->parseCsvToItems($raw, false, $allowPartial);
         } catch (ValidationException $e) {
             // The CSV service reports against a `csv_file` field that does not
             // exist on the ZIP form, so its messages never reached the teacher.
@@ -251,7 +480,7 @@ class BulkQuestionImportService
             ]);
         }
 
-        return $items;
+        return ['items' => $items, 'meta' => []];
     }
 
     /**
@@ -292,29 +521,29 @@ class BulkQuestionImportService
 
     /**
      * Resolve every [Media:name.ext] placeholder against the files shipped in the
-     * ZIP, copying each one into public storage.
-     *
-     * An unresolved placeholder used to be a Log::warning and nothing else, so a
-     * package with a misspelled or missing image imported "successfully" and the
-     * student was shown the literal text `[Media:q05_graph.png]`. Unresolved
-     * references are now collected and reported per question.
+     * ZIP, storing either into public/media or temporary staged preview storage.
      *
      * @param  list<array<string, mixed>>  $items
-     * @param  int  $indexOffset  Position of this data file's first item in the merged list.
-     * @param  array<string, list<string>>  $problems  Collected by reference, keyed for ValidationException.
+     * @param  array<string, list<string>>  $problems
      * @return list<array<string, mixed>>
      */
-    private function processZipMedia(array $items, string $basePath, int $indexOffset, array &$problems): array
-    {
+    private function processZipMedia(
+        array $items,
+        string $basePath,
+        int $indexOffset,
+        array &$problems,
+        string $stageToken,
+        int $userId = 0
+    ): array {
         $validExtensions = ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp'];
+        $stagedMap = [];
 
-        $processString = function ($str, string $itemKey, string $fieldLabel) use ($basePath, $validExtensions, &$problems) {
-            if (! $str) {
+        $processString = function ($str, string $itemKey, string $fieldLabel) use ($basePath, $validExtensions, $stageToken, $userId, &$problems, &$stagedMap) {
+            if (! $str || ! is_string($str)) {
                 return $str;
             }
 
-            return preg_replace_callback('/\[Media:([^\]]+)\]/i', function ($matches) use ($basePath, $validExtensions, $itemKey, $fieldLabel, &$problems) {
-                // Prevent path traversal by extracting only the base name
+            return preg_replace_callback('/\[Media:([^\]]+)\]/i', function ($matches) use ($basePath, $validExtensions, $stageToken, $userId, $itemKey, $fieldLabel, &$problems, &$stagedMap) {
                 $filename = basename(trim($matches[1]));
                 $ext = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
 
@@ -376,6 +605,34 @@ class BulkQuestionImportService
 
                         return $matches[0];
                     }
+                    $blockedSvgTags = ['script', 'foreignobject', 'iframe', 'object', 'embed', 'animate', 'set', 'animatetransform', 'animatemotion', 'handler', 'meta'];
+                    $svgUnsafe = false;
+                    foreach ($dom->getElementsByTagName('*') as $el) {
+                        $tag = strtolower($el->localName ?: $el->nodeName);
+                        if (in_array($tag, $blockedSvgTags, true)) {
+                            $svgUnsafe = true;
+                            break;
+                        }
+                        foreach ($el->attributes as $attr) {
+                            $attrName = strtolower($attr->localName ?: $attr->nodeName);
+                            if (str_starts_with($attrName, 'on')) {
+                                $svgUnsafe = true;
+                                break 2;
+                            }
+                            if (in_array($attrName, ['href', 'src'], true)) {
+                                $cleanVal = strtolower((string) preg_replace('/[\x00-\x20]+/', '', (string) $attr->nodeValue));
+                                if (str_starts_with($cleanVal, 'javascript:') || str_starts_with($cleanVal, 'vbscript:') || str_starts_with($cleanVal, 'data:')) {
+                                    $svgUnsafe = true;
+                                    break 2;
+                                }
+                            }
+                        }
+                    }
+                    if ($svgUnsafe) {
+                        $problems[$itemKey][] = sprintf('%s: SVG "%s" contains unsafe scripts or event handlers.', $fieldLabel, $filename);
+
+                        return $matches[0];
+                    }
                     $canonicalExt = 'svg';
                 } else {
                     $finfo = new \finfo(FILEINFO_MIME_TYPE);
@@ -394,59 +651,161 @@ class BulkQuestionImportService
                     $canonicalExt = $ext === 'jpeg' ? 'jpg' : $ext;
                 }
 
-                $newName = Str::random(20) . '.' . $canonicalExt;
-
-                // Ensure directory exists in storage/app/public/media
-                if (! Storage::disk('public')->exists('media')) {
-                    Storage::disk('public')->makeDirectory('media');
+                if (! isset($stagedMap[$foundSrc])) {
+                    $newName = Str::random(20).'.'.$canonicalExt;
+                    $stageDir = self::STAGED_PREVIEW_ROOT."/{$userId}/{$stageToken}";
+                    Storage::makeDirectory($stageDir);
+                    Storage::put("{$stageDir}/{$newName}", $content);
+                    $stagedMap[$foundSrc] = "/admin/questions/zip-preview-media/{$stageToken}/{$newName}";
                 }
 
-                Storage::disk('public')->put('media/' . $newName, $content);
-
-                return "![](/media/{$newName})";
+                return "![]({$stagedMap[$foundSrc]})";
             }, $str);
         };
 
-        foreach ($items as $index => &$item) {
+        foreach ($items as $index => $item) {
             $itemKey = 'items.' . ($indexOffset + $index) . '.media';
             $label = 'Question ' . ($indexOffset + $index + 1);
+            $items[$index] = $this->mapItemTextFields(
+                $item,
+                fn (string $text, string $fieldLabel): string => (string) $processString($text, $itemKey, "{$label} {$fieldLabel}")
+            );
+        }
 
-            $item['stem'] = $processString($item['stem'] ?? '', $itemKey, "{$label} stem");
+        return $items;
+    }
 
-            if (isset($item['passage'])) {
-                if (is_string($item['passage'])) {
-                    $item['passage'] = $processString($item['passage'], $itemKey, "{$label} passage");
-                } elseif (isset($item['passage']['content'])) {
-                    $item['passage']['content'] = $processString($item['passage']['content'], $itemKey, "{$label} passage");
-                }
+    /**
+     * Apply a string transform across every authored text field on an import item.
+     *
+     * @param  array<string, mixed>  $item
+     * @param  callable(string, string): string  $transform
+     * @return array<string, mixed>
+     */
+    private function mapItemTextFields(array $item, callable $transform): array
+    {
+        if (isset($item['stem']) && is_string($item['stem'])) {
+            $item['stem'] = $transform($item['stem'], 'stem');
+        }
+
+        if (isset($item['passage'])) {
+            if (is_string($item['passage'])) {
+                $item['passage'] = $transform($item['passage'], 'passage');
+            } elseif (is_array($item['passage']) && isset($item['passage']['content']) && is_string($item['passage']['content'])) {
+                $item['passage']['content'] = $transform($item['passage']['content'], 'passage');
             }
+        }
 
-            if (isset($item['explanation'])) {
-                $item['explanation'] = $processString($item['explanation'], $itemKey, "{$label} explanation");
+        foreach (['explanation', 'rationale_a', 'rationale_b', 'rationale_c', 'rationale_d', 'strategy_tip', 'common_mistakes', 'spr_hint'] as $field) {
+            if (isset($item[$field]) && is_string($item[$field])) {
+                $item[$field] = $transform($item[$field], $field);
             }
+        }
 
-            if (isset($item['choices']) && is_array($item['choices'])) {
-                foreach ($item['choices'] as $choiceKey => &$choice) {
-                    $choiceLabel = is_array($choice) ? ($choice['label'] ?? $choiceKey) : $choiceKey;
-
-                    if (is_array($choice) && isset($choice['content'])) {
-                        $choice['content'] = $processString($choice['content'], $itemKey, "{$label} choice {$choiceLabel}");
-                    } elseif (is_string($choice)) {
-                        $choice = $processString($choice, $itemKey, "{$label} choice {$choiceLabel}");
-                    }
-                }
-                unset($choice);
-            }
-
-            foreach (['rationale_a', 'rationale_b', 'rationale_c', 'rationale_d'] as $rat) {
-                if (isset($item[$rat])) {
-                    $item[$rat] = $processString($item[$rat], $itemKey, "{$label} {$rat}");
+        if (isset($item['choices']) && is_array($item['choices'])) {
+            foreach ($item['choices'] as $choiceKey => $choice) {
+                $choiceLabel = is_array($choice) ? (string) ($choice['label'] ?? $choiceKey) : (string) $choiceKey;
+                if (is_array($choice) && isset($choice['content']) && is_string($choice['content'])) {
+                    $item['choices'][$choiceKey]['content'] = $transform($choice['content'], "choice {$choiceLabel}");
+                } elseif (is_string($choice)) {
+                    $item['choices'][$choiceKey] = $transform($choice, "choice {$choiceLabel}");
                 }
             }
         }
-        unset($item);
 
-        return $items;
+        return $item;
+    }
+
+    /**
+     * Promote temporary staged ZIP preview images into storage/app/public/media on final confirm.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array{0: array<string, mixed>, 1: list<string>, 2: list<string>}
+     */
+    private function promoteStagedPreviewMedia(array $payload): array
+    {
+        $userId = (int) (auth()->id() ?? 0);
+        $promotedMap = [];
+        $promotedFiles = [];
+        $tokensUsed = [];
+        if (! empty($payload['preview_token']) && is_string($payload['preview_token'])) {
+            $tokensUsed[$payload['preview_token']] = true;
+        }
+
+        $rewrite = function (mixed $value) use ($userId, &$promotedMap, &$promotedFiles, &$tokensUsed): mixed {
+            if (! is_string($value) || $value === '' || ! str_contains($value, '/admin/questions/zip-preview-media/')) {
+                return $value;
+            }
+
+            return preg_replace_callback(
+                '/\/admin\/questions\/zip-preview-media\/([A-Za-z0-9_-]{8,64})\/([A-Za-z0-9._-]+)/',
+                function (array $m) use ($userId, &$promotedMap, &$promotedFiles, &$tokensUsed): string {
+                    $token = $m[1];
+                    $filename = $m[2];
+                    $key = $token.'/'.$filename;
+                    $tokensUsed[$token] = true;
+
+                    if (! isset($promotedMap[$key])) {
+                        $srcPath = $this->resolveStagedPreviewMediaPath($userId, $token, $filename);
+                        if ($srcPath === null || ! is_file($srcPath)) {
+                            throw ValidationException::withMessages([
+                                'preview_token' => ['Staged ZIP preview media expired or is unavailable. Please re-preview the ZIP file before importing.'],
+                            ]);
+                        }
+                        $ext = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
+                        $newName = Str::random(20).($ext !== '' ? '.'.$ext : '');
+                        if (! Storage::disk('public')->exists('media')) {
+                            Storage::disk('public')->makeDirectory('media');
+                        }
+                        $bytes = file_get_contents($srcPath);
+                        if ($bytes === false) {
+                            throw ValidationException::withMessages([
+                                'preview_token' => ['Staged ZIP preview media could not be read. Please re-preview the ZIP file before importing.'],
+                            ]);
+                        }
+                        $relMediaPath = 'media/'.$newName;
+                        Storage::disk('public')->put($relMediaPath, $bytes);
+                        $promotedFiles[] = $relMediaPath;
+                        $promotedMap[$key] = '/media/'.$newName;
+                    }
+
+                    return $promotedMap[$key];
+                },
+                $value
+            );
+        };
+
+        $items = (array) ($payload['items'] ?? []);
+        try {
+            foreach ($items as $i => $item) {
+                if (! is_array($item)) {
+                    continue;
+                }
+                $items[$i] = $this->mapItemTextFields(
+                    $item,
+                    fn (string $text): string => (string) $rewrite($text)
+                );
+            }
+        } catch (\Throwable $e) {
+            foreach ($promotedFiles as $relPath) {
+                Storage::disk('public')->delete($relPath);
+            }
+            throw $e;
+        }
+        $payload['items'] = $items;
+
+        return [$payload, array_keys($tokensUsed), $promotedFiles];
+    }
+
+    /** @param list<string> $tokens */
+    private function cleanupPreviewTokens(array $tokens): void
+    {
+        $userId = (int) (auth()->id() ?? 0);
+        foreach ($tokens as $token) {
+            if (preg_match('/\A[A-Za-z0-9_-]{8,64}\z/', $token)) {
+                Storage::deleteDirectory(self::STAGED_PREVIEW_ROOT."/{$userId}/{$token}");
+            }
+        }
     }
 
     /**
@@ -469,9 +828,24 @@ class BulkQuestionImportService
             $payload = $request->all();
         }
 
-        // Ensure keys exist from request if not in payload
-        foreach (['module_id', 'start_position'] as $key) {
-            if ($request->filled($key)) $payload[$key] = $request->input($key);
+        // Preserve explicit request controls over file wrapper metadata.
+        foreach ([
+            'module_id', 'start_position', 'mode', 'test_id',
+            'create_new_test', 'new_test_title', 'new_test_type',
+            'section_type', 'module_number', 'difficulty_level', 'preview_token',
+            'check_capacity', 'confirm_over_limit',
+        ] as $key) {
+            if ($request->filled($key) || $request->has($key)) {
+                $payload[$key] = $request->input($key);
+            }
+        }
+
+        if ($request->filled('module_id') && ! $request->filled('test_id') && ! $request->boolean('create_new_test')) {
+            unset($payload['test_id'], $payload['create_new_test'], $payload['new_test_title'], $payload['new_test_type']);
+        } elseif ($request->boolean('create_new_test')) {
+            unset($payload['module_id'], $payload['test_id']);
+        } elseif ($request->filled('test_id')) {
+            unset($payload['module_id'], $payload['create_new_test']);
         }
 
         return $this->buildPayloadFromArray($payload);
@@ -485,38 +859,25 @@ class BulkQuestionImportService
      */
     public function buildPayloadFromArray(array $payload): array
     {
-        // Auto-detect items wrapper if user sent raw list or single item
         if (isset($payload['stem']) && ! isset($payload['items'])) {
             $payload = ['items' => [$payload]];
-        } elseif (array_is_list($payload) && isset($payload[0]['stem'])) {
+        } elseif (array_is_list($payload) && isset($payload[0]) && is_array($payload[0])) {
             $payload = ['items' => $payload];
         }
 
-        // Map "module" string to module_id if missing
-        if (empty($payload['module_id']) && ! empty($payload['items'])) {
-            $first = $payload['items'][0];
-            $moduleName = $first['module'] ?? ($payload['module'] ?? null);
-            
-            if ($moduleName && is_string($moduleName)) {
-                // Format: "Reading and Writing: Module 1"
-                $parts = explode(':', $moduleName);
-                $sectionNameRaw = strtolower(trim($parts[0]));
-                
-                // Manual mapping to match DB types
-                $sectionType = match($sectionNameRaw) {
-                    'reading and writing', 'reading & writing', 'r&w' => 'reading_writing',
-                    'math' => 'math',
-                    default => Str::snake($sectionNameRaw)
-                };
-
-                $moduleNum = preg_replace('/[^0-9]/', '', $parts[1] ?? '1');
-                
-                $module = Module::whereHas('section', function($q) use ($sectionType) {
-                    $q->where('type', $sectionType);
-                })->where('module_number', $moduleNum)->first();
-
-                if ($module) {
-                    $payload['module_id'] = $module->id;
+        // Parse string module descriptors ("Reading and Writing: Module 1 (Hard)") into routing metadata without guessing DB IDs.
+        if (! empty($payload['items']) && is_array($payload['items'])) {
+            $defaultModuleStr = is_string($payload['module'] ?? null) ? $payload['module'] : null;
+            foreach ($payload['items'] as $idx => $item) {
+                if (! is_array($item)) {
+                    continue;
+                }
+                $desc = is_string($item['module'] ?? null) ? $item['module'] : $defaultModuleStr;
+                if ($desc !== null && $desc !== '' && empty($item['section_type'])) {
+                    $parsed = $this->parseModuleDescriptor($desc);
+                    if ($parsed !== null) {
+                        $payload['items'][$idx] = array_merge($parsed, $item);
+                    }
                 }
             }
         }
@@ -524,121 +885,300 @@ class BulkQuestionImportService
         return $payload;
     }
 
+    /** @return array{section_type: string, module_number: int, difficulty_level: string}|null */
+    private function parseModuleDescriptor(?string $descriptor): ?array
+    {
+        if ($descriptor === null || trim($descriptor) === '') {
+            return null;
+        }
+
+        $parts = explode(':', $descriptor, 2);
+        $sectionType = $this->normalizeSectionType($parts[0]);
+        if ($sectionType === null) {
+            return null;
+        }
+
+        $rest = strtolower($parts[1] ?? '');
+        $moduleNumber = 1;
+        if (preg_match('/(\d+)/', $rest, $m)) {
+            $moduleNumber = max(1, (int) $m[1]);
+        }
+
+        $difficultyLevel = Module::DIFFICULTY_STANDARD;
+        if (str_contains($rest, 'hard')) {
+            $difficultyLevel = Module::DIFFICULTY_HARD;
+        } elseif (str_contains($rest, 'easy')) {
+            $difficultyLevel = Module::DIFFICULTY_EASY;
+        }
+
+        return [
+            'section_type' => $sectionType,
+            'module_number' => $moduleNumber,
+            'difficulty_level' => $difficultyLevel,
+        ];
+    }
+
+    private function normalizeSectionType(?string $raw): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+
+        return match (strtolower(trim($raw))) {
+            'reading_writing', 'reading and writing', 'reading & writing', 'r&w', 'rw' => Section::TYPE_RW,
+            'math', 'mathematics' => Section::TYPE_MATH,
+            default => null,
+        };
+    }
+
     /**
-     * Validate and create questions.
+     * Validate and import questions into a module (or delegate to test-scope import).
      *
      * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
      */
     public function import(array $payload): array
     {
+        if (empty($payload['module_id']) && (! empty($payload['test_id']) || ! empty($payload['create_new_test']))) {
+            return $this->importForTest($payload);
+        }
+
+        $mode = $this->resolveMode($payload['mode'] ?? null);
         $validated = $this->validate($payload);
-        $module = Module::with('section.test')->findOrFail($validated['module_id']);
-        $test = $module->section?->test;
-        if ($test && $test->version_number !== null) {
-            throw ValidationException::withMessages(['module_id' => 'Published versions are immutable.']);
-        }
-        if ($test && $test->family && $test->family->is_published) {
-            throw ValidationException::withMessages(['module_id' => 'Unpublish the test before modifying its content.']);
-        }
-        $sectionType = $module->section?->type;
-
-        $createdIds = [];
-        $passagesCreated = 0;
-
-        DB::transaction(function () use ($validated, $module, $sectionType, &$createdIds, &$passagesCreated) {
-            $startPos = (int) ($validated['start_position'] ?? 1);
-            $itemCount = count($validated['items']);
-
-            // Auto-shift: move everything after startPos forward by itemCount
-            DB::table('module_questions')
-                ->where('module_id', $module->id)
-                ->where('position', '>=', $startPos)
-                ->increment('position', $itemCount);
-
-            $position = $startPos;
-            foreach ($validated['items'] as $index => $item) {
-                $passageId = $item['passage_id'] ?? null;
-                $fromInline = false;
-                $inline = $item['passage'] ?? null;
-                if (is_array($inline) && trim((string) ($inline['content'] ?? '')) !== '') {
-                    $passage = $this->createPassageFromBulkArray($inline);
-                    $passageId = $passage->id;
-                    $fromInline = true;
-                    $passagesCreated++;
-                }
-
-                if ($sectionType === 'reading_writing' && empty($passageId)) {
-                    throw ValidationException::withMessages([
-                        "items.$index.passage" => ['Question '.($index + 1).' has no passage. Every Reading & Writing question needs passage text (or a passage_id).'],
-                    ]);
-                }
-
-                $questionAttrs = [
-                    'passage_id' => $passageId,
-                    'paired_passage_id' => $item['paired_passage_id'] ?? null,
-                    'stem' => $item['stem'],
-                    'question_type' => $item['question_type'],
-                    'difficulty' => $item['difficulty'],
-                    'is_pretest' => (bool) ($item['is_pretest'] ?? false),
-                    'is_complete' => (bool) ($item['is_complete'] ?? true),
-                    'section_type' => $sectionType,
-                    'skill_domain' => $item['skill_domain'],
-                    'skill_subdomain' => $item['skill_subdomain'] ?? null,
-                    'expected_time' => isset($item['expected_time']) && is_numeric($item['expected_time']) ? (int) $item['expected_time'] : null,
-                    'spr_hint' => $item['spr_hint'] ?? null,
-                    'calculator_allowed' => (bool) ($item['calculator_allowed'] ?? true),
-                    'external_id' => $item['external_id'] ?? null,
-                    'created_by' => auth()->id(),
-                ];
-
-                $question = Question::create($questionAttrs);
-                $module->questions()->attach($question->id, ['position' => $position]);
-
-                if ($item['question_type'] === 'multiple_choice') {
-                    foreach ($item['choices'] as $ord => $choiceData) {
-                        AnswerChoice::create([
-                            'question_id' => $question->id,
-                            'label' => $choiceData['label'],
-                            'content' => $choiceData['content'],
-                            'is_correct' => (bool) ($choiceData['is_correct'] ?? false),
-                            'order' => (int) ($choiceData['order'] ?? ($ord + 1)),
-                        ]);
-                    }
-                } else {
-                    foreach ($item['spr_correct_answers'] as $answerText) {
-                        DB::table('spr_correct_answers')->insert([
-                            'question_id' => $question->id,
-                            'answer' => $answerText,
-                            'answer_type' => 'exact',
-                            'created_at' => now(),
-                        ]);
-                    }
-                }
-
-                if (! empty($item['explanation']) || ! empty($item['strategy_tip']) || ! empty($item['common_mistakes'])) {
-                    QuestionExplanation::create([
-                        'question_id' => $question->id,
-                        'explanation' => $item['explanation'] ?? '',
-                        'rationale_a' => $item['rationale_a'] ?? null,
-                        'rationale_b' => $item['rationale_b'] ?? null,
-                        'rationale_c' => $item['rationale_c'] ?? null,
-                        'rationale_d' => $item['rationale_d'] ?? null,
-                        'strategy_tip' => $item['strategy_tip'] ?? null,
-                        'common_mistakes' => $item['common_mistakes'] ?? null,
-                    ]);
-                }
-
-                $createdIds[] = $question->id;
-                $position++;
+        $module = Module::with(['section.test', 'sections.test'])->findOrFail($validated['module_id']);
+        foreach ($this->testManagement->attachedTestsForModule($module) as $attachedTest) {
+            if ($attachedTest->version_number !== null) {
+                throw ValidationException::withMessages(['module_id' => 'Published versions are immutable.']);
             }
-        });
-
-        if ($test) {
-            $test->update(['has_unpublished_changes' => true]);
+            if ($attachedTest->status === 'archived') {
+                throw ValidationException::withMessages(['module_id' => 'Archived tests cannot be edited directly.']);
+            }
         }
 
-        return ['question_ids' => $createdIds, 'passages_created' => $passagesCreated];
+        $currentCount = $module->questions()->count();
+        $projectedCount = $this->projectedModuleCount($currentCount, $validated['items'], $mode);
+        $warning = $this->testManagement->moduleCapacityWarning($module, $currentCount, $projectedCount);
+        $capacityWarnings = $warning !== null ? [$warning] : [];
+
+        if ($this->needsCapacityConfirmation($payload, $capacityWarnings)) {
+            return [
+                'requires_confirmation' => true,
+                'capacity_warnings' => $capacityWarnings,
+                'mode' => $mode,
+            ];
+        }
+
+        [$promotedPayload, $tokensToClean, $promotedFiles] = $this->promoteStagedPreviewMedia([
+            'items' => $validated['items'],
+            'preview_token' => $payload['preview_token'] ?? null,
+        ]);
+
+        $startPos = max(1, (int) ($validated['start_position'] ?? 1));
+        try {
+            $result = DB::transaction(fn (): array => $this->persistModuleItems($module, $promotedPayload['items'], $mode, $startPos));
+        } catch (\Throwable $e) {
+            foreach ($promotedFiles as $relPath) {
+                Storage::disk('public')->delete($relPath);
+            }
+            throw $e;
+        }
+        $result['capacity_warnings'] = $capacityWarnings;
+
+        $this->testManagement->markModuleTestDirty($module);
+        $this->cleanupPreviewTokens($tokensToClean);
+
+        return $result;
+    }
+
+    /**
+     * Whole-test import or re-import: routes items by (section_type, module_number, difficulty_level),
+     * auto-creating missing draft sections/modules when targeting a draft or new test.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    public function importForTest(array $payload): array
+    {
+        $mode = $this->resolveMode($payload['mode'] ?? null);
+        $startPos = max(1, (int) ($payload['start_position'] ?? 1));
+        $rawItems = array_values((array) ($payload['items'] ?? []));
+
+        if ($rawItems === []) {
+            throw ValidationException::withMessages(['items' => ['No questions found to import.']]);
+        }
+
+        $createNew = filter_var($payload['create_new_test'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $test = null;
+        if (! $createNew) {
+            if (empty($payload['test_id'])) {
+                throw ValidationException::withMessages(['test_id' => ['Select a target test or create a new draft test.']]);
+            }
+            $test = Test::with('sections.modules')->findOrFail((int) $payload['test_id']);
+            if ($test->version_number !== null) {
+                throw ValidationException::withMessages(['test_id' => ['Published versions are immutable.']]);
+            }
+            if ($test->status === 'archived') {
+                throw ValidationException::withMessages(['test_id' => ['Archived tests cannot be edited directly.']]);
+            }
+        } else {
+            $title = trim((string) ($payload['new_test_title'] ?? ''));
+            if ($title === '') {
+                throw ValidationException::withMessages(['new_test_title' => ['Enter a title for the new draft test.']]);
+            }
+        }
+
+        $grouped = $this->groupItemsByModuleDescriptor($rawItems, $payload, false);
+        $bucketPlans = $this->prepareWholeTestBuckets($test, $grouped['groups'], $mode, false);
+        $capacityWarnings = $bucketPlans['capacity_warnings'];
+
+        if ($this->needsCapacityConfirmation($payload, $capacityWarnings)) {
+            return [
+                'requires_confirmation' => true,
+                'capacity_warnings' => $capacityWarnings,
+                'mode' => $mode,
+            ];
+        }
+
+        [$payload, $tokensToClean, $promotedFiles] = $this->promoteStagedPreviewMedia($payload);
+        $grouped = $this->groupItemsByModuleDescriptor(array_values((array) ($payload['items'] ?? [])), $payload, false);
+        $groups = $grouped['groups'];
+
+        $summary = [
+            'test_id' => null,
+            'question_ids' => [],
+            'created_ids' => [],
+            'updated_ids' => [],
+            'removed_ids' => [],
+            'passages_created' => 0,
+            'modules_touched' => 0,
+            'capacity_warnings' => $capacityWarnings,
+        ];
+
+        try {
+            DB::transaction(function () use ($createNew, $payload, $test, $groups, $mode, $startPos, &$summary): void {
+                if ($createNew) {
+                    $draftTitle = trim((string) $payload['new_test_title']);
+                    $draftType = (string) ($payload['new_test_type'] ?? 'full_length');
+                    if (in_array($draftType, [Test::TYPE_SECTION_ONLY, Test::TYPE_CUSTOM], true)) {
+                        $test = Test::create([
+                            'title' => $draftTitle,
+                            'test_type' => $draftType,
+                            'status' => 'draft',
+                            'is_public' => false,
+                            'created_by' => auth()->id(),
+                        ]);
+                        $this->testManagement->ensureFamilyForTest($test);
+                    } else {
+                        $test = $this->testManagement->generateFullSatStructure($draftTitle, $draftType, auth()->id());
+                    }
+                    $test->load('sections.modules');
+                }
+
+                /** @var Test $targetTest */
+                $targetTest = $test;
+                $summary['test_id'] = $targetTest->id;
+
+                foreach ($groups as $group) {
+                    $module = $this->findOrCreateModuleInTest(
+                        $targetTest,
+                        $group['section_type'],
+                        $group['module_number'],
+                        $group['difficulty_level']
+                    );
+
+                    $prepared = $this->prepareModuleItems($module, $group['items'], $mode, $group['indexes'], false);
+                    $res = $this->persistModuleItems($module, $prepared['items'], $mode, $startPos);
+
+                    $summary['question_ids'] = array_merge($summary['question_ids'], $res['question_ids']);
+                    $summary['created_ids'] = array_merge($summary['created_ids'], $res['created_ids']);
+                    $summary['updated_ids'] = array_merge($summary['updated_ids'], $res['updated_ids']);
+                    $summary['removed_ids'] = array_merge($summary['removed_ids'], $res['removed_ids']);
+                    $summary['passages_created'] += (int) $res['passages_created'];
+                    $summary['modules_touched']++;
+                }
+
+                $targetTest->refreshTotalDuration();
+                $this->testManagement->markDraftDirty($targetTest);
+            });
+        } catch (\Throwable $e) {
+            foreach ($promotedFiles as $relPath) {
+                Storage::disk('public')->delete($relPath);
+            }
+            throw $e;
+        }
+
+        $this->cleanupPreviewTokens($tokensToClean);
+
+        return $summary;
+    }
+
+    /**
+     * Unified non-destructive preview for module or whole-test scope across JSON, CSV, and ZIP.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    public function preview(array $payload): array
+    {
+        $payload = $this->buildPayloadFromArray($payload);
+        $mode = $this->resolveMode($payload['mode'] ?? null);
+        $rawItems = array_values((array) ($payload['items'] ?? []));
+
+        if ($rawItems === []) {
+            throw ValidationException::withMessages(['items' => ['No questions found to preview.']]);
+        }
+
+        $isTestScope = ! empty($payload['test_id']) || filter_var($payload['create_new_test'] ?? false, FILTER_VALIDATE_BOOLEAN);
+
+        if (! $isTestScope) {
+            if (empty($payload['module_id'])) {
+                throw ValidationException::withMessages(['module_id' => ['Choose a destination module before previewing.']]);
+            }
+            $module = Module::with(['section', 'sections'])->findOrFail((int) $payload['module_id']);
+            $indexes = array_keys($rawItems);
+            $prepared = $this->prepareModuleItems($module, $rawItems, $mode, $indexes, true);
+            $currentCount = $module->questions()->count();
+            $projected = $this->projectedModuleCount($currentCount, $prepared['items'], $mode);
+            $warning = $this->testManagement->moduleCapacityWarning($module, $currentCount, $projected);
+            $capacityWarnings = $warning !== null ? [$warning] : [];
+
+            return [
+                'target_scope' => 'module',
+                'module_id' => $module->id,
+                'test_id' => null,
+                'mode' => $mode,
+                'preview_token' => $payload['preview_token'] ?? null,
+                'items' => $prepared['items'],
+                'summary' => $this->buildPreviewSummary($prepared['items'], $prepared['remove_count'], $capacityWarnings),
+            ];
+        }
+
+        $createNew = filter_var($payload['create_new_test'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $test = null;
+        if (! $createNew && ! empty($payload['test_id'])) {
+            $test = Test::with('sections.modules')->findOrFail((int) $payload['test_id']);
+        }
+
+        $itemsOut = array_fill(0, count($rawItems), []);
+        $grouped = $this->groupItemsByModuleDescriptor($rawItems, $payload, true);
+        foreach ($grouped['invalid_items'] as $idx => $invalidItem) {
+            $itemsOut[$idx] = $invalidItem;
+        }
+
+        $bucketPlans = $this->prepareWholeTestBuckets($test, $grouped['groups'], $mode, true);
+        foreach ($bucketPlans['items_out'] as $globalIdx => $itemResult) {
+            $itemsOut[$globalIdx] = $itemResult;
+        }
+
+        return [
+            'target_scope' => 'test',
+            'module_id' => null,
+            'test_id' => $test?->id,
+            'mode' => $mode,
+            'preview_token' => $payload['preview_token'] ?? null,
+            'items' => $itemsOut,
+            'summary' => $this->buildPreviewSummary($itemsOut, $bucketPlans['remove_count'], $bucketPlans['capacity_warnings']),
+        ];
     }
 
     /**
@@ -647,53 +1187,481 @@ class BulkQuestionImportService
      */
     public function validate(array $payload): array
     {
-        $payload = $this->normalizePassageStringsInItems($payload);
-        $validator = Validator::make(
+        $payload = $this->buildPayloadFromArray($payload);
+        $mode = $this->resolveMode($payload['mode'] ?? null);
+
+        Validator::make(
             $payload,
-            $this->bulkItemValidationRules(),
+            [
+                'module_id' => 'required|exists:modules,id',
+                'start_position' => 'nullable|integer|min:1',
+                'mode' => 'nullable|in:insert,upsert,replace',
+                'items' => 'required|array|min:1',
+            ],
             $this->bulkItemValidationMessages(),
             $this->bulkItemAttributeNames($payload)
-        );
-        $validated = $validator->validate();
+        )->validate();
 
-        $module = Module::with('section')->findOrFail($validated['module_id']);
-        $sectionType = $module->section?->type;
+        $module = Module::with(['section', 'sections'])->findOrFail((int) $payload['module_id']);
+        $rawItems = array_values((array) $payload['items']);
+        $prepared = $this->prepareModuleItems($module, $rawItems, $mode, array_keys($rawItems), false);
 
+        return [
+            'module_id' => $module->id,
+            'start_position' => isset($payload['start_position']) ? (int) $payload['start_position'] : 1,
+            'mode' => $mode,
+            'items' => $prepared['items'],
+        ];
+    }
+
+    private function resolveMode(mixed $mode): string
+    {
+        return in_array($mode, ['insert', 'upsert', 'replace'], true) ? (string) $mode : 'insert';
+    }
+
+    private function normalizeDifficultyLevel(mixed $level): string
+    {
+        $val = strtolower(trim((string) $level));
+
+        return in_array($val, [Module::DIFFICULTY_STANDARD, Module::DIFFICULTY_EASY, Module::DIFFICULTY_HARD], true)
+            ? $val
+            : Module::DIFFICULTY_STANDARD;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $preparedItems
+     */
+    private function projectedModuleCount(int $currentCount, array $preparedItems, string $mode): int
+    {
+        if ($mode === 'replace') {
+            return count($preparedItems);
+        }
+
+        if ($mode === 'upsert') {
+            $newCount = count(array_filter(
+                $preparedItems,
+                fn (array $it): bool => ($it['import_action'] ?? 'create') !== 'update'
+            ));
+
+            return $currentCount + $newCount;
+        }
+
+        return $currentCount + count($preparedItems);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @param  list<array{module_id: ?int, label: string, current_count: int, projected_count: int, limit: int, excess: int}>  $warnings
+     */
+    private function needsCapacityConfirmation(array $payload, array $warnings): bool
+    {
+        return $warnings !== []
+            && filter_var($payload['check_capacity'] ?? false, FILTER_VALIDATE_BOOLEAN)
+            && ! filter_var($payload['confirm_over_limit'] ?? false, FILTER_VALIDATE_BOOLEAN);
+    }
+
+    /**
+     * @param  array<string, array{section_type: string, module_number: int, difficulty_level: string, items: list<array<string, mixed>>, indexes: list<int>}>  $groups
+     * @return array{items_out: array<int, array<string, mixed>>, remove_count: int, capacity_warnings: list<array{module_id: ?int, label: string, current_count: int, projected_count: int, limit: int, excess: int}>}
+     */
+    private function prepareWholeTestBuckets(?Test $test, array $groups, string $mode, bool $collectAllErrors): array
+    {
+        $itemsOut = [];
+        $removeCount = 0;
+        $capacityWarnings = [];
+
+        foreach ($groups as $bucket) {
+            $existingModule = $test
+                ? $this->findModuleInTest($test, $bucket['section_type'], $bucket['module_number'], $bucket['difficulty_level'])
+                : null;
+            $prepared = $this->prepareModuleItems(
+                $existingModule,
+                $bucket['items'],
+                $mode,
+                $bucket['indexes'],
+                $collectAllErrors,
+                $bucket['section_type']
+            );
+            $removeCount += $prepared['remove_count'];
+
+            $currentCount = $existingModule ? $existingModule->questions()->count() : 0;
+            $projected = $this->projectedModuleCount($currentCount, $prepared['items'], $mode);
+            $warning = $existingModule
+                ? $this->testManagement->moduleCapacityWarning($existingModule, $currentCount, $projected)
+                : $this->testManagement->descriptorCapacityWarning(
+                    $bucket['section_type'],
+                    $bucket['module_number'],
+                    $bucket['difficulty_level'],
+                    $projected
+                );
+            if ($warning !== null) {
+                $capacityWarnings[] = $warning;
+            }
+
+            foreach ($prepared['items'] as $localIdx => $itemResult) {
+                $itemsOut[$bucket['indexes'][$localIdx]] = $itemResult;
+            }
+        }
+
+        return [
+            'items_out' => $itemsOut,
+            'remove_count' => $removeCount,
+            'capacity_warnings' => $capacityWarnings,
+        ];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $items
+     * @param  list<array{module_id: ?int, label: string, current_count: int, projected_count: int, limit: int, excess: int}>  $capacityWarnings
+     * @return array{create_count: int, update_count: int, remove_count: int, error_count: int, total_count: int, capacity_warnings: list<array{module_id: ?int, label: string, current_count: int, projected_count: int, limit: int, excess: int}>}
+     */
+    private function buildPreviewSummary(array $items, int $removeCount, array $capacityWarnings = []): array
+    {
+        $create = 0;
+        $update = 0;
+        $errors = 0;
+        foreach ($items as $item) {
+            if (($item['import_action'] ?? 'create') === 'update') {
+                $update++;
+            } else {
+                $create++;
+            }
+            if (! empty($item['errors'])) {
+                $errors++;
+            }
+        }
+
+        return [
+            'create_count' => $create,
+            'update_count' => $update,
+            'remove_count' => $removeCount,
+            'error_count' => $errors,
+            'total_count' => count($items),
+            'capacity_warnings' => $capacityWarnings,
+        ];
+    }
+
+    /**
+     * @param  array<int, mixed>  $rawItems
+     * @param  array<string, mixed>  $payload
+     * @return array{groups: array<string, array{section_type: string, module_number: int, difficulty_level: string, items: list<array<string, mixed>>, indexes: list<int>}>, invalid_items: array<int, array<string, mixed>>}
+     */
+    private function groupItemsByModuleDescriptor(array $rawItems, array $payload, bool $collectErrors = false): array
+    {
+        $groups = [];
+        $errors = [];
+        $invalidItems = [];
+        $allowPartial = $this->resolveMode($payload['mode'] ?? null) !== 'insert';
+
+        foreach ($rawItems as $idx => $item) {
+            if (! is_array($item)) {
+                $msg = 'Question '.($idx + 1).' must be an object.';
+                if ($collectErrors) {
+                    $invalidItems[$idx] = [
+                        'import_action' => 'create',
+                        'matched_question_id' => null,
+                        'errors' => [$msg],
+                    ];
+                } else {
+                    $errors["items.{$idx}"] = [$msg];
+                }
+                continue;
+            }
+            $secType = $this->normalizeSectionType((string) ($item['section_type'] ?? ($payload['section_type'] ?? '')));
+            if ($secType === null) {
+                $msg = 'Question '.($idx + 1).': section_type ("reading_writing" or "math") is required for whole-test import.';
+                if ($collectErrors) {
+                    $normalized = $this->normalizeSingleItem($item, $allowPartial);
+                    $normalized['import_action'] = 'create';
+                    $normalized['matched_question_id'] = null;
+                    $normalized['errors'] = [$msg];
+                    $invalidItems[$idx] = $normalized;
+                } else {
+                    $errors["items.{$idx}.section_type"] = [$msg];
+                }
+                continue;
+            }
+            $modNum = max(1, (int) ($item['module_number'] ?? ($payload['module_number'] ?? 1)));
+            $diffLevel = $this->normalizeDifficultyLevel($item['difficulty_level'] ?? ($payload['difficulty_level'] ?? Module::DIFFICULTY_STANDARD));
+            $key = "{$secType}|{$modNum}|{$diffLevel}";
+            if (! isset($groups[$key])) {
+                $groups[$key] = [
+                    'section_type' => $secType,
+                    'module_number' => $modNum,
+                    'difficulty_level' => $diffLevel,
+                    'items' => [],
+                    'indexes' => [],
+                ];
+            }
+            $item['section_type'] = $secType;
+            $item['module_number'] = $modNum;
+            $item['difficulty_level'] = $diffLevel;
+            $groups[$key]['items'][] = $item;
+            $groups[$key]['indexes'][] = $idx;
+        }
+
+        if (! $collectErrors && $errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+
+        return ['groups' => $groups, 'invalid_items' => $invalidItems];
+    }
+
+    private function findModuleInTest(Test $test, string $sectionType, int $moduleNumber, string $difficultyLevel): ?Module
+    {
+        foreach ($test->sections as $section) {
+            if ($section->type !== $sectionType) {
+                continue;
+            }
+            foreach ($section->modules as $module) {
+                if ((int) $module->module_number === $moduleNumber && $module->difficulty_level === $difficultyLevel) {
+                    return $module;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function findOrCreateModuleInTest(Test $test, string $sectionType, int $moduleNumber, string $difficultyLevel): Module
+    {
+        $existing = $this->findModuleInTest($test, $sectionType, $moduleNumber, $difficultyLevel);
+        if ($existing !== null) {
+            return $existing;
+        }
+
+        $section = $test->sections->firstWhere('type', $sectionType);
+        if (! $section) {
+            $section = Section::create([
+                'test_id' => $test->id,
+                'type' => $sectionType,
+                'name' => $sectionType === Section::TYPE_RW ? 'Reading and Writing' : 'Math',
+                'order' => $sectionType === Section::TYPE_RW ? 1 : 2,
+                'created_by' => auth()->id(),
+                'is_public' => false,
+            ]);
+            $test->sections->push($section);
+        }
+
+        $isRw = $sectionType === Section::TYPE_RW;
+        $order = ($moduleNumber === 1) ? 1 : (($difficultyLevel === Module::DIFFICULTY_EASY) ? 2 : 3);
+        $module = Module::create([
+            'section_id' => $section->id,
+            'module_number' => $moduleNumber,
+            'difficulty_level' => $difficultyLevel,
+            'duration_minutes' => $isRw ? Module::RW_DURATION : Module::MATH_DURATION,
+            'total_questions' => $isRw ? Module::RW_QUESTIONS : Module::MATH_QUESTIONS,
+            'key' => strtoupper(substr($sectionType, 0, 2)).'_M'.$moduleNumber.'_'.strtoupper($difficultyLevel).'_'.strtoupper(Str::random(6)),
+            'order' => $order,
+            'created_by' => auth()->id(),
+            'is_public' => false,
+        ]);
+        $module->sections()->syncWithoutDetaching([$section->id]);
+        $module->setRelation('section', $section);
+        $section->setRelation('modules', $section->modules->push($module));
+
+        return $module;
+    }
+
+    /**
+     * Match, merge, and validate items for one target module (or preview module placeholder).
+     *
+     * @param  array<int, mixed>  $rawItems
+     * @param  list<int>  $globalIndexes
+     * @return array{items: list<array<string, mixed>>, remove_count: int}
+     */
+    private function prepareModuleItems(
+        ?Module $module,
+        array $rawItems,
+        string $mode,
+        array $globalIndexes,
+        bool $collectAllErrors,
+        ?string $fallbackSectionType = null
+    ): array {
+        $sectionType = $module !== null
+            ? ($this->testManagement->resolveModuleSection($module)->type ?? $fallbackSectionType)
+            : $fallbackSectionType;
+        $isPatchMode = $mode !== 'insert';
+
+        $byId = [];
+        $byExternalId = [];
+        $byPosition = [];
+        $totalExisting = 0;
+
+        if ($module !== null && $isPatchMode) {
+            $existingQuestions = $module->questions()
+                ->with(['passage', 'answerChoices', 'sprCorrectAnswers', 'explanation'])
+                ->orderBy('module_questions.position')
+                ->get();
+            $totalExisting = $existingQuestions->count();
+            foreach ($existingQuestions as $eq) {
+                $byId[(int) $eq->id] = $eq;
+                $ext = trim((string) ($eq->external_id ?? ''));
+                if ($ext !== '' && ! isset($byExternalId[$ext])) {
+                    $byExternalId[$ext] = $eq;
+                }
+                $pos = (int) ($eq->pivot->position ?? 0);
+                if ($pos > 0 && ! isset($byPosition[$pos])) {
+                    $byPosition[$pos] = $eq;
+                }
+            }
+        }
+
+        $seenMatchedIds = [];
         $usedPassageIds = [];
         $seenSignatures = [];
+        $allErrors = [];
+        $preparedItems = [];
 
-        foreach ($validated['items'] as $index => &$item) {
-            $path = 'items.'.$index;
+        foreach ($rawItems as $localIndex => $rawItem) {
+            $globalIndex = $globalIndexes[$localIndex] ?? $localIndex;
+            $path = 'items.'.$globalIndex;
+            $label = 'Question '.($globalIndex + 1);
+            $rowErrors = [];
 
-            if (! empty($item['section_type']) && $item['section_type'] !== $sectionType) {
-                throw ValidationException::withMessages([
-                    $path.'.section_type' => ["Question ".($index + 1)." section type ({$item['section_type']}) does not match module section type ({$sectionType})."],
-                ]);
+            $normalizedRaw = $this->normalizeSingleItem(is_array($rawItem) ? $rawItem : [], $isPatchMode);
+            $providedFields = array_keys($normalizedRaw);
+
+            $matched = null;
+            if ($module !== null && $isPatchMode) {
+                $rawQid = isset($normalizedRaw['question_id']) && is_numeric($normalizedRaw['question_id'])
+                    ? (int) $normalizedRaw['question_id']
+                    : null;
+                $rawExt = trim((string) ($normalizedRaw['external_id'] ?? ''));
+                $rawPosVal = $normalizedRaw['question_number'] ?? ($normalizedRaw['position'] ?? null);
+                $rawPos = (is_numeric($rawPosVal) && (int) $rawPosVal > 0) ? (int) $rawPosVal : null;
+
+                if ($rawQid !== null && $rawQid > 0) {
+                    if (isset($byId[$rawQid])) {
+                        $matched = $byId[$rawQid];
+                    } else {
+                        $msg = "{$label}: question #{$rawQid} does not belong to target module \"{$module->key}\".";
+                        $allErrors[$path.'.question_id'][] = $msg;
+                        $rowErrors[] = $msg;
+                    }
+                } elseif ($rawExt !== '' && isset($byExternalId[$rawExt])) {
+                    $matched = $byExternalId[$rawExt];
+                } elseif ($rawPos !== null && isset($byPosition[$rawPos])) {
+                    $matched = $byPosition[$rawPos];
+                }
+
+                if ($matched !== null) {
+                    if (isset($seenMatchedIds[$matched->id])) {
+                        $msg = "{$label}: question #{$matched->id} is matched by multiple rows in this import.";
+                        $allErrors[$path.'.question_id'][] = $msg;
+                        $rowErrors[] = $msg;
+                        $matched = null;
+                    } else {
+                        $seenMatchedIds[$matched->id] = true;
+                    }
+                }
             }
 
-            if ($item['question_type'] === 'student_produced_response' && $sectionType !== 'math') {
-                throw ValidationException::withMessages([
-                    $path.'.question_type' => ["Question ".($index + 1)." is a student-produced response, which is only allowed in Math modules."],
-                ]);
+            if ($matched !== null) {
+                $base = $this->questionToImportArray($matched);
+                $merged = $base;
+                foreach ($normalizedRaw as $k => $v) {
+                    if ($k === 'passage' && is_array($v)) {
+                        $merged['passage'] = array_merge((array) ($base['passage'] ?? []), $v);
+                    } elseif ($v !== null || in_array($k, ['skill_subdomain', 'external_id', 'expected_time', 'spr_hint', 'explanation', 'rationale_a', 'rationale_b', 'rationale_c', 'rationale_d', 'strategy_tip', 'common_mistakes'], true)) {
+                        $merged[$k] = $v;
+                    }
+                }
+                $effectiveType = $merged['question_type'] ?? Question::TYPE_MCQ;
+                if ($effectiveType === Question::TYPE_MCQ && empty($normalizedRaw['choices']) && (! empty($normalizedRaw['correct_choice']) || ! empty($normalizedRaw['correct_answer']))) {
+                    $ans = strtoupper(trim((string) ($normalizedRaw['correct_choice'] ?? $normalizedRaw['correct_answer'])));
+                    $merged['correct_choice'] = $ans;
+                    if (! empty($merged['choices']) && is_array($merged['choices'])) {
+                        foreach ($merged['choices'] as $ci => $ch) {
+                            $merged['choices'][$ci]['is_correct'] = (strtoupper(trim((string) ($ch['label'] ?? ''))) === $ans);
+                        }
+                    }
+                }
+                if ($effectiveType === Question::TYPE_SPR && ! isset($normalizedRaw['spr_correct_answers']) && isset($normalizedRaw['correct_answer'])) {
+                    $ans = $normalizedRaw['correct_answer'];
+                    $merged['spr_correct_answers'] = is_array($ans) ? $ans : [$ans];
+                    $providedFields[] = 'spr_correct_answers';
+                }
+                $item = $merged;
+            } else {
+                $item = $this->normalizeSingleItem(is_array($rawItem) ? $rawItem : [], false);
             }
 
-            $item['section_type'] = $sectionType;
+            // Preserve any ZIP media errors computed prior to row validation
+            if (! empty($rawItem['errors']) && is_array($rawItem['errors'])) {
+                foreach ($rawItem['errors'] as $preErr) {
+                    if (is_string($preErr) && $preErr !== '') {
+                        $rowErrors[] = $preErr;
+                    }
+                }
+            }
 
-            if ($sectionType === 'reading_writing') {
+            // Run schema field rules against this single item cleanly while keeping global item key
+            $singleValidator = Validator::make(
+                ['items' => [$globalIndex => $item]],
+                $this->singleItemRulesForIndex($globalIndex),
+                $this->bulkItemValidationMessages(),
+                $this->bulkItemAttributeNames(['items' => [$globalIndex => $item]])
+            );
+
+            if ($singleValidator->fails()) {
+                foreach ($singleValidator->errors()->messages() as $errKey => $messages) {
+                    foreach ($messages as $m) {
+                        $allErrors[$errKey][] = $m;
+                        $rowErrors[] = $m;
+                    }
+                }
+            } else {
+                $validatedItem = $singleValidator->validated()['items'][$globalIndex];
+                // Preserve extra keys parsed cleanly (like correct_choice, import metadata, irt)
+                $item = array_merge($item, $validatedItem);
+            }
+
+            if (! empty($item['section_type']) && $sectionType !== null && $item['section_type'] !== $sectionType) {
+                $msg = "{$label} section type ({$item['section_type']}) does not match module section type ({$sectionType}).";
+                $allErrors[$path.'.section_type'][] = $msg;
+                $rowErrors[] = $msg;
+            }
+
+            if (($item['question_type'] ?? null) === Question::TYPE_SPR && $sectionType !== null && $sectionType !== Section::TYPE_MATH) {
+                $msg = $sectionType === Section::TYPE_RW
+                    ? "{$label} is a student-produced response, but Reading & Writing modules only allow multiple choice."
+                    : "{$label} is a student-produced response, which is only allowed in Math modules.";
+                $allErrors[$path.'.question_type'][] = $msg;
+                $rowErrors[] = $msg;
+            }
+
+            if ($sectionType !== null) {
+                $item['section_type'] = $sectionType;
+            }
+
+            if ($sectionType === Section::TYPE_RW) {
                 $pId = $item['passage_id'] ?? null;
                 if ($pId) {
-                    if (in_array($pId, $usedPassageIds)) {
-                        throw ValidationException::withMessages([$path.'.passage_id' => ['Question '.($index + 1).' reuses passage #'.$pId.', which another question in this import already claims. Reading & Writing needs one passage per question.']]);
+                    if (in_array($pId, $usedPassageIds, true)) {
+                        $msg = "{$label} reuses passage #{$pId}, which another question in this import already claims. Reading & Writing needs one passage per question.";
+                        $allErrors[$path.'.passage_id'][] = $msg;
+                        $rowErrors[] = $msg;
                     }
                     $usedPassageIds[] = $pId;
 
-                    if (Question::where('passage_id', $pId)->exists()) {
-                        throw ValidationException::withMessages([$path.'.passage_id' => ['Question '.($index + 1).' points at passage #'.$pId.', which is already linked to an existing question. Reading & Writing needs one passage per question.']]);
+                    $ownedElsewhere = Question::where('passage_id', $pId)
+                        ->when($matched !== null, fn ($q) => $q->where('id', '!=', $matched->id))
+                        ->exists();
+                    if ($ownedElsewhere) {
+                        $msg = "{$label} points at passage #{$pId}, which is already linked to an existing question. Reading & Writing needs one passage per question.";
+                        $allErrors[$path.'.passage_id'][] = $msg;
+                        $rowErrors[] = $msg;
                     }
-                }
-
-                if ($item['question_type'] === 'student_produced_response') {
-                    throw ValidationException::withMessages([$path.'.question_type' => ['Question '.($index + 1).' is a student-produced response, but Reading & Writing modules only allow multiple choice.']]);
+                } elseif ($matched === null) {
+                    $inlineContent = is_array($item['passage'] ?? null)
+                        ? trim((string) ($item['passage']['content'] ?? ''))
+                        : (is_string($item['passage'] ?? null) ? trim((string) $item['passage']) : '');
+                    if ($inlineContent === '') {
+                        $msg = "{$label} has no passage. Every Reading & Writing question needs passage text (or a passage_id).";
+                        $allErrors[$path.'.passage'][] = $msg;
+                        $rowErrors[] = $msg;
+                    }
                 }
             }
 
@@ -703,19 +1671,29 @@ class BulkQuestionImportService
                 $item['is_complete'] = false;
             }
             if (empty($item['skill_domain'])) {
-                $item['skill_domain'] = $sectionType === 'math' ? 'algebra' : 'information_and_ideas';
+                $item['skill_domain'] = $sectionType === Section::TYPE_MATH ? 'algebra' : 'information_and_ideas';
                 $item['is_complete'] = false;
             }
-            if ($sectionType === 'reading_writing' && isset($item['passage']) && empty($item['passage']['genre'])) {
+            if ($sectionType === Section::TYPE_RW && isset($item['passage']) && is_array($item['passage']) && empty($item['passage']['genre'])) {
                 $item['passage']['genre'] = 'humanities';
-                // Genre missing usually doesn't mean incomplete but can set if you want
             }
 
-            $label = 'Question '.($index + 1);
-
-            $this->assertTaxonomyIsKnown($item, $path, $label, $sectionType);
-            $this->assertAnswerKeyIsUsable($item, $path, $label);
-            $this->assertContentIsImportable($item, $path, $label);
+            foreach ([
+                fn () => $this->assertTaxonomyIsKnown($item, $path, $label, $sectionType),
+                fn () => $this->assertAnswerKeyIsUsable($item, $path, $label),
+                fn () => $this->assertContentIsImportable($item, $path, $label),
+            ] as $check) {
+                try {
+                    $check();
+                } catch (ValidationException $ve) {
+                    foreach ($ve->errors() as $ek => $msgs) {
+                        foreach ($msgs as $m) {
+                            $allErrors[$ek][] = $m;
+                            $rowErrors[] = $m;
+                        }
+                    }
+                }
+            }
 
             $passageContent = '';
             if (isset($item['passage']) && is_array($item['passage'])) {
@@ -723,23 +1701,20 @@ class BulkQuestionImportService
             } elseif (isset($item['passage']) && is_string($item['passage'])) {
                 $passageContent = $item['passage'];
             }
-
             $choicesJson = isset($item['choices']) ? json_encode($item['choices']) : '';
-
             $itemSignature = md5(implode('|', [
-                preg_replace('/\s+/', ' ', trim((string) $item['stem'])),
+                preg_replace('/\s+/', ' ', trim((string) ($item['stem'] ?? ''))),
                 preg_replace('/\s+/', ' ', trim($passageContent)),
-                $choicesJson,
+                (string) $choicesJson,
             ]));
 
-            if (isset($seenSignatures[$itemSignature])) {
-                throw ValidationException::withMessages([
-                    $path.'.stem' => [$label.' is an exact duplicate of question '.($seenSignatures[$itemSignature] + 1).' in this import.'],
-                ]);
+            if (trim((string) ($item['stem'] ?? '')) !== '' && isset($seenSignatures[$itemSignature])) {
+                $msg = "{$label} is an exact duplicate of question ".($seenSignatures[$itemSignature] + 1).' in this import.';
+                $allErrors[$path.'.stem'][] = $msg;
+                $rowErrors[] = $msg;
             }
-            $seenSignatures[$itemSignature] = $index;
+            $seenSignatures[$itemSignature] = $globalIndex;
 
-            // Ensure explanation fields are carried over
             $item['explanation'] = $item['explanation'] ?? null;
             $item['rationale_a'] = $item['rationale_a'] ?? null;
             $item['rationale_b'] = $item['rationale_b'] ?? null;
@@ -747,9 +1722,411 @@ class BulkQuestionImportService
             $item['rationale_d'] = $item['rationale_d'] ?? null;
             $item['strategy_tip'] = $item['strategy_tip'] ?? null;
             $item['common_mistakes'] = $item['common_mistakes'] ?? null;
+            $item['matched_question_id'] = $matched?->id;
+            $item['import_action'] = $matched !== null ? 'update' : 'create';
+            $item['_provided_fields'] = array_values(array_unique($providedFields));
+
+            if ($collectAllErrors) {
+                $item['errors'] = array_values(array_unique($rowErrors));
+            }
+
+            $preparedItems[] = $item;
         }
 
-        return $validated;
+        if (! $collectAllErrors && $allErrors !== []) {
+            throw ValidationException::withMessages($allErrors);
+        }
+
+        $removeCount = ($mode === 'replace' && $module !== null)
+            ? max(0, $totalExisting - count($seenMatchedIds))
+            : 0;
+
+        return [
+            'items' => $preparedItems,
+            'remove_count' => $removeCount,
+        ];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $items
+     * @return array<string, mixed>
+     */
+    private function persistModuleItems(Module $module, array $items, string $mode, int $startPos): array
+    {
+        $sectionType = $this->testManagement->resolveModuleSection($module)?->type;
+        $createdIds = [];
+        $updatedIds = [];
+        $removedIds = [];
+        $touchedIds = [];
+        $orderedQuestionIds = [];
+        $passagesCreated = 0;
+
+        if ($mode === 'insert') {
+            $this->testManagement->shiftModulePositions($module->id, $startPos, count($items));
+        }
+
+        $existingMaxPos = (int) DB::table('module_questions')->where('module_id', $module->id)->max('position');
+        $nextAppendPos = $existingMaxPos + 1;
+        $tempReplacePos = $existingMaxPos + 1000;
+        $insertPos = $startPos;
+
+        foreach ($items as $index => $item) {
+            if (($item['import_action'] ?? 'create') === 'update' && ! empty($item['matched_question_id'])) {
+                $existing = Question::with(['passage', 'answerChoices', 'sprCorrectAnswers', 'explanation'])
+                    ->findOrFail((int) $item['matched_question_id']);
+
+                $provided = array_flip((array) ($item['_provided_fields'] ?? []));
+                $hasContentMutation = array_intersect_key($provided, array_flip([
+                    'stem', 'question_type', 'difficulty', 'skill_domain', 'skill_subdomain',
+                    'spr_hint', 'paired_passage_id', 'irt_a', 'irt_b', 'irt_c',
+                    'irt_calibration_status', 'is_pretest', 'calculator_allowed', 'expected_time',
+                    'passage', 'passage_id', 'choices', 'correct_choice', 'correct_answer',
+                    'spr_correct_answers', 'explanation', 'rationale_a', 'rationale_b',
+                    'rationale_c', 'rationale_d', 'strategy_tip', 'common_mistakes',
+                ])) !== [] || (isset($provided['external_id']) && ($item['external_id'] ?? null) !== $existing->external_id);
+
+                $user = auth()->user();
+                $isForeign = $user !== null && $user->role !== 'admin' && (int) $existing->created_by !== (int) $user->id;
+                $isShared = DB::table('module_questions')
+                    ->where('question_id', $existing->id)
+                    ->where('module_id', '!=', $module->id)
+                    ->exists();
+                if ($hasContentMutation && ($existing->is_snapshot || $isForeign || $isShared)) {
+                    $copyId = $this->testManagement->createEditableQuestionCopy($existing, $user?->id);
+                    DB::table('module_questions')
+                        ->where('module_id', $module->id)
+                        ->where('question_id', $existing->id)
+                        ->update(['question_id' => $copyId]);
+                    $existing = Question::with(['passage', 'answerChoices', 'sprCorrectAnswers', 'explanation'])
+                        ->findOrFail($copyId);
+                }
+
+                $updateAttrs = [];
+                foreach ([
+                    'stem', 'question_type', 'difficulty', 'skill_domain', 'skill_subdomain',
+                    'spr_hint', 'external_id', 'paired_passage_id', 'irt_a', 'irt_b', 'irt_c',
+                ] as $col) {
+                    if (isset($provided[$col]) && array_key_exists($col, $item)) {
+                        $updateAttrs[$col] = $item[$col];
+                    }
+                }
+                if (isset($provided['irt_calibration_status']) && in_array($item['irt_calibration_status'] ?? null, ['provisional', 'calibrated'], true)) {
+                    $updateAttrs['irt_calibration_status'] = $item['irt_calibration_status'];
+                }
+                if (isset($provided['is_pretest'])) {
+                    $updateAttrs['is_pretest'] = (bool) $item['is_pretest'];
+                }
+                if (isset($provided['calculator_allowed'])) {
+                    $updateAttrs['calculator_allowed'] = (bool) $item['calculator_allowed'];
+                }
+                if (isset($provided['expected_time'])) {
+                    $updateAttrs['expected_time'] = is_numeric($item['expected_time']) ? (int) $item['expected_time'] : null;
+                }
+                if (isset($provided['difficulty']) || isset($provided['skill_domain'])) {
+                    $effDiff = $updateAttrs['difficulty'] ?? $existing->difficulty;
+                    $effDom = $updateAttrs['skill_domain'] ?? $existing->skill_domain;
+                    $updateAttrs['is_complete'] = ! empty($effDiff) && ! empty($effDom);
+                }
+                Question::syncProvisionalIrt($updateAttrs, $existing);
+
+                if (isset($provided['passage']) && $sectionType === Section::TYPE_RW && is_array($item['passage'] ?? null) && trim((string) ($item['passage']['content'] ?? '')) !== '') {
+                    $sharedPassage = $existing->passage_id
+                        && Question::where('passage_id', $existing->passage_id)->where('id', '!=', $existing->id)->exists();
+                    if ($existing->passage_id && $existing->passage && ! $sharedPassage) {
+                        $pAttrs = ['content' => $item['passage']['content']];
+                        foreach (['passage_type', 'genre', 'word_count', 'source_title', 'source_author', 'source_year'] as $pk) {
+                            if (isset($item['passage'][$pk])) {
+                                $pAttrs[$pk] = $item['passage'][$pk];
+                            }
+                        }
+                        $existing->passage->update($pAttrs);
+                    } else {
+                        $passage = $this->createPassageFromBulkArray($item['passage']);
+                        $updateAttrs['passage_id'] = $passage->id;
+                        $passagesCreated++;
+                    }
+                } elseif (isset($provided['passage_id']) && ! empty($item['passage_id'])) {
+                    $updateAttrs['passage_id'] = (int) $item['passage_id'];
+                }
+
+                if ($updateAttrs !== []) {
+                    $existing->update($updateAttrs);
+                }
+
+                $effType = $updateAttrs['question_type'] ?? $existing->question_type;
+                if ($effType === Question::TYPE_MCQ) {
+                    DB::table('spr_correct_answers')->where('question_id', $existing->id)->delete();
+                    if (isset($provided['choices']) && is_array($item['choices'] ?? null)) {
+                        foreach ($item['choices'] as $ord => $choiceData) {
+                            AnswerChoice::updateOrCreate(
+                                ['question_id' => $existing->id, 'label' => $choiceData['label']],
+                                [
+                                    'content' => $choiceData['content'],
+                                    'is_correct' => (bool) ($choiceData['is_correct'] ?? false),
+                                    'order' => (int) ($choiceData['order'] ?? ($ord + 1)),
+                                ]
+                            );
+                        }
+                    } elseif (isset($provided['correct_choice']) || isset($provided['correct_answer'])) {
+                        $ans = strtoupper(trim((string) ($item['correct_choice'] ?? '')));
+                        foreach ($existing->answerChoices as $choice) {
+                            $choice->update(['is_correct' => strtoupper($choice->label) === $ans]);
+                        }
+                    }
+                } else {
+                    if (isset($provided['spr_correct_answers']) && is_array($item['spr_correct_answers'] ?? null)) {
+                        $existing->answerChoices()->delete();
+                        DB::table('spr_correct_answers')->where('question_id', $existing->id)->delete();
+                        foreach ($item['spr_correct_answers'] as $answerText) {
+                            DB::table('spr_correct_answers')->insert([
+                                'question_id' => $existing->id,
+                                'answer' => $answerText,
+                                'answer_type' => 'exact',
+                                'created_at' => now(),
+                            ]);
+                        }
+                    }
+                }
+
+                $expFields = [];
+                foreach (['explanation', 'rationale_a', 'rationale_b', 'rationale_c', 'rationale_d', 'strategy_tip', 'common_mistakes'] as $ef) {
+                    if (isset($provided[$ef]) && array_key_exists($ef, $item)) {
+                        $expFields[$ef] = $item[$ef];
+                    }
+                }
+                if ($expFields !== []) {
+                    if (array_key_exists('explanation', $expFields) && $expFields['explanation'] === null) {
+                        $expFields['explanation'] = '';
+                    }
+                    if ($existing->explanation) {
+                        $existing->explanation->update($expFields);
+                    } else {
+                        $expFields['explanation'] ??= '';
+                        $existing->explanation()->create($expFields);
+                    }
+                }
+
+                $updatedIds[] = $existing->id;
+                $touchedIds[] = $existing->id;
+                $orderedQuestionIds[] = $existing->id;
+                continue;
+            }
+
+            $passageId = $item['passage_id'] ?? null;
+            $inline = $item['passage'] ?? null;
+            if (is_array($inline) && trim((string) ($inline['content'] ?? '')) !== '') {
+                $passage = $this->createPassageFromBulkArray($inline);
+                $passageId = $passage->id;
+                $passagesCreated++;
+            }
+
+            if ($sectionType === Section::TYPE_RW && empty($passageId)) {
+                throw ValidationException::withMessages([
+                    "items.$index.passage" => ['Question '.($index + 1).' has no passage. Every Reading & Writing question needs passage text (or a passage_id).'],
+                ]);
+            }
+
+            $questionAttrs = [
+                'passage_id' => $passageId,
+                'paired_passage_id' => $item['paired_passage_id'] ?? null,
+                'stem' => $item['stem'],
+                'question_type' => $item['question_type'],
+                'difficulty' => $item['difficulty'],
+                'is_pretest' => (bool) ($item['is_pretest'] ?? false),
+                'is_complete' => (bool) ($item['is_complete'] ?? true),
+                'section_type' => $sectionType,
+                'skill_domain' => $item['skill_domain'],
+                'skill_subdomain' => $item['skill_subdomain'] ?? null,
+                'expected_time' => isset($item['expected_time']) && is_numeric($item['expected_time']) ? (int) $item['expected_time'] : null,
+                'spr_hint' => $item['spr_hint'] ?? null,
+                'calculator_allowed' => (bool) ($item['calculator_allowed'] ?? true),
+                'external_id' => $item['external_id'] ?? null,
+                'created_by' => auth()->id(),
+            ];
+            foreach (['irt_a', 'irt_b', 'irt_c'] as $param) {
+                if (isset($item[$param]) && is_numeric($item[$param])) {
+                    $questionAttrs[$param] = (float) $item[$param];
+                }
+            }
+            if (in_array($item['irt_calibration_status'] ?? null, ['provisional', 'calibrated'], true)) {
+                $questionAttrs['irt_calibration_status'] = $item['irt_calibration_status'];
+            }
+            Question::syncProvisionalIrt($questionAttrs, null);
+
+            $question = Question::create($questionAttrs);
+            $attachPos = match ($mode) {
+                'replace' => $tempReplacePos++,
+                'upsert' => $nextAppendPos++,
+                default => $insertPos++,
+            };
+            $module->questions()->attach($question->id, ['position' => $attachPos]);
+
+            if ($item['question_type'] === Question::TYPE_MCQ) {
+                foreach ($item['choices'] as $ord => $choiceData) {
+                    AnswerChoice::create([
+                        'question_id' => $question->id,
+                        'label' => $choiceData['label'],
+                        'content' => $choiceData['content'],
+                        'is_correct' => (bool) ($choiceData['is_correct'] ?? false),
+                        'order' => (int) ($choiceData['order'] ?? ($ord + 1)),
+                    ]);
+                }
+            } else {
+                foreach ($item['spr_correct_answers'] as $answerText) {
+                    DB::table('spr_correct_answers')->insert([
+                        'question_id' => $question->id,
+                        'answer' => $answerText,
+                        'answer_type' => 'exact',
+                        'created_at' => now(),
+                    ]);
+                }
+            }
+
+            if (! empty($item['explanation']) || ! empty($item['strategy_tip']) || ! empty($item['common_mistakes'])
+                || ! empty($item['rationale_a']) || ! empty($item['rationale_b']) || ! empty($item['rationale_c']) || ! empty($item['rationale_d'])) {
+                QuestionExplanation::create([
+                    'question_id' => $question->id,
+                    'explanation' => $item['explanation'] ?? '',
+                    'rationale_a' => $item['rationale_a'] ?? null,
+                    'rationale_b' => $item['rationale_b'] ?? null,
+                    'rationale_c' => $item['rationale_c'] ?? null,
+                    'rationale_d' => $item['rationale_d'] ?? null,
+                    'strategy_tip' => $item['strategy_tip'] ?? null,
+                    'common_mistakes' => $item['common_mistakes'] ?? null,
+                ]);
+            }
+
+            $createdIds[] = $question->id;
+            $touchedIds[] = $question->id;
+            $orderedQuestionIds[] = $question->id;
+        }
+
+        if ($mode === 'replace') {
+            $existingIds = DB::table('module_questions')->where('module_id', $module->id)->pluck('question_id')->map(fn ($id) => (int) $id)->all();
+            $omittedIds = array_values(array_diff($existingIds, $orderedQuestionIds));
+
+            if ($omittedIds !== []) {
+                DB::table('module_questions')
+                    ->where('module_id', $module->id)
+                    ->whereIn('question_id', $omittedIds)
+                    ->delete();
+
+                $user = auth()->user();
+                foreach ($omittedIds as $omittedId) {
+                    $stillUsed = DB::table('module_questions')->where('question_id', $omittedId)->exists()
+                        || DB::table('user_test_answers')->where('question_id', $omittedId)->exists();
+                    if (! $stillUsed) {
+                        $orphan = Question::whereKey($omittedId)->where('is_snapshot', false)->first();
+                        $canDeleteOrphan = $orphan !== null
+                            && ($user === null || $user->role === 'admin' || (int) $orphan->created_by === (int) $user->id);
+                        if ($canDeleteOrphan) {
+                            $orphan->delete();
+                            $removedIds[] = $omittedId;
+                        }
+                    }
+                }
+            }
+
+            $this->testManagement->resequenceModuleQuestions($module->id, $orderedQuestionIds);
+        }
+
+        return [
+            'module_id' => $module->id,
+            'question_ids' => $touchedIds,
+            'created_ids' => $createdIds,
+            'updated_ids' => $updatedIds,
+            'removed_ids' => $removedIds,
+            'passages_created' => $passagesCreated,
+        ];
+    }
+
+    /**
+     * Canonical array shape shared by partial-patch merging and round-trip exports.
+     *
+     * @param  array{module_number?: int, difficulty_level?: string, position?: int}|null  $moduleMeta
+     * @return array<string, mixed>
+     */
+    public function questionToImportArray(Question $question, ?array $moduleMeta = null): array
+    {
+        $question->loadMissing(['passage', 'answerChoices', 'sprCorrectAnswers', 'explanation']);
+
+        $item = [
+            'question_id' => $question->id,
+            'external_id' => $question->external_id,
+            'section_type' => $question->section_type,
+        ];
+
+        if ($moduleMeta !== null) {
+            if (isset($moduleMeta['module_number'])) {
+                $item['module_number'] = (int) $moduleMeta['module_number'];
+            }
+            if (isset($moduleMeta['difficulty_level'])) {
+                $item['difficulty_level'] = (string) $moduleMeta['difficulty_level'];
+            }
+            if (isset($moduleMeta['position'])) {
+                $item['question_number'] = (int) $moduleMeta['position'];
+                $item['position'] = (int) $moduleMeta['position'];
+            }
+        }
+
+        $item += [
+            'question_type' => $question->question_type,
+            'difficulty' => $question->difficulty,
+            'skill_domain' => $question->skill_domain,
+            'skill_subdomain' => $question->skill_subdomain,
+            'is_pretest' => (bool) $question->is_pretest,
+            'calculator_allowed' => (bool) $question->calculator_allowed,
+            'expected_time' => $question->expected_time,
+            'irt_a' => $question->irt_a,
+            'irt_b' => $question->irt_b,
+            'irt_c' => $question->irt_c,
+            'irt_calibration_status' => $question->irt_calibration_status,
+            'stem' => $question->stem,
+        ];
+
+        if ($question->passage) {
+            $item['passage_id'] = $question->passage_id;
+            $item['passage'] = array_filter([
+                'content' => $question->passage->content,
+                'passage_type' => $question->passage->passage_type,
+                'genre' => $question->passage->genre,
+                'word_count' => $question->passage->word_count,
+                'source_title' => $question->passage->source_title,
+                'source_author' => $question->passage->source_author,
+                'source_year' => $question->passage->source_year,
+            ], fn ($v) => $v !== null);
+        }
+
+        if ($question->question_type === Question::TYPE_MCQ) {
+            $choices = $question->answerChoices->sortBy('order')->values();
+            $item['choices'] = $choices->map(fn (AnswerChoice $c): array => [
+                'label' => $c->label,
+                'content' => $c->content,
+                'is_correct' => (bool) $c->is_correct,
+                'order' => (int) $c->order,
+            ])->all();
+            $correct = $choices->firstWhere('is_correct', true);
+            if ($correct) {
+                $item['correct_choice'] = $correct->label;
+            }
+        } else {
+            $item['spr_correct_answers'] = $question->sprCorrectAnswers->pluck('answer')->values()->all();
+            if ($question->spr_hint !== null) {
+                $item['spr_hint'] = $question->spr_hint;
+            }
+        }
+
+        if ($question->explanation) {
+            $exp = $question->explanation;
+            $item['explanation'] = $exp->explanation;
+            foreach (['rationale_a', 'rationale_b', 'rationale_c', 'rationale_d', 'strategy_tip', 'common_mistakes'] as $f) {
+                if ($exp->$f !== null) {
+                    $item[$f] = $exp->$f;
+                }
+            }
+        }
+
+        return $item;
     }
 
     /**
@@ -937,84 +2314,89 @@ class BulkQuestionImportService
     }
 
     /**
-     * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>  $row
      * @return array<string, mixed>
      */
-    private function normalizePassageStringsInItems(array $payload): array
+    private function normalizeSingleItem(array $row, bool $isPatchMode = false): array
     {
-        if (! isset($payload['items'])) return $payload;
-        foreach ($payload['items'] as $i => $row) {
-            // 1. Map "domain" to "skill_domain" and "time_expected" to "expected_time"
-            if (!isset($row['skill_domain']) && isset($row['domain'])) {
-                $payload['items'][$i]['skill_domain'] = $row['domain'];
-            }
-            if (!isset($row['expected_time']) && isset($row['time_expected'])) {
-                $payload['items'][$i]['expected_time'] = $row['time_expected'];
-            }
-
-            // 2. Detect and normalize question_type
-            if (!isset($row['question_type'])) {
-                if (isset($row['type'])) {
-                    $payload['items'][$i]['question_type'] = $row['type'];
-                } elseif (!isset($row['choices']) || $row['choices'] === '') {
-                    $payload['items'][$i]['question_type'] = 'student_produced_response';
-                } else {
-                    $payload['items'][$i]['question_type'] = 'multiple_choice';
-                }
-            }
-
-            // 3. Normalize Passage (from string to array)
-            if (isset($row['passage']) && is_string($row['passage']) && trim($row['passage']) !== '') {
-                $payload['items'][$i]['passage'] = ['content' => $row['passage']];
-            }
-
-            // 4. Map correct_answer to choices or spr_correct_answers
-            $correctAns = $row['correct_answer'] ?? ($row['correct_choice'] ?? null);
-
-            if ($payload['items'][$i]['question_type'] === 'multiple_choice') {
-                if (isset($row['choices']) && is_array($row['choices'])) {
-                    if (!array_is_list($row['choices'])) {
-                        // Handle Object structure: {"A": "...", "B": "..."}
-                        $normalizedChoices = [];
-                        foreach ($row['choices'] as $label => $content) {
-                            $normalizedChoices[] = [
-                                'label' => $label,
-                                'content' => $content,
-                                'is_correct' => (strtoupper(trim((string)$label)) === strtoupper(trim((string)$correctAns)))
-                            ];
-                        }
-                        $payload['items'][$i]['choices'] = $normalizedChoices;
-                    } elseif (isset($row['choices'][0]) && is_string($row['choices'][0])) {
-                        // Handle List of Strings structure: ["...", "..."]
-                        $normalizedChoices = [];
-                        $labels = ['A', 'B', 'C', 'D'];
-                        foreach ($row['choices'] as $idx => $content) {
-                            $label = $labels[$idx] ?? chr(65 + $idx);
-                            $normalizedChoices[] = [
-                                'label' => $label,
-                                'content' => $content,
-                                'is_correct' => (strtoupper(trim((string)$label)) === strtoupper(trim((string)$correctAns)))
-                            ];
-                        }
-                        $payload['items'][$i]['choices'] = $normalizedChoices;
-                    } elseif (isset($row['choices'][0]) && is_array($row['choices'][0]) && $correctAns !== null) {
-                        foreach ($row['choices'] as $idx => $choice) {
-                            if (! isset($choice['is_correct'])) {
-                                $payload['items'][$i]['choices'][$idx]['is_correct'] = (
-                                    strtoupper(trim((string) ($choice['label'] ?? ''))) === strtoupper(trim((string) $correctAns))
-                                );
-                            }
-                        }
-                    }
-                }
-            } else {
-                // Handle student_produced_response
-                if (!isset($row['spr_correct_answers']) && $correctAns !== null) {
-                    $payload['items'][$i]['spr_correct_answers'] = is_array($correctAns) ? $correctAns : [$correctAns];
-                }
+        if (! isset($row['skill_domain']) && isset($row['domain'])) {
+            $row['skill_domain'] = $row['domain'];
+            unset($row['domain']);
+        }
+        if (! isset($row['expected_time']) && isset($row['time_expected'])) {
+            $row['expected_time'] = $row['time_expected'];
+            unset($row['time_expected']);
+        }
+        if (isset($row['section_type']) && is_string($row['section_type'])) {
+            $normSec = $this->normalizeSectionType($row['section_type']);
+            if ($normSec !== null) {
+                $row['section_type'] = $normSec;
             }
         }
-        return $payload;
+
+        if (! isset($row['question_type'])) {
+            if (isset($row['type'])) {
+                $row['question_type'] = $row['type'];
+                unset($row['type']);
+            } elseif (! $isPatchMode) {
+                $row['question_type'] = (! isset($row['choices']) || $row['choices'] === '')
+                    ? Question::TYPE_SPR
+                    : Question::TYPE_MCQ;
+            }
+        }
+
+        if (isset($row['passage']) && is_string($row['passage']) && trim($row['passage']) !== '') {
+            $row['passage'] = ['content' => $row['passage']];
+        }
+
+        $correctAns = $row['correct_answer'] ?? ($row['correct_choice'] ?? null);
+        if (is_string($correctAns) && trim($correctAns) !== '' && ! isset($row['correct_choice'])) {
+            $trimmedAns = strtoupper(trim($correctAns));
+            if (in_array($trimmedAns, ['A', 'B', 'C', 'D'], true) && (($row['question_type'] ?? null) !== Question::TYPE_SPR)) {
+                $row['correct_choice'] = $trimmedAns;
+            }
+        } elseif (isset($row['correct_choice']) && is_string($row['correct_choice'])) {
+            $row['correct_choice'] = strtoupper(trim($row['correct_choice']));
+        }
+
+        $qType = $row['question_type'] ?? (isset($row['choices']) ? Question::TYPE_MCQ : null);
+        if ($qType === Question::TYPE_MCQ && isset($row['choices']) && is_array($row['choices'])) {
+            if (! array_is_list($row['choices'])) {
+                $normalizedChoices = [];
+                foreach ($row['choices'] as $label => $content) {
+                    $normalizedChoices[] = [
+                        'label' => $label,
+                        'content' => $content,
+                        'is_correct' => (strtoupper(trim((string) $label)) === strtoupper(trim((string) $correctAns))),
+                    ];
+                }
+                $row['choices'] = $normalizedChoices;
+            } elseif (isset($row['choices'][0]) && is_string($row['choices'][0])) {
+                $normalizedChoices = [];
+                $labels = ['A', 'B', 'C', 'D'];
+                foreach ($row['choices'] as $idx => $content) {
+                    $label = $labels[$idx] ?? chr(65 + $idx);
+                    $normalizedChoices[] = [
+                        'label' => $label,
+                        'content' => $content,
+                        'is_correct' => (strtoupper(trim((string) $label)) === strtoupper(trim((string) $correctAns))),
+                    ];
+                }
+                $row['choices'] = $normalizedChoices;
+            } elseif (isset($row['choices'][0]) && is_array($row['choices'][0]) && $correctAns !== null) {
+                foreach ($row['choices'] as $idx => $choice) {
+                    if (! isset($choice['is_correct'])) {
+                        $row['choices'][$idx]['is_correct'] = (
+                            strtoupper(trim((string) ($choice['label'] ?? ''))) === strtoupper(trim((string) $correctAns))
+                        );
+                    }
+                }
+            }
+        } elseif ($qType === Question::TYPE_SPR && ! isset($row['spr_correct_answers']) && $correctAns !== null) {
+            $row['spr_correct_answers'] = is_array($correctAns) ? $correctAns : [$correctAns];
+        }
+
+        return $row;
     }
 
     /**
@@ -1117,35 +2499,49 @@ class BulkQuestionImportService
     /**
      * @return array<string, mixed>
      */
-    private function bulkItemValidationRules(): array
+    private function singleItemRulesForIndex(int $index): array
     {
-        return [
-            'module_id' => 'required|exists:modules,id',
-            'start_position' => 'nullable|integer',
-            'items' => 'required|array|min:1',
-            'items.*.stem' => 'required|string',
-            'items.*.question_type' => 'required|in:multiple_choice,student_produced_response',
-            'items.*.difficulty' => 'nullable|in:easy,medium,hard',
-            'items.*.skill_domain' => 'nullable|string',
-            'items.*.skill_subdomain' => 'nullable|string',
-            'items.*.passage_id' => 'nullable|exists:passages,id',
-            'items.*.paired_passage_id' => 'nullable|exists:paired_passages,id',
-            'items.*.passage' => 'nullable|array',
-            'items.*.choices' => 'nullable|array',
-            'items.*.spr_correct_answers' => 'nullable|array',
-            'items.*.explanation' => 'nullable|string',
-            'items.*.rationale_a' => 'nullable|string',
-            'items.*.rationale_b' => 'nullable|string',
-            'items.*.rationale_c' => 'nullable|string',
-            'items.*.rationale_d' => 'nullable|string',
-            'items.*.strategy_tip' => 'nullable|string',
-            'items.*.common_mistakes' => 'nullable|string',
-            'items.*.spr_hint' => 'nullable|string',
-            'items.*.calculator_allowed' => 'nullable|boolean',
-            'items.*.is_pretest' => 'nullable|boolean',
-            'items.*.expected_time' => 'nullable|integer|min:0',
-            'items.*.external_id' => 'nullable|string',
+        $defs = [
+            'stem' => 'required|string',
+            'question_type' => 'required|in:multiple_choice,student_produced_response',
+            'difficulty' => 'nullable|in:easy,medium,hard',
+            'skill_domain' => 'nullable|string',
+            'skill_subdomain' => 'nullable|string',
+            'passage_id' => 'nullable|exists:passages,id',
+            'paired_passage_id' => 'nullable|exists:paired_passages,id',
+            'passage' => 'nullable|array',
+            'choices' => 'nullable|array',
+            'spr_correct_answers' => 'nullable|array',
+            'correct_choice' => 'nullable|string|max:1',
+            'explanation' => 'nullable|string',
+            'rationale_a' => 'nullable|string',
+            'rationale_b' => 'nullable|string',
+            'rationale_c' => 'nullable|string',
+            'rationale_d' => 'nullable|string',
+            'strategy_tip' => 'nullable|string',
+            'common_mistakes' => 'nullable|string',
+            'spr_hint' => 'nullable|string',
+            'calculator_allowed' => 'nullable|boolean',
+            'is_pretest' => 'nullable|boolean',
+            'expected_time' => 'nullable|integer|min:0',
+            'external_id' => 'nullable|string|max:100',
+            'question_id' => 'nullable|integer',
+            'question_number' => 'nullable|integer|min:1',
+            'position' => 'nullable|integer|min:1',
+            'section_type' => 'nullable|in:reading_writing,math',
+            'module_number' => 'nullable|integer|min:1',
+            'difficulty_level' => 'nullable|in:standard,easy,hard',
+            'irt_a' => 'nullable|numeric|min:0.01|max:10',
+            'irt_b' => 'nullable|numeric|min:-6|max:6',
+            'irt_c' => 'nullable|numeric|min:0|max:1',
         ];
+
+        $rules = [];
+        foreach ($defs as $field => $rule) {
+            $rules["items.{$index}.{$field}"] = $rule;
+        }
+
+        return $rules;
     }
 
     /**
@@ -1153,11 +2549,18 @@ class BulkQuestionImportService
      */
     private function createPassageFromBulkArray(array $passage): Passage
     {
-        return Passage::create([
+        $attrs = [
             'content' => $passage['content'],
             'passage_type' => $passage['passage_type'] ?? 'single',
             'genre' => $passage['genre'] ?? 'humanities',
-        ]);
+        ];
+        foreach (['source_title', 'source_author', 'source_year', 'word_count'] as $metaKey) {
+            if (array_key_exists($metaKey, $passage) && $passage[$metaKey] !== null && $passage[$metaKey] !== '') {
+                $attrs[$metaKey] = $metaKey === 'word_count' ? (int) $passage[$metaKey] : $passage[$metaKey];
+            }
+        }
+
+        return Passage::create($attrs);
     }
 
     // ==========================================
@@ -1167,9 +2570,10 @@ class BulkQuestionImportService
     /**
      * Parse an UploadedFile CSV to pipeline payload directly.
      *
+     * @param  array<string, mixed>  $extra
      * @return array<string, mixed>
      */
-    public function parseCsvFileToPayload(UploadedFile $file, int $moduleId, int $startPosition): array
+    public function parseCsvFileToPayload(UploadedFile $file, ?int $moduleId = null, int $startPosition = 1, bool $allowPartial = false, array $extra = []): array
     {
         if (! $file->isValid()) {
             throw ValidationException::withMessages([
@@ -1178,19 +2582,23 @@ class BulkQuestionImportService
         }
 
         $raw = (string) file_get_contents($file->getRealPath());
-        $items = $this->parseCsvToItems($raw);
+        $items = $this->parseCsvToItems($raw, false, $allowPartial);
 
-        return [
-            'module_id' => $moduleId,
+        $payload = array_merge($extra, [
             'start_position' => $startPosition,
             'items' => $items,
-        ];
+        ]);
+        if ($moduleId !== null && $moduleId > 0 && empty($payload['test_id']) && empty($payload['create_new_test'])) {
+            $payload['module_id'] = $moduleId;
+        }
+
+        return $payload;
     }
 
     /**
      * @return array<int, array<string, mixed>>
      */
-    public function parseCsvToItems(string $raw, bool $tolerant = false): array
+    public function parseCsvToItems(string $raw, bool $tolerant = false, bool $allowPartial = false): array
     {
         if (str_starts_with($raw, "\xEF\xBB\xBF")) {
             $raw = substr($raw, 3);
@@ -1235,11 +2643,11 @@ class BulkQuestionImportService
                 }
                 $assoc[$headerMap[$i]] = $cell;
             }
-            $items[] = $this->mapCsvRowToItem($assoc, $rowNum, $tolerant);
+            $items[] = $this->mapCsvRowToItem($assoc, $rowNum, $tolerant, $allowPartial);
         }
         fclose($handle);
 
-        if ($items === [] && !$tolerant) {
+        if ($items === [] && ! $tolerant) {
             throw ValidationException::withMessages([
                 'csv_file' => ['No data rows found after the header.'],
             ]);
@@ -1266,25 +2674,33 @@ class BulkQuestionImportService
      * @param  array<string, string|null>  $row
      * @return array<string, mixed>
      */
-    private function mapCsvRowToItem(array $row, int $rowNum, bool $tolerant = false): array
+    private function mapCsvRowToItem(array $row, int $rowNum, bool $tolerant = false, bool $allowPartial = false): array
     {
         $errors = [];
-        $g = fn (string $k) => trim((string) ($row[$k] ?? ''));
+        $g = fn (string $k) => $this->unescapeCsvFormulaCell(trim((string) ($row[$k] ?? '')));
 
         $questionType = $g('question_type');
         $difficulty = $g('difficulty');
         $skillDomain = $g('skill_domain');
-        $stem = trim((string) ($row['stem'] ?? ''));
+        $stem = $g('stem');
 
-        if ($questionType === '' || $difficulty === '' || $skillDomain === '' || $stem === '') {
+        if (! $allowPartial && ($questionType === '' || $difficulty === '' || $skillDomain === '' || $stem === '')) {
             $missing = [];
-            if ($questionType === '') $missing[] = 'question_type';
-            if ($difficulty === '') $missing[] = 'difficulty';
-            if ($skillDomain === '') $missing[] = 'skill_domain';
-            if ($stem === '') $missing[] = 'stem';
-            
-            $errMsg = "Row {$rowNum}: " . implode(', ', $missing) . " are required.";
-            if (!$tolerant) {
+            if ($questionType === '') {
+                $missing[] = 'question_type';
+            }
+            if ($difficulty === '') {
+                $missing[] = 'difficulty';
+            }
+            if ($skillDomain === '') {
+                $missing[] = 'skill_domain';
+            }
+            if ($stem === '') {
+                $missing[] = 'stem';
+            }
+
+            $errMsg = "Row {$rowNum}: " . implode(', ', $missing) . ' are required.';
+            if (! $tolerant) {
                 throw ValidationException::withMessages([
                     'csv_file' => [$errMsg],
                 ]);
@@ -1292,12 +2708,19 @@ class BulkQuestionImportService
             $errors[] = $errMsg;
         }
 
-        $item = [
-            'question_type' => $questionType,
-            'difficulty' => $difficulty,
-            'skill_domain' => $skillDomain,
-            'stem' => $stem,
-        ];
+        $item = [];
+        if (! $allowPartial || $questionType !== '') {
+            $item['question_type'] = $questionType;
+        }
+        if (! $allowPartial || $difficulty !== '') {
+            $item['difficulty'] = $difficulty;
+        }
+        if (! $allowPartial || $skillDomain !== '') {
+            $item['skill_domain'] = $skillDomain;
+        }
+        if (! $allowPartial || $stem !== '') {
+            $item['stem'] = $stem;
+        }
 
         $opt = function (string $csvKey, string $itemKey) use (&$item, $g): void {
             $v = $g($csvKey);
@@ -1308,6 +2731,8 @@ class BulkQuestionImportService
 
         $opt('skill_subdomain', 'skill_subdomain');
         $opt('external_id', 'external_id');
+        $opt('module', 'module');
+        $opt('difficulty_level', 'difficulty_level');
         $opt('spr_hint', 'spr_hint');
         $opt('explanation', 'explanation');
         $opt('rationale_a', 'rationale_a');
@@ -1317,6 +2742,16 @@ class BulkQuestionImportService
         $opt('strategy_tip', 'strategy_tip');
         $opt('common_mistakes', 'common_mistakes');
 
+        if ($g('section_type') !== '') {
+            $secNorm = $this->normalizeSectionType($g('section_type'));
+            $item['section_type'] = $secNorm ?? $g('section_type');
+        }
+        if ($g('module_number') !== '' && is_numeric($g('module_number'))) {
+            $item['module_number'] = (int) $g('module_number');
+        }
+        if ($g('question_id') !== '' && is_numeric($g('question_id'))) {
+            $item['question_id'] = (int) $g('question_id');
+        }
         if ($g('is_pretest') !== '') {
             $item['is_pretest'] = $this->parseBool($g('is_pretest'));
         }
@@ -1331,14 +2766,26 @@ class BulkQuestionImportService
         if ($g('question_number') !== '' && is_numeric($g('question_number'))) {
             $item['question_number'] = (int) $g('question_number');
         }
+        if ($g('position') !== '' && is_numeric($g('position'))) {
+            $item['position'] = (int) $g('position');
+        }
         if ($g('passage_id') !== '' && is_numeric($g('passage_id'))) {
             $item['passage_id'] = (int) $g('passage_id');
         }
         if ($g('paired_passage_id') !== '' && is_numeric($g('paired_passage_id'))) {
             $item['paired_passage_id'] = (int) $g('paired_passage_id');
         }
+        foreach (['irt_a', 'irt_b', 'irt_c'] as $irtField) {
+            if ($g($irtField) !== '' && is_numeric($g($irtField))) {
+                $item[$irtField] = (float) $g($irtField);
+            }
+        }
+        $irtCal = strtolower($g('irt_calibration_status'));
+        if (in_array($irtCal, ['provisional', 'calibrated'], true)) {
+            $item['irt_calibration_status'] = $irtCal;
+        }
 
-        $passageContent = isset($row['passage_content']) ? trim((string) $row['passage_content']) : '';
+        $passageContent = $g('passage_content');
         if ($passageContent !== '') {
             $passage = ['content' => $passageContent];
             foreach (['passage_type', 'genre', 'word_count', 'source_title', 'source_author', 'source_year'] as $suffix) {
@@ -1358,87 +2805,89 @@ class BulkQuestionImportService
             $item['passage'] = $passage;
         }
 
-        if ($questionType === 'multiple_choice') {
-            $labels = ['A', 'B', 'C', 'D'];
-            $choices = [];
-            foreach ($labels as $idx => $label) {
-                $lk = 'choice_'.strtolower($label).'_label';
-                $ck = 'choice_'.strtolower($label).'_content';
-                $content = isset($row[$ck]) ? trim((string) $row[$ck]) : '';
-                if ($content === '') {
-                    continue;
-                }
-                $lbl = $g($lk);
-                if ($lbl === '') {
-                    $lbl = $label;
-                }
-                $choices[] = [
-                    'label' => $lbl,
-                    'content' => $content,
-                    'is_correct' => false,
-                    'order' => $idx + 1,
-                ];
+        $labels = ['A', 'B', 'C', 'D'];
+        $choices = [];
+        foreach ($labels as $idx => $label) {
+            $lk = 'choice_'.strtolower($label).'_label';
+            $ck = 'choice_'.strtolower($label).'_content';
+            $content = $g($ck);
+            if ($content === '') {
+                continue;
             }
-            if ($choices === []) {
+            $lbl = $g($lk);
+            if ($lbl === '') {
+                $lbl = $label;
+            }
+            $choices[] = [
+                'label' => $lbl,
+                'content' => $content,
+                'is_correct' => false,
+                'order' => $idx + 1,
+            ];
+        }
+
+        $correct = strtoupper($g('correct_choice'));
+        if ($correct !== '') {
+            $item['correct_choice'] = $correct;
+        }
+
+        $sprRaw = $g('spr_correct_answers');
+        if ($sprRaw !== '') {
+            $answers = array_values(array_filter(array_map('trim', preg_split('/[,;|]/', $sprRaw) ?: []), fn ($v) => $v !== ''));
+            if ($answers === []) {
+                $errMsg = "Row {$rowNum}: spr_correct_answers could not be parsed.";
+                if (! $tolerant) {
+                    throw ValidationException::withMessages(['csv_file' => [$errMsg]]);
+                }
+                $errors[] = $errMsg;
+            } else {
+                $item['spr_correct_answers'] = $answers;
+            }
+        }
+
+        if ($questionType === Question::TYPE_MCQ) {
+            if ($choices === [] && ! $allowPartial) {
                 $errMsg = "Row {$rowNum}: multiple_choice requires at least one choice_*_content column with text.";
-                if (!$tolerant) {
-                    throw ValidationException::withMessages([
-                        'csv_file' => [$errMsg],
-                    ]);
+                if (! $tolerant) {
+                    throw ValidationException::withMessages(['csv_file' => [$errMsg]]);
                 }
                 $errors[] = $errMsg;
             }
-            $correct = strtoupper($g('correct_choice'));
-            if ($correct === '') {
+            if ($correct === '' && ! $allowPartial) {
                 $errMsg = "Row {$rowNum}: correct_choice is required for multiple_choice (A, B, C, or D).";
-                if (!$tolerant) {
-                    throw ValidationException::withMessages([
-                        'csv_file' => [$errMsg],
-                    ]);
+                if (! $tolerant) {
+                    throw ValidationException::withMessages(['csv_file' => [$errMsg]]);
                 }
                 $errors[] = $errMsg;
             }
+        } elseif ($questionType === Question::TYPE_SPR && $sprRaw === '' && ! $allowPartial) {
+            $errMsg = "Row {$rowNum}: spr_correct_answers is required for student_produced_response (use | to separate multiple accepted answers).";
+            if (! $tolerant) {
+                throw ValidationException::withMessages(['csv_file' => [$errMsg]]);
+            }
+            $errors[] = $errMsg;
+        }
+
+        if ($questionType !== Question::TYPE_SPR && $choices !== []) {
             $marked = false;
-            foreach ($choices as $idx => $c) {
-                $lab = strtoupper((string) $c['label']);
-                if ($lab === $correct || strtoupper(substr($lab, 0, 1)) === $correct) {
-                    $choices[$idx]['is_correct'] = true;
-                    $marked = true;
-                    break;
+            if ($correct !== '') {
+                foreach ($choices as $idx => $c) {
+                    $lab = strtoupper((string) $c['label']);
+                    if ($lab === $correct || strtoupper(substr($lab, 0, 1)) === $correct) {
+                        $choices[$idx]['is_correct'] = true;
+                        $marked = true;
+                        break;
+                    }
                 }
             }
-            if ($correct !== '' && !$marked) {
+            if ($questionType === Question::TYPE_MCQ && $correct !== '' && ! $marked) {
                 $errMsg = "Row {$rowNum}: correct_choice must match a choice label (e.g. A).";
-                if (!$tolerant) {
-                    throw ValidationException::withMessages([
-                        'csv_file' => [$errMsg],
-                    ]);
+                if (! $tolerant) {
+                    throw ValidationException::withMessages(['csv_file' => [$errMsg]]);
                 }
                 $errors[] = $errMsg;
             }
             $item['choices'] = $choices;
-        } else {
-            $sprRaw = $g('spr_correct_answers');
-            if ($sprRaw === '') {
-                $errMsg = "Row {$rowNum}: spr_correct_answers is required for student_produced_response (use | to separate multiple accepted answers).";
-                if (!$tolerant) {
-                    throw ValidationException::withMessages([
-                        'csv_file' => [$errMsg],
-                    ]);
-                }
-                $errors[] = $errMsg;
-            }
-            $answers = array_values(array_filter(array_map('trim', preg_split('/[,;|]/', $sprRaw) ?: []), fn ($v) => $v !== ''));
-            if ($sprRaw !== '' && $answers === []) {
-                $errMsg = "Row {$rowNum}: spr_correct_answers could not be parsed.";
-                if (!$tolerant) {
-                    throw ValidationException::withMessages([
-                        'csv_file' => [$errMsg],
-                    ]);
-                }
-                $errors[] = $errMsg;
-            }
-            $item['spr_correct_answers'] = $answers;
         }
 
         if ($tolerant) {
@@ -1453,5 +2902,380 @@ class BulkQuestionImportService
         $n = strtolower(trim($v));
 
         return in_array($n, ['1', 'true', 'yes', 'y'], true);
+    }
+
+    // ==========================================
+    // Round-Trip Exports (JSON / CSV / ZIP)
+    // ==========================================
+
+    private const EXPORT_CSV_HEADERS = [
+        'question_id', 'external_id', 'section_type', 'module_number', 'difficulty_level',
+        'question_number', 'question_type', 'difficulty', 'skill_domain', 'skill_subdomain',
+        'is_pretest', 'calculator_allowed', 'expected_time', 'irt_a', 'irt_b', 'irt_c', 'irt_calibration_status',
+        'stem', 'passage_content', 'passage_type', 'passage_genre',
+        'passage_source_title', 'passage_source_author', 'passage_source_year', 'passage_word_count',
+        'choice_a_content', 'choice_b_content', 'choice_c_content', 'choice_d_content',
+        'correct_choice', 'spr_correct_answers', 'spr_hint',
+        'explanation', 'rationale_a', 'rationale_b', 'rationale_c', 'rationale_d',
+        'strategy_tip', 'common_mistakes',
+    ];
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function exportModuleItems(Module $module): array
+    {
+        $questions = $module->questions()
+            ->with(['passage', 'answerChoices', 'sprCorrectAnswers', 'explanation'])
+            ->orderBy('module_questions.position')
+            ->get();
+
+        $items = [];
+        foreach ($questions as $idx => $question) {
+            $items[] = $this->questionToImportArray($question, [
+                'module_number' => (int) $module->module_number,
+                'difficulty_level' => (string) $module->difficulty_level,
+                'position' => (int) ($question->pivot->position ?? ($idx + 1)),
+            ]);
+        }
+
+        return $items;
+    }
+
+    /**
+     * @return array{filename: string, mime: string, content: ?string, temp_path: ?string}
+     */
+    public function exportModule(Module $module, string $format = 'json'): array
+    {
+        $module->loadMissing(['section', 'sections']);
+        $items = $this->exportModuleItems($module);
+
+        $safeSlug = Str::slug($module->key ?: 'module-'.$module->id) ?: 'module-'.$module->id;
+
+        return $this->exportItemsBundle($items, $format, $safeSlug, [
+            'format_version' => 2,
+            'module' => [
+                'id' => $module->id,
+                'key' => $module->key,
+                'section_type' => $this->testManagement->resolveModuleSection($module)?->type,
+                'module_number' => (int) $module->module_number,
+                'difficulty_level' => $module->difficulty_level,
+                'duration_minutes' => (int) $module->duration_minutes,
+                'total_questions' => (int) $module->total_questions,
+            ],
+        ]);
+    }
+
+    /**
+     * @return array{filename: string, mime: string, content: ?string, temp_path: ?string}
+     */
+    public function exportTest(Test $test, string $format = 'json'): array
+    {
+        $test->loadMissing([
+            'sections' => fn ($q) => $q->orderBy('order'),
+            'sections.modules' => fn ($q) => $q->orderBy('module_number')->orderBy('order'),
+        ]);
+
+        $items = [];
+        foreach ($test->sections as $section) {
+            foreach ($section->modules as $module) {
+                array_push($items, ...$this->exportModuleItems($module));
+            }
+        }
+
+        $safeSlug = Str::slug($test->title ?: 'test-'.$test->id) ?: 'test-'.$test->id;
+
+        return $this->exportItemsBundle($items, $format, $safeSlug, [
+            'format_version' => 2,
+            'test' => [
+                'id' => $test->id,
+                'title' => $test->title,
+                'test_type' => $test->test_type,
+                'break_duration_minutes' => (int) $test->break_duration_minutes,
+            ],
+        ]);
+    }
+
+    /**
+     * @param  iterable<int, Question>  $questions
+     * @param  array<string, mixed>  $meta
+     * @return array{filename: string, mime: string, content: ?string, temp_path: ?string}
+     */
+    public function exportQuestions(iterable $questions, string $format = 'json', array $meta = []): array
+    {
+        $items = [];
+        foreach ($questions as $question) {
+            $moduleMeta = null;
+            if ($question->hasAttribute('question_number') && is_numeric($question->getAttribute('question_number'))) {
+                $moduleMeta = ['position' => (int) $question->getAttribute('question_number')];
+            }
+            $items[] = $this->questionToImportArray($question, $moduleMeta);
+        }
+
+        return $this->exportItemsBundle($items, $format, 'questions-export', array_merge(['format_version' => 2], $meta));
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $items
+     * @param  array<string, mixed>  $meta
+     * @return array{filename: string, mime: string, content: ?string, temp_path: ?string}
+     */
+    private function exportItemsBundle(array $items, string $format, string $baseFilename, array $meta = []): array
+    {
+        $fmt = in_array($format, ['json', 'csv', 'zip'], true) ? $format : 'json';
+
+        if ($fmt === 'zip') {
+            if (! class_exists('ZipArchive')) {
+                throw new \RuntimeException('PHP ZipArchive extension is required for ZIP export.');
+            }
+            $this->cleanupExpiredExportZips();
+            [$zipItems, $mediaFiles] = $this->rewriteItemsMediaForZip($items);
+            $json = (string) json_encode(array_merge($meta, ['items' => $zipItems]), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+
+            Storage::disk('local')->makeDirectory('temp/exports');
+            $zipPath = Storage::disk('local')->path('temp/exports/sat_export_'.Str::random(12).'.zip');
+            $zip = new ZipArchive();
+            if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+                throw new \RuntimeException('Unable to create export ZIP archive.');
+            }
+            $zip->addFromString('questions.json', $json);
+            foreach ($mediaFiles as $zipEntryName => $bytes) {
+                $zip->addFromString('images/'.$zipEntryName, $bytes);
+            }
+            if ($zip->close() !== true) {
+                @unlink($zipPath);
+                throw new \RuntimeException('Unable to finalize export ZIP archive.');
+            }
+
+            return [
+                'filename' => "{$baseFilename}.zip",
+                'mime' => 'application/zip',
+                'content' => null,
+                'temp_path' => $zipPath,
+            ];
+        }
+
+        if ($fmt === 'csv') {
+            return [
+                'filename' => "{$baseFilename}.csv",
+                'mime' => 'text/csv; charset=UTF-8',
+                'content' => $this->renderItemsAsCsv($items),
+                'temp_path' => null,
+            ];
+        }
+
+        return [
+            'filename' => "{$baseFilename}.json",
+            'mime' => 'application/json; charset=UTF-8',
+            'content' => (string) json_encode(array_merge($meta, ['items' => $items]), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            'temp_path' => null,
+        ];
+    }
+
+    /**
+     * Rewrite local `/media/...`, HTML `<img>`, and inline `data:image/*;base64,...`
+     * references into `[Media:...]` placeholders and return `entryName => bytes`.
+     *
+     * @param  list<array<string, mixed>>  $items
+     * @return array{0: list<array<string, mixed>>, 1: array<string, string>}
+     */
+    private function rewriteItemsMediaForZip(array $items): array
+    {
+        $mediaFiles = [];
+
+        $resolveMediaUrl = function (string $rawUrl) use (&$mediaFiles): ?string {
+            $trimmed = trim($rawUrl);
+            if ($trimmed === '') {
+                return null;
+            }
+
+            if (preg_match('/^data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,([A-Za-z0-9+\/=\s]+)$/i', $trimmed, $dataMatch)) {
+                $decoded = base64_decode((string) preg_replace('/\s+/', '', $dataMatch[2]), true);
+                if ($decoded === false || $decoded === '') {
+                    return null;
+                }
+                $sub = strtolower($dataMatch[1]);
+                $ext = match ($sub) {
+                    'jpeg' => 'jpg',
+                    'svg+xml' => 'svg',
+                    default => $sub,
+                };
+                $entryName = 'embedded_'.substr(sha1($decoded), 0, 16).'.'.$ext;
+                $mediaFiles[$entryName] = $decoded;
+
+                return "[Media:{$entryName}]";
+            }
+
+            $host = parse_url($trimmed, PHP_URL_HOST);
+            if ($host !== null && ! QuestionMediaUrl::isAppHost($host)) {
+                return null;
+            }
+            $path = parse_url($trimmed, PHP_URL_PATH) ?: $trimmed;
+            if (! preg_match('#^/(?:storage/)?media/([A-Za-z0-9._-]+)$#', $path, $fnMatch)) {
+                return null;
+            }
+
+            $filename = $fnMatch[1];
+            if (basename($filename) !== $filename || str_contains($filename, '..')) {
+                return null;
+            }
+            $bytes = Storage::disk('public')->get('media/'.$filename);
+            if ($bytes === null) {
+                return null;
+            }
+            $mediaFiles[$filename] = $bytes;
+
+            return "[Media:{$filename}]";
+        };
+
+        $rewriteText = function (mixed $value) use ($resolveMediaUrl): mixed {
+            if (! is_string($value) || $value === '') {
+                return $value;
+            }
+
+            $rewritten = preg_replace_callback(
+                '/!\[([^\]]*)\]\(([^)\s]+)(?:\s+[^)]*)?\)/',
+                fn (array $m): string => $resolveMediaUrl($m[2]) ?? $m[0],
+                $value
+            );
+
+            return preg_replace_callback(
+                '/<img\b[^>]*\bsrc\s*=\s*(["\'])([^"\']+)\1[^>]*>/i',
+                fn (array $m): string => $resolveMediaUrl($m[2]) ?? $m[0],
+                (string) $rewritten
+            );
+        };
+
+        foreach ($items as $i => $item) {
+            $items[$i] = $this->mapItemTextFields($item, fn (string $text): string => (string) $rewriteText($text));
+        }
+
+        return [$items, $mediaFiles];
+    }
+
+    /**
+     * Stream an exported JSON, CSV, or temporary ZIP bundle as an HTTP attachment.
+     *
+     * @param  array{filename: string, mime: string, content: ?string, temp_path: ?string}  $bundle
+     */
+    public function toDownloadResponse(array $bundle): Response
+    {
+        if ($bundle['temp_path'] !== null) {
+            return response()->download($bundle['temp_path'], $bundle['filename'], [
+                'Content-Type' => $bundle['mime'],
+            ])->deleteFileAfterSend(true);
+        }
+
+        return response((string) $bundle['content'], 200, [
+            'Content-Type' => $bundle['mime'],
+            'Content-Disposition' => 'attachment; filename="'.$bundle['filename'].'"',
+        ]);
+    }
+
+    /** @param list<array<string, mixed>> $items */
+    private function renderItemsAsCsv(array $items): string
+    {
+        $handle = fopen('php://memory', 'r+b');
+        if ($handle === false) {
+            throw new \RuntimeException('Failed creating CSV output buffer.');
+        }
+
+        fputcsv($handle, self::EXPORT_CSV_HEADERS);
+
+        foreach ($items as $item) {
+            $choiceMap = [];
+            foreach ((array) ($item['choices'] ?? []) as $ch) {
+                $lbl = strtoupper((string) ($ch['label'] ?? ''));
+                if ($lbl !== '') {
+                    $choiceMap[$lbl] = (string) ($ch['content'] ?? '');
+                }
+            }
+
+            $passage = is_array($item['passage'] ?? null) ? $item['passage'] : [];
+            $row = [
+                $item['question_id'] ?? '',
+                $item['external_id'] ?? '',
+                $item['section_type'] ?? '',
+                $item['module_number'] ?? '',
+                $item['difficulty_level'] ?? '',
+                $item['question_number'] ?? ($item['position'] ?? ''),
+                $item['question_type'] ?? '',
+                $item['difficulty'] ?? '',
+                $item['skill_domain'] ?? '',
+                $item['skill_subdomain'] ?? '',
+                isset($item['is_pretest']) ? ((bool) $item['is_pretest'] ? '1' : '0') : '0',
+                isset($item['calculator_allowed']) ? ((bool) $item['calculator_allowed'] ? '1' : '0') : '1',
+                $item['expected_time'] ?? '',
+                $item['irt_a'] ?? '',
+                $item['irt_b'] ?? '',
+                $item['irt_c'] ?? '',
+                $item['irt_calibration_status'] ?? '',
+                $item['stem'] ?? '',
+                $passage['content'] ?? '',
+                $passage['passage_type'] ?? '',
+                $passage['genre'] ?? '',
+                $passage['source_title'] ?? '',
+                $passage['source_author'] ?? '',
+                $passage['source_year'] ?? '',
+                $passage['word_count'] ?? '',
+                $choiceMap['A'] ?? '',
+                $choiceMap['B'] ?? '',
+                $choiceMap['C'] ?? '',
+                $choiceMap['D'] ?? '',
+                $item['correct_choice'] ?? '',
+                implode('|', array_map('strval', (array) ($item['spr_correct_answers'] ?? []))),
+                $item['spr_hint'] ?? '',
+                $item['explanation'] ?? '',
+                $item['rationale_a'] ?? '',
+                $item['rationale_b'] ?? '',
+                $item['rationale_c'] ?? '',
+                $item['rationale_d'] ?? '',
+                $item['strategy_tip'] ?? '',
+                $item['common_mistakes'] ?? '',
+            ];
+            fputcsv($handle, array_map($this->escapeCsvFormulaCell(...), $row));
+        }
+
+        rewind($handle);
+        $csv = (string) stream_get_contents($handle);
+        fclose($handle);
+
+        return "\xEF\xBB\xBF".$csv;
+    }
+
+    private function escapeCsvFormulaCell(mixed $value): string
+    {
+        $str = (string) $value;
+        if ($str !== '' && in_array($str[0], ['=', '@', "\t", "\r"], true)) {
+            return "'".$str;
+        }
+
+        return $str;
+    }
+
+    private function unescapeCsvFormulaCell(string $value): string
+    {
+        if (strlen($value) >= 2 && $value[0] === "'" && in_array($value[1], ['=', '@', "\t", "\r"], true)) {
+            return substr($value, 1);
+        }
+
+        return $value;
+    }
+
+    private function cleanupExpiredExportZips(): void
+    {
+        try {
+            if (! Storage::disk('local')->exists('temp/exports')) {
+                return;
+            }
+            $cutoff = now()->subHours(2)->getTimestamp();
+            foreach (Storage::disk('local')->files('temp/exports') as $file) {
+                if (Storage::disk('local')->lastModified($file) < $cutoff) {
+                    Storage::disk('local')->delete($file);
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Failed cleaning expired export ZIPs', ['error' => $e->getMessage()]);
+        }
     }
 }

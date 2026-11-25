@@ -36,10 +36,35 @@
                     <p id="recycleBinCount" class="recycle-bin-count" aria-live="polite">Loading…</p>
                 </div>
                 <div class="recycle-bin-panel-actions">
+                    <label id="recycleBinSelectAllWrap" class="hidden flex items-center gap-1.5 text-sm font-bold text-slate-600 cursor-pointer select-none mr-2">
+                        <input type="checkbox" id="recycleBinSelectAll" class="w-4 h-4 text-brand border-slate-300 bg-white rounded cursor-pointer" aria-label="Select all deleted items">
+                        <span>Select all</span>
+                    </label>
                     <span class="recycle-bin-retention"><x-ui.icon name="clock" class="h-3.5 w-3.5" /> 7-day retention</span>
                     <button type="button" id="recycleBinClearAll" class="recycle-bin-danger-action" disabled>
                         <x-ui.icon name="trash" class="h-3.5 w-3.5" />
                         <span>Empty bin</span>
+                    </button>
+                </div>
+            </div>
+
+            <div id="recycleBinBatchBar"
+                class="hidden px-5 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3 border-b border-slate-700">
+                <div class="flex items-center gap-2 text-sm font-bold">
+                    <span id="recycleBinSelectedCount">0</span> selected
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="recycleBinBatchRestoreBtn"
+                        class="px-3 py-1.5 text-sm font-bold rounded-lg bg-brand hover:bg-brand-hover text-white cursor-pointer">
+                        Restore Selected
+                    </button>
+                    <button type="button" id="recycleBinBatchDeleteBtn"
+                        class="px-3 py-1.5 text-sm font-bold rounded-lg bg-rose-600 hover:bg-rose-500 text-white cursor-pointer">
+                        Delete Forever
+                    </button>
+                    <button type="button" id="recycleBinBatchClearBtn"
+                        class="px-2.5 py-1.5 text-sm font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer">
+                        Clear
                     </button>
                 </div>
             </div>

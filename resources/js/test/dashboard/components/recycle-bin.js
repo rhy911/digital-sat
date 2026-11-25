@@ -1,7 +1,35 @@
-import { RECYCLE_BIN_CLEAR_URL, RECYCLE_BIN_DELETE_URL_TEMPLATE, RECYCLE_BIN_RESTORE_URL_TEMPLATE, RECYCLE_BIN_URL } from '../core/config.js';
+import {
+    RECYCLE_BIN_CLEAR_URL,
+    RECYCLE_BIN_DELETE_URL_TEMPLATE,
+    RECYCLE_BIN_RESTORE_URL_TEMPLATE,
+    RECYCLE_BIN_BATCH_RESTORE_URL,
+    RECYCLE_BIN_BATCH_DELETE_URL,
+    RECYCLE_BIN_URL,
+    dashboardJsonFetch,
+} from '../core/config.js';
 import { showAlert, showCustomConfirm } from '../utils/custom-alert.js';
+import { createBulkSelection } from '../utils/bulk-select.js';
 import { escapeHtml } from '../utils/text.js';
 import { icon } from '../../../shared/icons.js';
+
+const recycleBinSelection = createBulkSelection({
+    containerSelector: '#recycleBinList',
+    checkboxSelector: '.recycle-bin-select-cb',
+    selectAllSelector: '#recycleBinSelectAll',
+    barSelector: '#recycleBinBatchBar',
+    countSelector: '#recycleBinSelectedCount',
+    keyAttr: 'data-key',
+});
+
+function selectedRecycleBinItems() {
+    return recycleBinSelection.getSelected().map(key => {
+        const idx = String(key).indexOf(':');
+        return {
+            type: String(key).slice(0, idx),
+            id: Number(String(key).slice(idx + 1)),
+        };
+    }).filter(it => it.type && Number.isFinite(it.id) && it.id > 0);
+}
 
 const typeLabels = {
     test: 'Practice test',
@@ -98,6 +126,7 @@ function renderItem(item) {
     const deleteAction = `<button type="button" class="recycle-bin-action recycle-bin-delete" data-type="${escapeHtml(item.type)}" data-id="${escapeHtml(item.id)}" title="Delete permanently">${icon('trash', 'h-3.5 w-3.5')} Delete forever</button>`;
 
     return `<article class="recycle-bin-row">
+        <label class="flex items-center self-center mr-1 cursor-pointer"><input type="checkbox" class="w-4 h-4 text-brand border-slate-300 bg-white rounded cursor-pointer recycle-bin-select-cb" data-key="${escapeHtml(item.type)}:${escapeHtml(item.id)}" aria-label="Select ${escapeHtml(item.title)}"></label>
         <div class="recycle-bin-item-icon recycle-bin-item-icon-${escapeHtml(item.type)}">${icon(typeIcons[item.type] || 'trash', 'h-5 w-5')}</div>
         <div class="recycle-bin-item-main">
             <div class="recycle-bin-item-heading">
@@ -125,17 +154,21 @@ function renderItems(items) {
     const list = document.getElementById('recycleBinList');
     const count = document.getElementById('recycleBinCount');
     const clearAll = document.getElementById('recycleBinClearAll');
+    const selectAllWrap = document.getElementById('recycleBinSelectAllWrap');
     if (!list || !count) return;
 
     count.textContent = `${items.length} item${items.length === 1 ? '' : 's'} in recovery`;
     if (clearAll) clearAll.disabled = items.length === 0;
+    if (selectAllWrap) selectAllWrap.classList.toggle('hidden', items.length === 0);
     if (!items.length) {
         list.innerHTML = '';
+        recycleBinSelection.clear();
         setVisibility({ empty: true });
         return;
     }
 
     list.innerHTML = items.map(renderItem).join('');
+    recycleBinSelection.pruneMissing(items.map(it => `${it.type}:${it.id}`));
     setVisibility({ list: true });
 }
 
@@ -163,9 +196,61 @@ export async function refreshRecycleBin() {
 export function initRecycleBin() {
     const refreshButton = document.getElementById('recycleBinRefresh');
     const clearAllButton = document.getElementById('recycleBinClearAll');
+    recycleBinSelection.bind();
+    recycleBinSelection.syncDom();
+    const sel = recycleBinSelection;
     if (!refreshButton || refreshButton.dataset.bound === '1') return;
     refreshButton.dataset.bound = '1';
     refreshButton.addEventListener('click', refreshRecycleBin);
+
+    document.getElementById('recycleBinBatchClearBtn')?.addEventListener('click', () => sel.clear());
+
+    document.getElementById('recycleBinBatchRestoreBtn')?.addEventListener('click', async () => {
+        const items = selectedRecycleBinItems();
+        if (!items.length) return;
+        if (!await showCustomConfirm(`Restore ${items.length} selected item(s) to the active library?`, 'info', 'Batch Restore')) return;
+        try {
+            const data = await dashboardJsonFetch(
+                RECYCLE_BIN_BATCH_RESTORE_URL || '/admin/recycle-bin/batch-restore',
+                'POST',
+                { items }
+            );
+            showAlert('success', data.message || 'Selected items restored.');
+            sel.clear();
+            if (window.refreshTestDashboardData) {
+                await window.refreshTestDashboardData();
+            } else {
+                await refreshRecycleBin();
+            }
+        } catch (error) {
+            showAlert('danger', error.message || 'Batch restore failed.');
+        }
+    });
+
+    document.getElementById('recycleBinBatchDeleteBtn')?.addEventListener('click', async () => {
+        const items = selectedRecycleBinItems();
+        if (!items.length) return;
+        if (!await showCustomConfirm(`Permanently delete ${items.length} selected item(s)? This cannot be undone. Shared questions and student history will be kept.`, 'error', 'Delete Forever')) return;
+        try {
+            const { response, json: data } = await dashboardJsonFetch(
+                RECYCLE_BIN_BATCH_DELETE_URL || '/admin/recycle-bin/batch-delete',
+                'POST',
+                { items },
+                { raw: true }
+            );
+            const blockedList = data.blocked || data.skipped_items || [];
+            showBlockerDetails(Array.isArray(blockedList) ? blockedList : []);
+            if (!response.ok) {
+                showAlert('danger', data.message || 'Batch permanent delete failed.');
+                return;
+            }
+            showAlert(blockedList.length ? 'warning' : 'success', data.message || 'Selected items permanently deleted.');
+            sel.clear();
+            await refreshRecycleBin();
+        } catch (error) {
+            showAlert('danger', error.message || 'Batch permanent delete failed.');
+        }
+    });
 
     clearAllButton?.addEventListener('click', async () => {
         if (clearAllButton.disabled) return;

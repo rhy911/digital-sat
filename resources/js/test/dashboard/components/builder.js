@@ -1,23 +1,188 @@
 import {
     SKILL_DOMAINS,
+    skillSubdomainsFor,
     BULK_STORE_URL,
     BASE_URL,
     QUESTIONS_LIST_URL,
     QUESTION_UPDATE_URL_TEMPLATE,
+    MODULE_REORDER_QUESTIONS_URL_TEMPLATE,
+    QUESTIONS_BATCH_DETACH_URL,
     dashboardJsonResponse,
+    dashboardJsonFetch,
+    dashboardJsonWithCapacityConfirm,
     dashboardResourceUrl,
 } from '../core/config.js';
+import { republishTest } from './tests.js';
+import { batchDeleteQuestions } from './questions.js';
 import { getPremiumToolbar, PREMIUM_EDITOR_OPTIONS } from '../utils/editor-toolbar.js';
 import { renderQuestionFields, stripTags, humanizeUnderscores, escapeHtml } from '../utils/text.js';
-import { getTomSelectValue } from '../utils/tomselect.js';
+import { getTomSelectValue, captureTomSelectPreservation } from '../utils/tomselect.js';
+import { createBulkSelection } from '../utils/bulk-select.js';
 import { showAlert, showCustomConfirm } from '../utils/custom-alert.js';
 import { debounce } from '../utils/debounce.js';
+import { refreshTestDashboardData } from '../dashboard-data.js';
 import { icon } from '../../../shared/icons.js';
 
 let builderBlockCount = 0;
 const builderEditors = {};
 export let builderWorkspaceGeneration = 0;
 let isSavingBuilder = false;
+let builderSidebarSelection = null;
+let hasPendingOrderChanges = false;
+
+function readBlockMetadata(block) {
+    const expTime = block.querySelector('.builder-expected-time')?.value?.trim() || '';
+    const irtA = block.querySelector('.builder-irt-a')?.value?.trim() || '';
+    const irtB = block.querySelector('.builder-irt-b')?.value?.trim() || '';
+    const irtC = block.querySelector('.builder-irt-c')?.value?.trim() || '';
+    return {
+        skill_subdomain: block.querySelector('.builder-subdomain')?.value || '',
+        is_pretest: Boolean(block.querySelector('.builder-is-pretest')?.checked),
+        spr_hint: block.querySelector('.builder-spr-hint')?.value?.trim() || '',
+        expected_time: expTime === '' ? '' : Number(expTime),
+        external_id: block.querySelector('.builder-external-id')?.value?.trim() || '',
+        calculator_allowed: block.querySelector('.builder-calculator-allowed')?.checked ?? true,
+        irt_a: irtA === '' ? '' : Number(irtA),
+        irt_b: irtB === '' ? '' : Number(irtB),
+        irt_c: irtC === '' ? '' : Number(irtC),
+        rationale_a: block.querySelector('.builder-rationale-a')?.value?.trim() || '',
+        rationale_b: block.querySelector('.builder-rationale-b')?.value?.trim() || '',
+        rationale_c: block.querySelector('.builder-rationale-c')?.value?.trim() || '',
+        rationale_d: block.querySelector('.builder-rationale-d')?.value?.trim() || '',
+    };
+}
+
+function writeBlockMetadata(block, src = {}) {
+    const subSel = block.querySelector('.builder-subdomain');
+    if (subSel && src.skill_subdomain) subSel.value = src.skill_subdomain;
+    const preCb = block.querySelector('.builder-is-pretest');
+    if (preCb) preCb.checked = Boolean(src.is_pretest);
+    const calcCb = block.querySelector('.builder-calculator-allowed');
+    if (calcCb) calcCb.checked = src.calculator_allowed !== undefined ? Boolean(src.calculator_allowed) : true;
+    const setVal = (sel, val) => {
+        const el = block.querySelector(sel);
+        if (el) el.value = val ?? '';
+    };
+    setVal('.builder-spr-hint', src.spr_hint || '');
+    setVal('.builder-expected-time', src.expected_time ?? '');
+    setVal('.builder-external-id', src.external_id || '');
+    setVal('.builder-irt-a', src.irt_a ?? '');
+    setVal('.builder-irt-b', src.irt_b ?? '');
+    setVal('.builder-irt-c', src.irt_c ?? '');
+    const exp = src.explanation && typeof src.explanation === 'object' ? src.explanation : src;
+    setVal('.builder-rationale-a', exp.rationale_a ?? src.rationale_a ?? '');
+    setVal('.builder-rationale-b', exp.rationale_b ?? src.rationale_b ?? '');
+    setVal('.builder-rationale-c', exp.rationale_c ?? src.rationale_c ?? '');
+    setVal('.builder-rationale-d', exp.rationale_d ?? src.rationale_d ?? '');
+}
+
+function syncBuilderBlockSubdomains(block, selectedSubdomain = '') {
+    const subSel = block.querySelector('.builder-subdomain');
+    const domain = block.querySelector('.builder-domain')?.value || '';
+    if (!subSel) return;
+    subSel.innerHTML = '<option value="">Select subdomain...</option>';
+    skillSubdomainsFor(domain).forEach(sub => {
+        const opt = document.createElement('option');
+        opt.value = sub.value;
+        opt.textContent = sub.label;
+        if (sub.value === selectedSubdomain) opt.selected = true;
+        subSel.appendChild(opt);
+    });
+}
+
+function removeLoadedBlockByQuestionId(qId) {
+    const block = document.querySelector(`.builder-block[data-question-id="${qId}"]`);
+    if (!block) return;
+    const index = block.dataset.index;
+    if (builderEditors[`stem_${index}`]) { builderEditors[`stem_${index}`].toTextArea(); delete builderEditors[`stem_${index}`]; }
+    if (builderEditors[`passage_${index}`]) { builderEditors[`passage_${index}`].toTextArea(); delete builderEditors[`passage_${index}`]; }
+    document.querySelector(`.live-preview-card[data-preview-index="${index}"]`)?.remove();
+    block.remove();
+}
+
+function initBuilderSidebarToolbar() {
+    const tabPane = document.getElementById('builder');
+    if (!tabPane || tabPane.dataset.builderToolbarBound === '1') return;
+    tabPane.dataset.builderToolbarBound = '1';
+
+    document.getElementById('builderRepublishNowBtn')?.addEventListener('click', async () => {
+        const selectedOpt = document.getElementById('builderModuleId')?.selectedOptions?.[0];
+        const testId = selectedOpt?.getAttribute('data-test-id');
+        if (!testId) return;
+        if (!await showCustomConfirm('Republish a new student-facing version with these draft changes?', 'info', 'Republish Test')) return;
+        await republishTest(testId, async () => {
+            await refreshTestDashboardData(captureTomSelectPreservation(null));
+            updateBuilderAdaptiveIrtBadge();
+        });
+    });
+
+    document.getElementById('builderSaveOrderBtn')?.addEventListener('click', async () => {
+        const moduleId = getTomSelectValue('builderModuleId');
+        const list = window.__builderExistingQuestions || [];
+        if (!moduleId || !list.length) return;
+        try {
+            const url = dashboardResourceUrl(MODULE_REORDER_QUESTIONS_URL_TEMPLATE, 'modules', moduleId);
+            await dashboardJsonFetch(url, 'PUT', { question_ids: list.map(q => q.id) });
+            hasPendingOrderChanges = false;
+            document.getElementById('builderSaveOrderBtn')?.classList.add('hidden');
+            showAlert('success', 'Question order saved.');
+            await fetchModuleQuestions(moduleId);
+            await refreshTestDashboardData(captureTomSelectPreservation(null));
+        } catch (err) {
+            showAlert('danger', err.message || 'Failed saving order.');
+        }
+    });
+
+    document.getElementById('builderSidebarClearBtn')?.addEventListener('click', () => builderSidebarSelection?.clear());
+
+    document.getElementById('builderSidebarLoadBtn')?.addEventListener('click', async () => {
+        const ids = builderSidebarSelection?.getSelected() || [];
+        for (const qId of ids) {
+            if (!document.querySelector(`.builder-block[data-question-id="${qId}"]`)) {
+                await loadExistingQuestionIntoWorkspace(qId, false);
+            }
+        }
+        builderSidebarSelection?.clear();
+    });
+
+    document.getElementById('builderSidebarDetachBtn')?.addEventListener('click', async () => {
+        const moduleId = getTomSelectValue('builderModuleId');
+        const ids = (builderSidebarSelection?.getSelected() || []).map(Number);
+        if (!moduleId || !ids.length) return;
+        if (!await showCustomConfirm(`Detach ${ids.length} question(s) from this module?`, 'warning', 'Detach Selected')) return;
+        try {
+            const json = await dashboardJsonFetch(QUESTIONS_BATCH_DETACH_URL || `${BASE_URL}/questions/batch-detach`, 'POST', {
+                module_id: Number(moduleId),
+                question_ids: ids,
+            });
+            ids.forEach(removeLoadedBlockByQuestionId);
+            builderSidebarSelection?.clear();
+            showAlert('success', json.message || 'Detached selected questions.');
+            await fetchModuleQuestions(moduleId);
+            await refreshTestDashboardData(captureTomSelectPreservation(null));
+        } catch (err) {
+            showAlert('danger', err.message);
+        }
+    });
+
+    document.getElementById('builderSidebarDeleteBtn')?.addEventListener('click', async () => {
+        const moduleId = getTomSelectValue('builderModuleId');
+        const ids = (builderSidebarSelection?.getSelected() || []).map(Number);
+        if (!ids.length) return;
+        if (!await showCustomConfirm(`Move ${ids.length} selected question(s) to Recycle Bin?`, 'warning', 'Delete Selected')) return;
+
+        await batchDeleteQuestions(ids, {
+            fallbackError: 'Delete failed.',
+            onSuccess: async json => {
+                ids.forEach(removeLoadedBlockByQuestionId);
+                builderSidebarSelection?.clear();
+                showAlert('success', json.message || 'Questions deleted.');
+                if (moduleId) await fetchModuleQuestions(moduleId);
+                await refreshTestDashboardData(captureTomSelectPreservation(null));
+            },
+        });
+    });
+}
 
 export function hasUnsavedChanges() {
     const blocks = document.querySelectorAll('.builder-block');
@@ -80,14 +245,48 @@ export function updateBuilderGridState() {
         }
     }
 
+    const selectEl = document.getElementById('builderModuleId');
+    const moduleId = getTomSelectValue('builderModuleId') || selectEl?.value || '';
+    const selectedOpt = moduleId && selectEl
+        ? Array.from(selectEl.options).find(opt => String(opt.value) === String(moduleId))
+        : selectEl?.selectedOptions?.[0];
+
+    const totalLimit = Number(selectedOpt?.getAttribute('data-total-questions') || 0);
+
+    const unsavedNewCount = document.querySelectorAll('.builder-block:not([data-question-id])').length;
+    const baseExistingCount = window.__builderExistingQuestions !== undefined
+        ? existingCount
+        : Number(selectedOpt?.getAttribute('data-questions-count') || 0);
+    const projectedModuleTotal = baseExistingCount + unsavedNewCount;
+    const isOverLimit = Boolean(moduleId) && totalLimit > 0 && projectedModuleTotal > totalLimit;
+
     // Update the counter badge
     const badge = document.getElementById('builderActiveCountBadge');
     if (badge) {
-        badge.textContent = blockCount === 1 ? '1 question' : `${blockCount} questions`;
-        if (blockCount === 0) {
-            badge.className = "bg-slate-100 border border-slate-200 text-slate-500 font-bold px-3 py-1 text-sm rounded-full";
+        if (moduleId && totalLimit > 0) {
+            const label = `${projectedModuleTotal} / ${totalLimit} questions`;
+            badge.textContent = isOverLimit ? `${label} (+${projectedModuleTotal - totalLimit} over)` : label;
+            badge.className = isOverLimit
+                ? 'bg-amber-50 border border-amber-300 text-amber-800 font-bold px-3 py-1 text-sm rounded-full'
+                : 'bg-[var(--color-brand-soft)] border border-brand/20 text-brand font-bold px-3 py-1 text-sm rounded-full';
         } else {
-            badge.className = "bg-[var(--color-brand-soft)] border border-brand/20 text-brand font-bold px-3 py-1 text-sm rounded-full";
+            badge.textContent = blockCount === 1 ? '1 question' : `${blockCount} questions`;
+            badge.className = blockCount === 0
+                ? 'bg-slate-100 border border-slate-200 text-slate-500 font-bold px-3 py-1 text-sm rounded-full'
+                : 'bg-[var(--color-brand-soft)] border border-brand/20 text-brand font-bold px-3 py-1 text-sm rounded-full';
+        }
+    }
+
+    const capAlert = document.getElementById('builderCapacityWarningAlert');
+    const capText = document.getElementById('builderCapacityWarningText');
+    if (capAlert && capText) {
+        if (isOverLimit) {
+            const excess = projectedModuleTotal - totalLimit;
+            const draftNote = unsavedNewCount > 0 ? ` (includes ${unsavedNewCount} unsaved new card(s))` : '';
+            capText.textContent = `Module question limit exceeded: ${projectedModuleTotal} / ${totalLimit} questions (+${excess} over)${draftNote}.`;
+            capAlert.classList.remove('hidden');
+        } else {
+            capAlert.classList.add('hidden');
         }
     }
 
@@ -95,6 +294,7 @@ export function updateBuilderGridState() {
 }
 
 export function updateBuilderAdaptiveIrtBadge() {
+    initBuilderSidebarToolbar();
     const selectEl = document.getElementById('builderModuleId');
     const selectedOpt = selectEl?.selectedOptions?.[0];
 
@@ -429,12 +629,16 @@ export function isBlockUnchanged(block) {
     const questionType = block.querySelector('.builder-format-mcq').checked ? 'multiple_choice' : 'student_produced_response';
     const explanation = block.querySelector('.builder-explanation').value.trim();
 
+    const meta = readBlockMetadata(block);
     if (stem !== original.stem) return false;
     if (passageContent !== original.passage_content) return false;
     if (difficulty !== original.difficulty) return false;
     if (skillDomain !== original.skill_domain) return false;
     if (questionType !== original.question_type) return false;
     if (explanation !== original.explanation) return false;
+    for (const key of Object.keys(meta)) {
+        if (String(meta[key] ?? '') !== String(original[key] ?? '')) return false;
+    }
 
     if (questionType === 'multiple_choice') {
         const correctChoice = block.querySelector('.builder-correct-radio:checked')?.value || '';
@@ -493,6 +697,7 @@ export function clearUnchangedQuestions() {
 }
 
 export function updateSidebarNavigator() {
+    initBuilderSidebarToolbar();
     const navigator = document.getElementById('builderSidebarNavigator');
     if (!navigator) return;
 
@@ -506,29 +711,28 @@ export function updateSidebarNavigator() {
                 No questions. Add a question to start.
             </div>
         `;
+        builderSidebarSelection?.clear();
         updateBuilderGridState();
         return;
     }
 
     navigator.innerHTML = '';
 
-    // Create a container for existing questions
     if (existingQs.length > 0) {
         const existingHeader = document.createElement('div');
-        existingHeader.className = "text-sm font-bold text-slate-500 uppercase tracking-wider px-2 py-1 mb-1.5 flex justify-between items-center";
+        existingHeader.className = 'text-sm font-bold text-slate-500 uppercase tracking-wider px-2 py-1 mb-1.5 flex justify-between items-center';
         existingHeader.innerHTML = `<span>Module Questions (${existingQs.length})</span>`;
         navigator.appendChild(existingHeader);
 
         existingQs.forEach((q, i) => {
-            navigator.appendChild(buildExistingQuestionNavItem(q, i, navigator));
+            navigator.appendChild(buildExistingQuestionNavItem(q, i, existingQs.length, navigator));
         });
     }
 
-    // Get any new blocks (blocks that do not have data-question-id)
     const newBlocks = [...blocks].filter(b => !b.dataset.questionId);
     if (newBlocks.length > 0) {
         const draftHeader = document.createElement('div');
-        draftHeader.className = "text-sm font-bold text-slate-500 uppercase tracking-wider px-2 py-1 mt-3 mb-1.5";
+        draftHeader.className = 'text-sm font-bold text-slate-500 uppercase tracking-wider px-2 py-1 mt-3 mb-1.5';
         draftHeader.textContent = `New Drafts (${newBlocks.length})`;
         navigator.appendChild(draftHeader);
 
@@ -536,78 +740,103 @@ export function updateSidebarNavigator() {
             navigator.appendChild(buildDraftNavItem(block, i, existingQs.length, navigator));
         });
     }
+
+    if (!builderSidebarSelection) {
+        builderSidebarSelection = createBulkSelection({
+            containerSelector: '#builderSidebarNavigator',
+            checkboxSelector: '.builder-sidebar-cb',
+            selectAllSelector: '#builderSidebarSelectAll',
+            barSelector: '#builderSidebarBatchBar',
+            countSelector: '#builderSidebarSelectedCount',
+            keyAttr: 'data-id',
+        });
+    } else {
+        builderSidebarSelection.bind();
+        builderSidebarSelection.syncDom();
+    }
+    document.getElementById('builderSaveOrderBtn')?.classList.toggle('hidden', !hasPendingOrderChanges);
     updateBuilderGridState();
 }
 
-/**
- * Build one "Module Questions" sidebar entry for an already-saved question.
- * Clicking it either jumps to the block already loaded in the workspace, or
- * fetches and loads the question in.
- */
-function buildExistingQuestionNavItem(q, i, navigator) {
+function buildExistingQuestionNavItem(q, i, totalCount, navigator) {
     const qId = q.id;
-    // Check if this existing question is loaded in the workspace
     const loadedBlock = document.querySelector(`.builder-block[data-question-id="${qId}"]`);
     const isLoaded = !!loadedBlock;
 
-    const item = document.createElement('a');
-    item.href = "javascript:void(0)";
+    const item = document.createElement('div');
     item.dataset.navQuestionId = qId;
-
-    if (isLoaded) {
-        item.className = "list-group-item list-group-item-action border border-brand/30 bg-[var(--color-brand-soft)]/50 rounded-xl p-2.5 flex flex-col gap-1 mb-2 hover:bg-[var(--color-brand-soft)] transition-all duration-150 active-question-item";
-    } else {
-        item.className = "list-group-item list-group-item-action border border-slate-200 bg-white hover:bg-slate-50 rounded-xl p-2.5 flex flex-col gap-1 mb-2 transition-all duration-150";
-    }
+    item.className = isLoaded
+        ? 'list-group-item border border-brand/30 bg-[var(--color-brand-soft)]/50 rounded-xl p-2.5 flex flex-col gap-1.5 mb-2 hover:bg-[var(--color-brand-soft)] transition-all duration-150 active-question-item'
+        : 'list-group-item border border-slate-200 bg-white hover:bg-slate-50 rounded-xl p-2.5 flex flex-col gap-1.5 mb-2 transition-all duration-150';
 
     const stemText = stripTags(q.stem || '');
     const snippet = stemText.length <= 60 ? stemText : stemText.slice(0, 60) + '…';
 
     const difficultyBadge = q.difficulty
-        ? `<span class="bg-slate-100 text-slate-655 text-slate-600 font-mono text-[9px] px-1.5 py-0.5 rounded capitalize">${q.difficulty}</span>`
+        ? `<span class="bg-slate-100 text-slate-600 text-sm px-1.5 py-0.5 rounded capitalize">${escapeHtml(q.difficulty)}</span>`
         : '';
 
-    const badgeBg = isLoaded ? 'bg-[var(--color-brand-soft)] bg-[var(--color-brand-soft)] border border-brand/20' : 'bg-slate-100 border border-slate-200';
+    const badgeBg = isLoaded ? 'bg-[var(--color-brand-soft)] border border-brand/20' : 'bg-slate-100 border border-slate-200';
     const badgeText = isLoaded ? 'text-brand' : 'text-slate-600';
+    const safeDomain = escapeHtml(humanizeUnderscores(q.skill_domain || 'No Domain'));
+    const safeQId = escapeHtml(qId);
+    const safeQNum = escapeHtml(q.question_number || (i + 1));
 
     item.innerHTML = `
-        <div class="flex items-center justify-between gap-2">
-            <span class="font-bold text-sm ${isLoaded ? 'text-brand' : 'text-slate-700'}">
-                Q#${q.question_number || (i + 1)}
-                <span class="font-bold px-1 py-0.5 text-[8px] rounded uppercase ${badgeBg} ${badgeText}">
-                    ${isLoaded ? 'Editing' : 'Stored'}
-                </span>
-            </span>
-            <span class="text-[9px] font-mono text-slate-500">ID: ${q.id}</span>
+        <div class="flex items-center justify-between gap-1.5">
+            <div class="flex items-center gap-2 min-w-0">
+                <input type="checkbox" class="builder-sidebar-cb w-4 h-4 rounded border-slate-300 text-brand cursor-pointer shrink-0 focus-visible:ring-2 focus-visible:ring-brand/30" data-id="${safeQId}" aria-label="Select question #${safeQNum}">
+                <button type="button" class="builder-nav-load-btn flex items-center gap-1.5 min-w-0 text-left font-bold text-sm ${isLoaded ? 'text-brand' : 'text-slate-700'} cursor-pointer rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/30">
+                    <span>Q#${safeQNum}</span>
+                    <span class="font-bold px-1.5 py-0.5 text-sm rounded ${badgeBg} ${badgeText}">
+                        ${isLoaded ? 'Editing' : 'Stored'}
+                    </span>
+                </button>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+                <button type="button" class="builder-move-up-btn px-1.5 py-0.5 text-sm rounded border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-30 cursor-pointer focus-visible:ring-2 focus-visible:ring-brand/30" title="Move up" aria-label="Move up" ${i === 0 ? 'disabled' : ''}>▲</button>
+                <button type="button" class="builder-move-down-btn px-1.5 py-0.5 text-sm rounded border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-30 cursor-pointer focus-visible:ring-2 focus-visible:ring-brand/30" title="Move down" aria-label="Move down" ${i >= totalCount - 1 ? 'disabled' : ''}>▼</button>
+            </div>
         </div>
-        <div class="text-sm ${isLoaded ? 'text-brand/80' : 'text-slate-500'} truncate mt-0.5" title="${escapeHtml(stemText || '(Empty stem)')}">
-            ${snippet || '(Empty stem)'}
-        </div>
-        <div class="flex items-center justify-between gap-1 mt-1">
-            <span class="text-[9px] text-slate-500 truncate max-w-[120px]" title="${escapeHtml(humanizeUnderscores(q.skill_domain || 'No Domain'))}">${humanizeUnderscores(q.skill_domain || 'No Domain')}</span>
-            ${difficultyBadge}
-        </div>
+        <button type="button" class="builder-nav-load-btn text-left w-full rounded cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/30">
+            <div class="text-sm ${isLoaded ? 'text-brand/80' : 'text-slate-600'} truncate" title="${escapeHtml(stemText || '(Empty stem)')}">
+                ${escapeHtml(snippet) || '(Empty stem)'}
+            </div>
+            <div class="flex items-center justify-between gap-1.5 mt-1">
+                <span class="text-sm text-slate-500 truncate max-w-[130px]" title="${safeDomain}">${safeDomain}</span>
+                <span class="text-sm font-mono text-slate-500">ID:${escapeHtml(q.id)}</span>
+                ${difficultyBadge}
+            </div>
+        </button>
     `;
 
-    item.onclick = async function () {
-        if (isSavingBuilder) return;
-        if (isLoaded) {
-            renderLivePreviewCard(loadedBlock);
-            loadedBlock.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            syncLivePreviewScroll(loadedBlock);
-            // Highlight the item
-            navigator.querySelectorAll('.list-group-item').forEach(el => el.classList.remove('border-brand/50', 'bg-[var(--color-brand-soft)]'));
-            item.classList.add('border-brand/50', 'bg-[var(--color-brand-soft)]');
-        } else {
-            item.innerHTML = `
-                <div class="text-slate-500 text-center py-2 text-sm font-medium">
-                    <div class="animate-spin inline-block w-4 h-4 border-2 border-brand border-t-transparent rounded-full mr-2 align-middle"></div>
-                    <span class="align-middle">Loading details...</span>
-                </div>
-            `;
-            await loadExistingQuestionIntoWorkspace(qId);
-        }
+    const moveBy = delta => {
+        const arr = window.__builderExistingQuestions;
+        const nextIdx = i + delta;
+        if (!Array.isArray(arr) || nextIdx < 0 || nextIdx >= arr.length) return;
+        [arr[nextIdx], arr[i]] = [arr[i], arr[nextIdx]];
+        arr.forEach((row, idx) => { row.question_number = idx + 1; });
+        hasPendingOrderChanges = true;
+        updateSidebarNavigator();
     };
+
+    item.querySelector('.builder-move-up-btn')?.addEventListener('click', () => moveBy(-1));
+    item.querySelector('.builder-move-down-btn')?.addEventListener('click', () => moveBy(1));
+
+    item.querySelectorAll('.builder-nav-load-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            if (isSavingBuilder) return;
+            if (isLoaded) {
+                renderLivePreviewCard(loadedBlock);
+                loadedBlock.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                syncLivePreviewScroll(loadedBlock);
+                navigator.querySelectorAll('.list-group-item').forEach(el => el.classList.remove('border-brand/50', 'bg-[var(--color-brand-soft)]'));
+                item.classList.add('border-brand/50', 'bg-[var(--color-brand-soft)]');
+            } else {
+                await loadExistingQuestionIntoWorkspace(qId);
+            }
+        });
+    });
 
     return item;
 }
@@ -636,18 +865,18 @@ function buildDraftNavItem(block, i, existingCount, navigator) {
 
     item.innerHTML = `
         <div class="flex items-center justify-between gap-2">
-            <span class="font-bold text-sm text-brand text-brand">
+            <span class="font-bold text-sm text-brand">
                 Q#${existingCount + i + 1}
-                <span class="bg-[var(--color-brand-soft)] border border-brand/20 text-brand font-bold px-1 py-0.5 text-[8px] rounded uppercase">Draft</span>
+                <span class="bg-[var(--color-brand-soft)] border border-brand/20 text-brand font-bold px-1.5 py-0.5 text-sm rounded uppercase">Draft</span>
             </span>
-            <span class="badge bg-slate-100 border border-slate-250 text-slate-600 font-mono text-[8px] uppercase">${qType}</span>
+            <span class="badge bg-slate-100 border border-slate-200 text-slate-600 font-mono text-sm uppercase">${qType}</span>
         </div>
         <div class="text-sm text-slate-500 truncate mt-0.5" title="${escapeHtml(stemText || '(Empty stem)')}">
-            ${snippet || '(Empty stem)'}
+            ${escapeHtml(snippet) || '(Empty stem)'}
         </div>
         <div class="flex items-center justify-between gap-1 mt-1">
-            <span class="text-[9px] text-slate-500 truncate max-w-[120px]" title="${escapeHtml(domainLabel)}">${domainLabel}</span>
-            <span class="bg-slate-100 border border-slate-250 text-slate-655 text-slate-600 font-mono text-[9px] px-1.5 py-0.5 rounded capitalize">${difficulty}</span>
+            <span class="text-sm text-slate-500 truncate max-w-[120px]" title="${escapeHtml(domainLabel)}">${escapeHtml(domainLabel)}</span>
+            <span class="bg-slate-100 border border-slate-200 text-slate-600 text-sm px-1.5 py-0.5 rounded capitalize">${escapeHtml(difficulty)}</span>
         </div>
     `;
 
@@ -767,6 +996,7 @@ export function syncBuilderBlockDomain(block) {
 
     const domainSelect = block.querySelector('.builder-domain');
     const currentVal = domainSelect.value;
+    const currentSubVal = block.querySelector('.builder-subdomain')?.value || '';
     domainSelect.innerHTML = '<option value="">Select domain...</option>';
     if (type && SKILL_DOMAINS[type]) {
         SKILL_DOMAINS[type].forEach(d => {
@@ -775,6 +1005,11 @@ export function syncBuilderBlockDomain(block) {
             if (d.value === currentVal) opt.selected = true;
             domainSelect.appendChild(opt);
         });
+    }
+    syncBuilderBlockSubdomains(block, currentSubVal);
+    if (domainSelect.dataset.subBound !== '1') {
+        domainSelect.dataset.subBound = '1';
+        domainSelect.addEventListener('change', () => syncBuilderBlockSubdomains(block, ''));
     }
 }
 
@@ -915,6 +1150,8 @@ export async function fetchModuleQuestions(moduleId) {
         const json = await response.json();
         if (token !== fetchModuleQuestionsToken) return;
         window.__builderExistingQuestions = json.data || [];
+        hasPendingOrderChanges = false;
+        builderSidebarSelection?.clear();
 
         // Auto set Start Position to next number
         const startPosInput = document.getElementById('builderStartPosition');
@@ -961,6 +1198,19 @@ export async function loadExistingQuestionIntoWorkspace(qId, autoScroll = true) 
             passage_content: pContent,
             difficulty: question.difficulty || '',
             skill_domain: question.skill_domain || '',
+            skill_subdomain: question.skill_subdomain || '',
+            is_pretest: Boolean(question.is_pretest),
+            spr_hint: question.spr_hint || '',
+            expected_time: question.expected_time ?? '',
+            external_id: question.external_id || '',
+            calculator_allowed: question.calculator_allowed !== undefined ? Boolean(question.calculator_allowed) : true,
+            irt_a: question.irt_a ?? '',
+            irt_b: question.irt_b ?? '',
+            irt_c: question.irt_c ?? '',
+            rationale_a: question.explanation?.rationale_a || '',
+            rationale_b: question.explanation?.rationale_b || '',
+            rationale_c: question.explanation?.rationale_c || '',
+            rationale_d: question.explanation?.rationale_d || '',
             question_type: question.question_type || 'multiple_choice',
             explanation: question.explanation?.explanation || '',
             choices: (question.answer_choices || question.answerChoices || []).map(c => ({ label: c.label, content: c.content || '', is_correct: c.is_correct === 1 || c.is_correct === true })),
@@ -981,9 +1231,9 @@ export async function loadExistingQuestionIntoWorkspace(qId, autoScroll = true) 
         block.dataset.questionId = question.id;
 
         // Update the display title
-        const titleEl = block.querySelector('.text-sm.font-extrabold.text-white');
+        const titleEl = block.querySelector('.builder-block-title');
         if (titleEl) {
-            titleEl.innerHTML = `${icon('question-circle', 'w-4 h-4 text-amber-400')} Question #${builderBlockCount} <span class="bg-brand/20 text-brand font-extrabold px-1.5 py-0.5 text-sm rounded uppercase ml-2">Existing ID: ${question.id}</span>`;
+            titleEl.innerHTML = `${icon('question-circle', 'w-4 h-4 text-amber-500')} Question #${builderBlockCount} <span class="bg-brand/15 text-brand font-extrabold px-1.5 py-0.5 text-sm rounded uppercase ml-2">ID: ${question.id}</span>`;
         }
 
         container.appendChild(block);
@@ -996,10 +1246,12 @@ export async function loadExistingQuestionIntoWorkspace(qId, autoScroll = true) 
         // Initialize Skill/Domain dropdown options based on section type
         syncBuilderBlockDomain(block);
 
-        // Prepopulate basic values
+        // Prepopulate basic & advanced values
         block.querySelector('.builder-domain').value = question.skill_domain || '';
+        syncBuilderBlockSubdomains(block, question.skill_subdomain || '');
         block.querySelector('.builder-difficulty').value = question.difficulty || '';
         block.querySelector('.builder-explanation').value = question.explanation?.explanation || '';
+        writeBlockMetadata(block, question);
 
         // Initialize EasyMDE for Stem
         builderEditors[`stem_${builderBlockCount}`] = new EasyMDE({
@@ -1161,19 +1413,35 @@ function extractAndValidateBlockData(block, sectionType) {
         }
     }
 
+    const meta = readBlockMetadata(block);
+
     if (qId) {
-        return {
+        const updatePayload = {
             id: qId,
             stem,
             question_type: questionType,
             difficulty,
             skill_domain: skillDomain,
+            skill_subdomain: meta.skill_subdomain || null,
+            is_pretest: meta.is_pretest ? 1 : 0,
+            calculator_allowed: meta.calculator_allowed ? 1 : 0,
+            spr_hint: meta.spr_hint || null,
+            expected_time: meta.expected_time === '' ? null : meta.expected_time,
+            external_id: meta.external_id || null,
             passage_content: passageContent,
             explanation,
+            rationale_a: meta.rationale_a || null,
+            rationale_b: meta.rationale_b || null,
+            rationale_c: meta.rationale_c || null,
+            rationale_d: meta.rationale_d || null,
             choices,
             correct_choice: correctChoice,
             spr_answers: sprAnswers,
         };
+        if (meta.irt_a !== '') updatePayload.irt_a = meta.irt_a;
+        if (meta.irt_b !== '') updatePayload.irt_b = meta.irt_b;
+        if (meta.irt_c !== '') updatePayload.irt_c = meta.irt_c;
+        return updatePayload;
     }
 
     // For new questions, the bulk-store endpoint expects spr_correct_answers as array
@@ -1182,8 +1450,21 @@ function extractAndValidateBlockData(block, sectionType) {
         question_type: questionType,
         difficulty: difficulty || 'medium',
         skill_domain: skillDomain || (sectionType === 'math' ? 'algebra' : 'information_and_ideas'),
+        skill_subdomain: meta.skill_subdomain || null,
+        is_pretest: meta.is_pretest,
+        calculator_allowed: meta.calculator_allowed,
+        spr_hint: meta.spr_hint || null,
+        external_id: meta.external_id || null,
         explanation,
+        rationale_a: meta.rationale_a || null,
+        rationale_b: meta.rationale_b || null,
+        rationale_c: meta.rationale_c || null,
+        rationale_d: meta.rationale_d || null,
     };
+    if (meta.expected_time !== '') newQItem.expected_time = meta.expected_time;
+    if (meta.irt_a !== '') newQItem.irt_a = meta.irt_a;
+    if (meta.irt_b !== '') newQItem.irt_b = meta.irt_b;
+    if (meta.irt_c !== '') newQItem.irt_c = meta.irt_c;
 
     if (sectionType === 'reading_writing' && passageContent) {
         newQItem.passage = {
@@ -1223,29 +1504,26 @@ async function submitExistingQuestionUpdates(existingQuestionsToUpdate, csrfToke
     }
 }
 
-async function submitNewQuestionsBulk(newQuestionsToCreate, moduleId, csrfToken) {
-    if (newQuestionsToCreate.length === 0) return;
+async function submitNewQuestionsBulk(newQuestionsToCreate, moduleId) {
+    if (newQuestionsToCreate.length === 0) return { cancelled: false };
 
     const startPosition = parseInt(document.getElementById('builderStartPosition').value) || 1;
     const bulkPayload = {
         module_id: moduleId,
         start_position: startPosition,
-        items: newQuestionsToCreate
+        items: newQuestionsToCreate,
     };
 
-    const response = await fetch(BULK_STORE_URL, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-            'X-CSRF-TOKEN': csrfToken
-        },
-        body: JSON.stringify(bulkPayload)
-    });
-
-    if (!response.ok) {
-        const result = await response.json();
-        throw new Error(`Failed to save new questions: ${result.message || result.errors ? Object.values(result.errors).flat().join(' ') : response.statusText}`);
+    try {
+        return await dashboardJsonWithCapacityConfirm(
+            BULK_STORE_URL,
+            'POST',
+            bulkPayload,
+            showCustomConfirm,
+            { mode: 'insert' }
+        );
+    } catch (err) {
+        throw new Error(`Failed to save new questions: ${err.message}`);
     }
 }
 
@@ -1336,11 +1614,12 @@ export async function submitBuilderQuestions() {
     try {
         const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
 
+        if (newQuestionsToCreate.length > 0) {
+            const bulkRes = await submitNewQuestionsBulk(newQuestionsToCreate, targetModuleId);
+            if (bulkRes?.cancelled) return;
+        }
         if (existingQuestionsToUpdate.length > 0) {
             await submitExistingQuestionUpdates(existingQuestionsToUpdate, csrfToken);
-        }
-        if (newQuestionsToCreate.length > 0) {
-            await submitNewQuestionsBulk(newQuestionsToCreate, targetModuleId, csrfToken);
         }
 
         // Persistence confirmed: clear recovery draft
@@ -1451,7 +1730,8 @@ export function saveBuilderDraft() {
             choices,
             correct_choice: correctChoice,
             spr_answers: sprAnswers,
-            explanation
+            explanation,
+            ...readBlockMetadata(block),
         });
     });
 
@@ -1573,9 +1853,9 @@ export async function restoreBuilderDraft(targetModuleId = null) {
 
             if (bData.id) {
                 block.dataset.questionId = bData.id;
-                const titleEl = block.querySelector('.text-sm.font-extrabold.text-white');
+                const titleEl = block.querySelector('.builder-block-title');
                 if (titleEl) {
-                    titleEl.innerHTML = `${icon('question-circle', 'w-4 h-4 text-amber-400')} Question #${builderBlockCount} <span class="bg-brand/20 text-brand font-extrabold px-1.5 py-0.5 text-sm rounded uppercase ml-2">Existing ID: ${bData.id}</span>`;
+                    titleEl.innerHTML = `${icon('question-circle', 'w-4 h-4 text-amber-500')} Question #${builderBlockCount} <span class="bg-brand/15 text-brand font-extrabold px-1.5 py-0.5 text-sm rounded uppercase ml-2">ID: ${bData.id}</span>`;
                 }
             }
 
@@ -1590,8 +1870,10 @@ export async function restoreBuilderDraft(targetModuleId = null) {
 
             // Populate values
             block.querySelector('.builder-domain').value = bData.skill_domain || '';
+            syncBuilderBlockSubdomains(block, bData.skill_subdomain || '');
             block.querySelector('.builder-difficulty').value = bData.difficulty || '';
             block.querySelector('.builder-explanation').value = bData.explanation || '';
+            writeBlockMetadata(block, bData);
 
             // EasyMDE Stem
             builderEditors[`stem_${builderBlockCount}`] = new EasyMDE({

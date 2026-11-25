@@ -44,10 +44,47 @@
                     </div>
                 </div>
             </div>
+            <div id="testsBatchBar"
+                class="hidden px-6 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3 border-b border-slate-700">
+                <div class="flex items-center gap-2 text-sm font-bold">
+                    <span id="testsSelectedCount">0</span> selected
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="testsBatchPublishBtn"
+                        class="px-3 py-1.5 text-sm font-bold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer">
+                        Publish / Republish
+                    </button>
+                    <button type="button" id="testsBatchUnpublishBtn"
+                        class="px-3 py-1.5 text-sm font-bold rounded-lg bg-slate-700 hover:bg-slate-600 text-white cursor-pointer">
+                        Unpublish
+                    </button>
+                    <button type="button" id="testsBatchArchiveBtn"
+                        class="px-3 py-1.5 text-sm font-bold rounded-lg bg-amber-600 hover:bg-amber-500 text-white cursor-pointer">
+                        Archive
+                    </button>
+                    <button type="button" id="testsBatchPublicBtn"
+                        class="px-3 py-1.5 text-sm font-bold rounded-lg bg-brand hover:bg-brand-hover text-white cursor-pointer">
+                        Make Public
+                    </button>
+                    <button type="button" id="testsBatchPrivateBtn"
+                        class="px-3 py-1.5 text-sm font-bold rounded-lg bg-slate-700 hover:bg-slate-600 text-white cursor-pointer">
+                        Make Private
+                    </button>
+                    <button type="button" id="testsBatchDeleteBtn"
+                        class="px-3 py-1.5 text-sm font-bold rounded-lg bg-rose-600 hover:bg-rose-500 text-white cursor-pointer">
+                        Delete
+                    </button>
+                    <button type="button" id="testsBatchClearBtn"
+                        class="px-2.5 py-1.5 text-sm font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer">
+                        Clear
+                    </button>
+                </div>
+            </div>
             <p class="lg:hidden px-4 py-2 text-sm text-slate-600">Scroll horizontally to view all columns.</p>
             <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tests table">
                 <table class="teacher-data-table teacher-tests-table w-full text-left text-sm text-slate-600">
                     <colgroup>
+                        <col class="col-select" style="width: 44px;">
                         <col class="col-id">
                         <col class="col-title">
                         <col class="col-type">
@@ -60,6 +97,11 @@
                     </colgroup>
                     <thead>
                         <tr>
+                            <th class="text-center">
+                                <input type="checkbox" id="testsSelectAll"
+                                    class="w-4 h-4 text-brand border-slate-300 bg-white rounded cursor-pointer"
+                                    aria-label="Select all tests on page">
+                            </th>
                             <th class="text-center">Id</th>
                             <th>Title</th>
                             <th>Type</th>
@@ -95,6 +137,7 @@
                         'is_shared' => auth()->user()->role === 'teacher' && $t->created_by !== auth()->id() && $t->shares->contains('user_id', auth()->id()),
                         'shares_count' => $t->shares_count ?? $t->shares->count(),
                         'user_tests_count' => (int) $t->user_tests_count,
+                        'has_unpublished_changes' => (bool) $t->has_unpublished_changes,
                         'adaptive_sections' => $t->test_type === 'adaptive_full_length'
                             ? $t->sections->map(fn ($s) => [
                                 'name' => $s->name,

@@ -5,7 +5,7 @@ import { captureTomSelectPreservation, initTomSelectOn } from './utils/tomselect
 import { loadHeavyDependencies } from './utils/script-loader.js';
 import { removeMediaFromEditModal } from './ui/editors.js';
 import { initModulesSearch } from './components/modules.js';
-import { initRemoteQuestionPicker } from './components/questions.js';
+import { initQuestionsBatchActions } from './components/questions.js';
 import {
     addBuilderBlock, clearBuilderWorkspace, fetchModuleQuestions, submitBuilderQuestions,
     handleClearBuilder, restoreBuilderDraft, clearUnchangedQuestions, hasUnsavedChanges
@@ -84,18 +84,6 @@ document.addEventListener('DOMContentLoaded', async function () {
         btn.addEventListener('click', (e) => {
             const target = btn.getAttribute('data-bs-target');
             if (target) {
-                // Immediately hide tables to prevent any visual snap or data jumping
-                const testsTable = document.getElementById('testsTabulatorTable');
-                if (testsTable) {
-                    testsTable.classList.remove('opacity-100');
-                    testsTable.classList.add('opacity-0');
-                }
-                const sectionsTable = document.getElementById('sectionsTabulatorTable');
-                if (sectionsTable) {
-                    sectionsTable.classList.remove('opacity-100');
-                    sectionsTable.classList.add('opacity-0');
-                }
-
                 sessionStorage.setItem(TEST_DASHBOARD_TAB_KEY, target);
                 requestAnimationFrame(() => {
                     setTimeout(() => {
@@ -116,9 +104,6 @@ document.addEventListener('DOMContentLoaded', async function () {
         setTimeout(() => initTomSelectBatch(index + batchSize), 0);
     }
     initTomSelectBatch();
-
-    initRemoteQuestionPicker('answerQuestionId', '');
-    initRemoteQuestionPicker('explanationQuestionId', '');
 
     document.getElementById('addBuilderBlockBtn')?.addEventListener('click', addBuilderBlock);
 
@@ -229,6 +214,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         },
     });
     BulkImport.initBulkImport();
+    initQuestionsBatchActions();
 
     // Question Bank Filters Event Listeners
     const applyFilterBtn = document.getElementById('questionsTableFilterBtn');
@@ -239,13 +225,16 @@ document.addEventListener('DOMContentLoaded', async function () {
             const query = document.getElementById('questionsTableFilter')?.value || '';
             const section = document.getElementById('questionsTableSectionFilter')?.value || '';
             const status = document.getElementById('questionsTableStatusFilter')?.value || '';
+            const difficulty = document.getElementById('questionsTableDifficultyFilter')?.value || '';
+            const domain = document.getElementById('questionsTableDomainFilter')?.value || '';
+            const pretest = document.getElementById('questionsTablePretestFilter')?.value || '';
 
             const moduleFilterEl = document.getElementById('questionsTableModuleFilter');
             const module = moduleFilterEl
                 ? (moduleFilterEl.tomselect ? moduleFilterEl.tomselect.getValue() : moduleFilterEl.value)
                 : '';
 
-            updateQuestionsFilter({ query, section, status, module, page: 1 });
+            updateQuestionsFilter({ query, section, status, module, difficulty, domain, pretest, page: 1 });
             try {
                 await refreshQuestionsTableOnly();
             } catch (err) {
@@ -254,16 +243,31 @@ document.addEventListener('DOMContentLoaded', async function () {
         });
     }
 
+    document.getElementById('questionsPerPageSelect')?.addEventListener('change', async function (e) {
+        updateQuestionsFilter({ per_page: Number(e.target.value) || 30, page: 1 });
+        try {
+            await refreshQuestionsTableOnly();
+        } catch (err) {
+            showAlert('danger', 'Failed updating page size: ' + err.message);
+        }
+    });
+
     if (clearFilterBtn) {
         clearFilterBtn.addEventListener('click', async function () {
             const filterInput = document.getElementById('questionsTableFilter');
             const secFilter = document.getElementById('questionsTableSectionFilter');
             const statusFilter = document.getElementById('questionsTableStatusFilter');
             const modFilter = document.getElementById('questionsTableModuleFilter');
+            const diffFilter = document.getElementById('questionsTableDifficultyFilter');
+            const domainFilter = document.getElementById('questionsTableDomainFilter');
+            const pretestFilter = document.getElementById('questionsTablePretestFilter');
 
             if (filterInput) filterInput.value = '';
             if (secFilter) secFilter.value = '';
             if (statusFilter) statusFilter.value = '';
+            if (diffFilter) diffFilter.value = '';
+            if (domainFilter) domainFilter.value = '';
+            if (pretestFilter) pretestFilter.value = '';
             if (modFilter) {
                 if (modFilter.tomselect) modFilter.tomselect.setValue('', true);
                 else modFilter.value = '';

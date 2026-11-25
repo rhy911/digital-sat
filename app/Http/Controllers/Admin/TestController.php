@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\StoreTestRequest;
 use App\Http\Requests\Admin\UpdateTestRequest;
 use App\Models\Test;
+use App\Services\BulkQuestionImportService;
 use App\Services\DifficultyDistributionAdvisor;
 use App\Services\TestManagementService;
 use App\Services\TestStructureService;
@@ -16,6 +17,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\Response;
 
 class TestController extends Controller
 {
@@ -70,22 +72,30 @@ class TestController extends Controller
             $validated['is_public'] = filter_var($validated['is_public'], FILTER_VALIDATE_BOOLEAN);
         }
 
-        $requestingPublish = isset($validated['status']) && $validated['status'] === 'active' && ! $family->is_published;
+        $requestingPublish = $request->boolean('republish')
+            || (isset($validated['status']) && $validated['status'] === 'active' && (! $family->is_published || ($test->has_unpublished_changes && count($validated) === 1)));
         $requestingUnpublish = isset($validated['status']) && $validated['status'] === 'draft' && $family->is_published;
-
-        if ($family->is_published && ! $requestingUnpublish && ! $requestingPublish) {
-            abort(409, 'Unpublish the test before editing its content.');
-        }
+        $requestingArchive = isset($validated['status']) && $validated['status'] === 'archived';
 
         $publishedTest = null;
         $warnings = [];
 
-        DB::transaction(function () use ($test, $validated, $requestingPublish, $requestingUnpublish, $request, &$publishedTest, &$warnings) {
-            $test->update($validated);
+        DB::transaction(function () use ($test, $family, $validated, $requestingPublish, $requestingUnpublish, $requestingArchive, $request, &$publishedTest, &$warnings) {
+            $test->fill($validated);
+            $hasChanges = $test->isDirty();
+            if ($family->is_published && ! $requestingPublish && ! $requestingUnpublish && ! $requestingArchive && $hasChanges) {
+                $test->has_unpublished_changes = true;
+            }
+            if ($requestingArchive) {
+                $test->has_unpublished_changes = false;
+            }
+            $test->save();
 
             if ($requestingPublish) {
                 $publishedTest = $this->testManagement->publishTest($test, $request->user());
                 $warnings = $this->difficultyAdvisor->warnings($publishedTest);
+            } elseif ($requestingArchive && $family->is_published) {
+                $family->update(['is_published' => false]);
             } elseif ($requestingUnpublish) {
                 $this->testManagement->unpublishTest($test, $request->user());
             }
@@ -271,5 +281,154 @@ class TestController extends Controller
                 'test_type_lock_reason' => $lockReason,
             ],
         ]);
+    }
+
+    public function batchStatus(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'test_ids' => ['required', 'array', 'min:1', 'max:200'],
+            'test_ids.*' => ['required', 'integer', 'distinct', 'exists:tests,id'],
+            'action' => ['required', Rule::in(['publish', 'unpublish', 'archive', 'set_public'])],
+            'is_public' => ['required_if:action,set_public', 'boolean'],
+        ]);
+
+        $tests = Test::with('family')->whereIn('id', $validated['test_ids'])->get();
+        if ($tests->count() !== count($validated['test_ids'])) {
+            abort(404);
+        }
+
+        foreach ($tests as $test) {
+            $this->authorize('update', $test);
+        }
+
+        $action = (string) $validated['action'];
+        $updatedCount = 0;
+        $failed = [];
+        $warnings = [];
+
+        foreach ($tests as $test) {
+            if ($test->version_number !== null) {
+                $failed[] = ['id' => $test->id, 'message' => "\"{$test->title}\" is an immutable published snapshot."];
+                continue;
+            }
+
+            try {
+                DB::transaction(function () use ($test, $action, $validated, $request, &$warnings): void {
+                    $family = $this->testManagement->ensureFamilyForTest($test);
+
+                    if ($action === 'publish') {
+                        $published = $this->testManagement->publishTest($test, $request->user());
+                        $warnings[$test->id] = $this->difficultyAdvisor->warnings($published);
+                    } elseif ($action === 'unpublish') {
+                        if ($family->is_published) {
+                            $this->testManagement->unpublishTest($test, $request->user());
+                        } else {
+                            $test->update(['status' => 'draft']);
+                        }
+                    } elseif ($action === 'archive') {
+                        $test->update(['status' => 'archived', 'has_unpublished_changes' => false]);
+                        if ($family->is_published) {
+                            $family->update(['is_published' => false]);
+                        }
+                    } elseif ($action === 'set_public') {
+                        $test->update(['is_public' => (bool) ($validated['is_public'] ?? false)]);
+                        $this->testManagement->markDraftDirty($test);
+                    }
+                });
+                $updatedCount++;
+            } catch (ValidationException $e) {
+                $msg = collect($e->errors())->flatten()->first() ?: $e->getMessage();
+                $failed[] = ['id' => $test->id, 'message' => "\"{$test->title}\": {$msg}"];
+            } catch (\Throwable $e) {
+                Log::error('Batch test status update failed', ['test_id' => $test->id, 'exception' => $e]);
+                $failed[] = ['id' => $test->id, 'message' => "\"{$test->title}\": Failed to update test."];
+            }
+        }
+
+        if ($updatedCount === 0 && $failed !== []) {
+            return response()->json([
+                'status' => 'error',
+                'message' => $failed[0]['message'],
+                'failed' => $failed,
+            ], 422);
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => "{$updatedCount} test(s) updated.".(count($failed) > 0 ? ' '.count($failed).' skipped.' : ''),
+            'updated_count' => $updatedCount,
+            'failed' => $failed,
+            'warnings' => $warnings,
+        ]);
+    }
+
+    public function batchDestroy(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'test_ids' => ['required', 'array', 'min:1', 'max:200'],
+            'test_ids.*' => ['required', 'integer', 'distinct', 'exists:tests,id'],
+            'delete_children' => ['nullable', 'boolean'],
+            'force_delete_attempts' => ['nullable', 'boolean'],
+        ]);
+
+        $deleteChildren = $request->boolean('delete_children');
+        $force = $request->boolean('force_delete_attempts');
+        if ($force) {
+            $user = $request->user();
+            if (! $user || $user->role !== 'admin') {
+                abort(403, 'Only administrators can force-delete tests.');
+            }
+        }
+
+        $tests = Test::whereIn('id', $validated['test_ids'])->get();
+        if ($tests->count() !== count($validated['test_ids'])) {
+            abort(404);
+        }
+
+        foreach ($tests as $test) {
+            $this->authorize('delete', $test);
+        }
+
+        $deletedCount = 0;
+        $blocked = [];
+
+        foreach ($tests as $test) {
+            try {
+                $this->testManagement->deleteTest($test->id, $deleteChildren, $force);
+                $deletedCount++;
+            } catch (ValidationException $e) {
+                $blocked[] = [
+                    'id' => $test->id,
+                    'message' => "\"{$test->title}\": ".(collect($e->errors())->flatten()->first() ?: $e->getMessage()),
+                ];
+            }
+        }
+
+        if ($deletedCount === 0 && $blocked !== []) {
+            return response()->json([
+                'status' => 'error',
+                'message' => $blocked[0]['message'],
+                'blocked' => $blocked,
+            ], 422);
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => "{$deletedCount} test(s) deleted.".(count($blocked) > 0 ? ' '.count($blocked).' blocked.' : ''),
+            'deleted_count' => $deletedCount,
+            'blocked' => $blocked,
+        ]);
+    }
+
+    public function export(Request $request, int|string $id, BulkQuestionImportService $bulkQuestionImport): Response
+    {
+        $validated = $request->validate([
+            'format' => ['nullable', 'string', 'in:json,csv,zip'],
+        ]);
+
+        $test = Test::visibleTo($request->user())->findOrFail($id);
+        $bundle = $bulkQuestionImport->exportTest($test, (string) ($validated['format'] ?? 'json'));
+
+        return $bulkQuestionImport->toDownloadResponse($bundle);
     }
 }

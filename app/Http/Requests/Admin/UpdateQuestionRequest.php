@@ -53,6 +53,10 @@ class UpdateQuestionRequest extends FormRequest
             'calculator_allowed' => 'boolean',
             'passage_content' => 'nullable|string',
             'expected_time' => 'nullable|integer|min:0',
+            'external_id' => 'nullable|string|max:100',
+            'irt_a' => 'nullable|numeric|min:0.01|max:10',
+            'irt_b' => 'nullable|numeric|min:-6|max:6',
+            'irt_c' => 'nullable|numeric|min:0|max:1',
             
             // Choices & SPR & Explanation
             'correct_choice' => ['required_if:question_type,multiple_choice', 'string', 'max:1', Rule::in(['A', 'B', 'C', 'D'])],

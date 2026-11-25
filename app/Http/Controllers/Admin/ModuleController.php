@@ -8,12 +8,15 @@ use App\Http\Requests\Admin\UpdateModuleRequest;
 use App\Models\Module;
 use App\Models\Section;
 use App\Models\Test;
+use App\Services\BulkQuestionImportService;
 use App\Services\TestManagementService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\Response;
 
 class ModuleController extends Controller
 {
@@ -36,8 +39,8 @@ class ModuleController extends Controller
             if ($test->version_number !== null) {
                 return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
             }
-            if ($test->family && $test->family->is_published) {
-                return response()->json(['status' => 'error', 'message' => 'Unpublish the test before modifying its content.'], 422);
+            if ($test->status === 'archived') {
+                return response()->json(['status' => 'error', 'message' => 'Archived tests cannot be edited directly.'], 422);
             }
 
             $section = Section::firstOrCreate([
@@ -62,8 +65,8 @@ class ModuleController extends Controller
             if ($test && $test->version_number !== null) {
                 return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
             }
-            if ($test && $test->family && $test->family->is_published) {
-                return response()->json(['status' => 'error', 'message' => 'Unpublish the test before modifying its content.'], 422);
+            if ($test && $test->status === 'archived') {
+                return response()->json(['status' => 'error', 'message' => 'Archived tests cannot be edited directly.'], 422);
             }
 
             $baseOrder = (($section->order - 1) * 2) + (int) $validated['module_number'];
@@ -88,7 +91,7 @@ class ModuleController extends Controller
 
             if ($module->section && $module->section->test) {
                 $module->section->test->refreshTotalDuration();
-                $module->section->test->update(['has_unpublished_changes' => true]);
+                $this->testManagement->markDraftDirty($module->section->test);
             }
         }
 
@@ -104,21 +107,29 @@ class ModuleController extends Controller
         $module = Module::with(['section.test.family', 'sections.test.family'])->findOrFail($id);
         $this->authorize('update', $module);
 
-        $attachedTests = $module->sections->map->test->filter()
-            ->push($module->section?->test)
-            ->filter()
-            ->unique('id');
-
-        foreach ($attachedTests as $attachedTest) {
-            if ($attachedTest->version_number !== null) {
-                return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
-            }
-            if ($attachedTest->family && $attachedTest->family->is_published) {
-                return response()->json(['status' => 'error', 'message' => 'Unpublish the test before modifying its content.'], 422);
-            }
+        $attachedTests = $this->testManagement->attachedTestsForModule($module);
+        if ($this->testManagement->hasPublishedSnapshotTest($attachedTests)) {
+            return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
+        }
+        if ($this->testManagement->hasArchivedTest($attachedTests)) {
+            return response()->json(['status' => 'error', 'message' => 'Archived tests cannot be edited directly.'], 422);
         }
 
         $validated = $request->validated();
+        $warning = null;
+        if (isset($validated['total_questions'])) {
+            $currentCount = $module->questions()->count();
+            $warning = $this->testManagement->moduleCapacityWarning(
+                $module,
+                $currentCount,
+                $currentCount,
+                (int) $validated['total_questions']
+            );
+            if ($warning !== null && $request->boolean('check_capacity') && ! $request->boolean('confirm_over_limit')) {
+                return response()->json($this->testManagement->capacityConfirmationPayload([$warning]), 409);
+            }
+        }
+
         if (isset($validated['is_public'])) {
             $validated['is_public'] = filter_var($validated['is_public'], FILTER_VALIDATE_BOOLEAN);
         }
@@ -126,13 +137,14 @@ class ModuleController extends Controller
 
         foreach ($attachedTests as $attachedTest) {
             $attachedTest->refreshTotalDuration();
-            $attachedTest->update(['has_unpublished_changes' => true]);
+            $this->testManagement->markDraftDirty($attachedTest);
         }
 
         return response()->json([
             'status' => 'success',
             'message' => 'Module updated successfully',
             'data' => $module,
+            'capacity_warnings' => $warning ? [$warning] : [],
         ]);
     }
 
@@ -141,25 +153,16 @@ class ModuleController extends Controller
         $module = Module::with(['section.test.family', 'sections.test.family'])->findOrFail($id);
         $this->authorize('delete', $module);
 
-        $attachedTests = $module->sections->map->test->filter()
-            ->push($module->section?->test)
-            ->filter()
-            ->unique('id');
-
-        foreach ($attachedTests as $attachedTest) {
-            if ($attachedTest->version_number !== null) {
-                return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
-            }
-            if ($attachedTest->family && $attachedTest->family->is_published) {
-                return response()->json(['status' => 'error', 'message' => 'Unpublish the test before modifying its content.'], 422);
-            }
+        $attachedTests = $this->testManagement->attachedTestsForModule($module);
+        if ($this->testManagement->hasPublishedSnapshotTest($attachedTests)) {
+            return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
         }
 
         try {
             $this->testManagement->deleteModule((int) $id, $request->boolean('delete_children'));
 
             foreach ($attachedTests as $attachedTest) {
-                $attachedTest->update(['has_unpublished_changes' => true]);
+                $this->testManagement->markDraftDirty($attachedTest);
             }
 
             return response()->json(['status' => 'success', 'message' => 'Module deleted.']);
@@ -210,5 +213,172 @@ class ModuleController extends Controller
             'current_page' => $paginator->currentPage(),
             'last_page' => $paginator->lastPage(),
         ]);
+    }
+
+    public function reorderQuestions(Request $request, int|string $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'question_ids' => ['required', 'array', 'min:1'],
+            'question_ids.*' => ['required', 'integer', 'distinct'],
+        ]);
+
+        $module = Module::with(['section.test', 'sections.test'])->findOrFail($id);
+        $this->authorize('update', $module);
+
+        $attachedTests = $this->testManagement->attachedTestsForModule($module);
+        if ($this->testManagement->hasPublishedSnapshotTest($attachedTests)) {
+            return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
+        }
+        if ($this->testManagement->hasArchivedTest($attachedTests)) {
+            return response()->json(['status' => 'error', 'message' => 'Archived tests cannot be edited directly.'], 422);
+        }
+
+        $existingIds = DB::table('module_questions')
+            ->where('module_id', $module->id)
+            ->pluck('question_id')
+            ->map(fn ($qid) => (int) $qid)
+            ->all();
+
+        foreach ($validated['question_ids'] as $qid) {
+            if (! in_array((int) $qid, $existingIds, true)) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => "Question #{$qid} is not attached to module \"{$module->key}\".",
+                ], 422);
+            }
+        }
+
+        $this->testManagement->resequenceModuleQuestions($module->id, $validated['question_ids']);
+        $this->testManagement->markModuleTestDirty($module);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Module question order saved.',
+        ]);
+    }
+
+    public function batchUpdate(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'module_ids' => ['required', 'array', 'min:1', 'max:200'],
+            'module_ids.*' => ['required', 'integer', 'distinct', 'exists:modules,id'],
+            'is_public' => ['required', 'boolean'],
+        ]);
+
+        $modules = Module::with(['section.test', 'sections.test'])
+            ->whereIn('id', $validated['module_ids'])
+            ->get();
+
+        if ($modules->count() !== count($validated['module_ids'])) {
+            abort(404);
+        }
+
+        foreach ($modules as $module) {
+            $this->authorize('update', $module);
+            $attachedTests = $this->testManagement->attachedTestsForModule($module);
+            if ($this->testManagement->hasPublishedSnapshotTest($attachedTests)) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => "Module \"{$module->key}\" belongs to an immutable published version.",
+                ], 422);
+            }
+            if ($this->testManagement->hasArchivedTest($attachedTests)) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => "Module \"{$module->key}\" belongs to an archived test and cannot be edited directly.",
+                ], 422);
+            }
+        }
+
+        $isPublic = (bool) $validated['is_public'];
+        DB::transaction(function () use ($modules, $isPublic): void {
+            foreach ($modules as $module) {
+                $module->update(['is_public' => $isPublic]);
+                $this->testManagement->markModuleTestDirty($module);
+            }
+        });
+
+        return response()->json([
+            'status' => 'success',
+            'message' => $modules->count().' module(s) updated.',
+            'updated_count' => $modules->count(),
+        ]);
+    }
+
+    public function batchDestroy(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'module_ids' => ['required', 'array', 'min:1', 'max:200'],
+            'module_ids.*' => ['required', 'integer', 'distinct', 'exists:modules,id'],
+            'delete_children' => ['nullable', 'boolean'],
+        ]);
+
+        $deleteChildren = $request->boolean('delete_children');
+        $modules = Module::with(['section.test', 'sections.test'])
+            ->whereIn('id', $validated['module_ids'])
+            ->get();
+
+        if ($modules->count() !== count($validated['module_ids'])) {
+            abort(404);
+        }
+
+        if ($modules->count() !== count($validated['module_ids'])) {
+            abort(404);
+        }
+
+        foreach ($modules as $module) {
+            $this->authorize('delete', $module);
+        }
+
+        $deletedCount = 0;
+        $blocked = [];
+
+        foreach ($modules as $module) {
+            $attachedTests = $this->testManagement->attachedTestsForModule($module);
+            if ($this->testManagement->hasPublishedSnapshotTest($attachedTests)) {
+                $blocked[] = ['id' => $module->id, 'message' => "Module \"{$module->key}\" belongs to an immutable published version."];
+                continue;
+            }
+
+            try {
+                $this->testManagement->deleteModule($module->id, $deleteChildren);
+                foreach ($attachedTests as $attachedTest) {
+                    $this->testManagement->markDraftDirty($attachedTest);
+                }
+                $deletedCount++;
+            } catch (ValidationException $e) {
+                $blocked[] = [
+                    'id' => $module->id,
+                    'message' => collect($e->errors())->flatten()->first() ?: $e->getMessage(),
+                ];
+            }
+        }
+
+        if ($deletedCount === 0 && $blocked !== []) {
+            return response()->json([
+                'status' => 'error',
+                'message' => $blocked[0]['message'] ?? 'Selected modules could not be deleted.',
+                'blocked' => $blocked,
+            ], 422);
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => "{$deletedCount} module(s) moved to Recycle Bin.".(count($blocked) > 0 ? ' '.count($blocked).' blocked.' : ''),
+            'deleted_count' => $deletedCount,
+            'blocked' => $blocked,
+        ]);
+    }
+
+    public function export(Request $request, int|string $id, BulkQuestionImportService $bulkQuestionImport): Response
+    {
+        $validated = $request->validate([
+            'format' => ['nullable', 'string', 'in:json,csv,zip'],
+        ]);
+
+        $module = Module::visibleTo($request->user())->findOrFail($id);
+        $bundle = $bulkQuestionImport->exportModule($module, (string) ($validated['format'] ?? 'json'));
+
+        return $bulkQuestionImport->toDownloadResponse($bundle);
     }
 }

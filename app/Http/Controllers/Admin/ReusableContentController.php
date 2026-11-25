@@ -122,8 +122,12 @@ class ReusableContentController extends Controller
         $test = Test::findOrFail($validated['destination_test_id']);
         $this->authorize('update', $test);
         abort_if($test->version_number !== null, 409, 'Published versions are immutable.');
-        abort_if($test->family && $test->family->is_published, 409, 'Unpublish the destination test before modifying its content.');
-        abort_unless($test->status === 'draft', 409, 'Destination test must be a draft.');
+        abort_if($test->status === 'archived', 409, 'Archived tests cannot be modified.');
+        abort_unless(
+            $test->status === 'draft' || ($test->family && $test->family->is_published && (int) $test->family->draft_test_id === (int) $test->id),
+            409,
+            'Destination test must be a draft.'
+        );
 
         return $test;
     }

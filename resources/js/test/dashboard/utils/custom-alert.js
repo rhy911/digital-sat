@@ -175,7 +175,7 @@ export function showCustomAlert(message, type = 'info', title = 'Notification') 
     });
 }
 
-export function showCustomConfirm(message, type = 'warning', title = 'Confirm Action') {
+export function showCustomConfirm(message, type = 'warning', title = 'Confirm Action', { html = false } = {}) {
     return new Promise((resolve) => {
         const modal = getOrCreateAlertModal();
         const titleEl = modal.querySelector('#customAlertTitle');
@@ -185,7 +185,7 @@ export function showCustomConfirm(message, type = 'warning', title = 'Confirm Ac
         const cancelBtn = modal.querySelector('#customAlertCancelBtn');
 
         titleEl.textContent = title;
-        if (typeof message === 'string' && message.trim().startsWith('<')) {
+        if (html) {
             msgEl.innerHTML = message;
         } else {
             msgEl.textContent = message;

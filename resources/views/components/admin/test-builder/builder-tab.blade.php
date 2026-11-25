@@ -41,9 +41,20 @@
                 </button>
             </div>
 
-            <div id="builderUnpublishedChangesAlert" class="hidden bg-amber-50 border border-amber-200 rounded-xl p-4 flex gap-3 items-center mb-5 text-sm text-amber-900">
+            <div id="builderUnpublishedChangesAlert" class="hidden bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-wrap justify-between gap-3 items-center mb-5 text-sm text-amber-900">
+                <div class="flex items-center gap-3">
+                    <x-ui.icon name="exclamation-triangle-fill" class="w-5 h-5 text-amber-600 shrink-0" />
+                    <span>This draft contains unpublished changes. Republish when ready to release a new student-facing version.</span>
+                </div>
+                <button type="button" id="builderRepublishNowBtn"
+                    class="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-bold cursor-pointer shrink-0">
+                    Republish Now
+                </button>
+            </div>
+
+            <div id="builderCapacityWarningAlert" class="hidden bg-amber-50 border border-amber-300 rounded-xl p-3.5 flex items-center gap-3 mb-5 text-sm font-medium text-amber-900">
                 <x-ui.icon name="exclamation-triangle-fill" class="w-5 h-5 text-amber-600 shrink-0" />
-                <span>This draft contains unpublished bank question modifications. Republish the test when ready to release these updates in a new version.</span>
+                <span id="builderCapacityWarningText"></span>
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-12 gap-5 mb-5">
@@ -74,13 +85,18 @@
                             <option value="" disabled>No data yet</option>
                         @endif
                         @foreach ($tests as $test)
+                            @continue($test->status === 'archived')
                             @foreach ($test->sections as $section)
                                 @foreach ($section->modules as $module)
                                     @if (auth()->user()->role !== 'teacher' || $module->created_by === auth()->id())
-                                        <option value="{{ $module->id }}" data-section-type="{{ $section->type }}" data-section-id="{{ $section->id }}" data-test-id="{{ $test->id }}" data-has-unpublished-changes="{{ $test->has_unpublished_changes ? 'true' : 'false' }}">
+                                        @php
+                                            $modQCount = $module->questions->count();
+                                            $modQLimit = (int) $module->total_questions;
+                                        @endphp
+                                        <option value="{{ $module->id }}" data-section-type="{{ $section->type }}" data-section-id="{{ $section->id }}" data-test-id="{{ $test->id }}" data-has-unpublished-changes="{{ $test->has_unpublished_changes ? 'true' : 'false' }}" data-questions-count="{{ $modQCount }}" data-total-questions="{{ $modQLimit }}">
                                             {{ $test->title }} |
                                             {{ $section->type === 'reading_writing' ? 'R&W' : 'Math' }} - Mod
-                                            {{ $module->module_number }} ({{ ucfirst($module->difficulty_level) }})
+                                            {{ $module->module_number }} ({{ ucfirst($module->difficulty_level) }})@if ($modQLimit > 0) [{{ $modQCount }}/{{ $modQLimit }}{{ $modQCount > $modQLimit ? ' OVER' : '' }}]@endif
                                         </option>
                                     @endif
                                 @endforeach
@@ -102,10 +118,31 @@
                 <div class="lg:col-span-3 left-navigator">
                     <div class="sticky top-6">
                         <div class="rounded-xl border border-slate-200 bg-white overflow-hidden">
-                            <div class="px-4 py-3 bg-slate-50 border-b border-slate-200">
-                                <h6 class="text-sm font-bold text-slate-600 flex items-center gap-2 mb-0">
-                                    <x-ui.icon name="compass" class="w-4 h-4 text-brand" /> Module questions
-                                </h6>
+                            <div class="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                                <div class="flex items-center gap-2">
+                                    <input type="checkbox" id="builderSidebarSelectAll"
+                                        class="w-4 h-4 rounded border-slate-300 text-brand cursor-pointer"
+                                        aria-label="Select all module questions">
+                                    <h6 class="text-sm font-bold text-slate-600 flex items-center gap-1.5 mb-0">
+                                        <x-ui.icon name="compass" class="w-4 h-4 text-brand" /> Module questions
+                                    </h6>
+                                </div>
+                                <button type="button" id="builderSaveOrderBtn"
+                                    class="hidden px-2.5 py-1 text-sm font-bold rounded-lg bg-amber-600 hover:bg-amber-700 text-white cursor-pointer">
+                                    Save Order
+                                </button>
+                            </div>
+                            <div id="builderSidebarBatchBar"
+                                class="hidden px-3 py-2 bg-brand/5 border-b border-brand/20 flex flex-wrap items-center gap-1.5">
+                                <span id="builderSidebarSelectedCount" class="px-2 py-0.5 rounded-full bg-brand text-white text-sm font-bold">0</span>
+                                <button type="button" id="builderSidebarLoadBtn"
+                                    class="px-2 py-1 text-sm font-bold rounded bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer">Load</button>
+                                <button type="button" id="builderSidebarDetachBtn"
+                                    class="px-2 py-1 text-sm font-bold rounded bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100 cursor-pointer">Detach</button>
+                                <button type="button" id="builderSidebarDeleteBtn"
+                                    class="px-2 py-1 text-sm font-bold rounded bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 cursor-pointer">Delete</button>
+                                <button type="button" id="builderSidebarClearBtn"
+                                    class="ml-auto text-sm font-semibold text-slate-500 hover:text-slate-800 cursor-pointer">Clear</button>
                             </div>
                             <div class="p-3">
                                 <div class="flex flex-col gap-1.5 max-h-[400px] overflow-y-auto"

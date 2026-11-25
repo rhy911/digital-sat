@@ -250,6 +250,8 @@ Route::middleware(['auth', 'verified', 'role:admin,teacher', 'teacher.approved']
     Route::get('/teacher/test-builder', [\App\Http\Controllers\Admin\TestBuilderController::class, 'index'])->name('index');
     Route::get('/teacher/test-builder/snapshot', [\App\Http\Controllers\Admin\TestBuilderController::class, 'snapshot'])->name('snapshot');
     Route::get('/recycle-bin', [\App\Http\Controllers\Admin\RecycleBinController::class, 'index'])->name('recycle-bin.index');
+    Route::post('/recycle-bin/batch-restore', [\App\Http\Controllers\Admin\RecycleBinController::class, 'batchRestore'])->name('recycle-bin.batch-restore');
+    Route::post('/recycle-bin/batch-delete', [\App\Http\Controllers\Admin\RecycleBinController::class, 'batchDestroy'])->name('recycle-bin.batch-delete');
     Route::delete('/recycle-bin', [\App\Http\Controllers\Admin\RecycleBinController::class, 'destroyAll'])->name('recycle-bin.destroy-all');
     Route::delete('/recycle-bin/{type}/{id}', [\App\Http\Controllers\Admin\RecycleBinController::class, 'destroy'])
         ->whereIn('type', ['test', 'section', 'module', 'question'])
@@ -261,8 +263,16 @@ Route::middleware(['auth', 'verified', 'role:admin,teacher', 'teacher.approved']
     // Questions list and search
     Route::get('/questions/list', [\App\Http\Controllers\Admin\QuestionController::class, 'index'])->name('questions.list');
     Route::get('/questions/search', [\App\Http\Controllers\Admin\QuestionController::class, 'search'])->name('questions.search');
+    Route::get('/questions/export', [\App\Http\Controllers\Admin\QuestionController::class, 'export'])->name('questions.export');
+    Route::post('/questions/batch-update', [\App\Http\Controllers\Admin\QuestionController::class, 'batchUpdate'])->name('questions.batch-update');
+    Route::post('/questions/batch-delete', [\App\Http\Controllers\Admin\QuestionController::class, 'batchDestroy'])->name('questions.batch-delete');
+    Route::post('/questions/batch-attach', [\App\Http\Controllers\Admin\QuestionController::class, 'batchAttach'])->name('questions.batch-attach');
+    Route::post('/questions/batch-detach', [\App\Http\Controllers\Admin\QuestionController::class, 'batchDetach'])->name('questions.batch-detach');
+    Route::post('/questions/bulk-zip-preview', [\App\Http\Controllers\Admin\QuestionController::class, 'bulkPreviewZip'])->name('questions.bulk-zip-preview');
+    Route::get('/questions/zip-preview-media/{token}/{filename}', [\App\Http\Controllers\Admin\QuestionController::class, 'serveZipPreviewMedia'])->name('questions.zip-preview-media');
     Route::get('/questions/{id}', [\App\Http\Controllers\Admin\QuestionController::class, 'show'])->name('questions.show');
     Route::put('/questions/{id}', [\App\Http\Controllers\Admin\QuestionController::class, 'update'])->name('questions.update');
+    Route::delete('/questions/{id}/detach', [\App\Http\Controllers\Admin\QuestionController::class, 'detach'])->name('questions.detach');
     Route::delete('/questions/{id}', [\App\Http\Controllers\Admin\QuestionController::class, 'destroy'])->name('questions.delete');
 
     Route::post('/questions/bulk', [\App\Http\Controllers\Admin\QuestionController::class, 'bulkStore'])->name('questions.bulk-store');
@@ -275,6 +285,9 @@ Route::middleware(['auth', 'verified', 'role:admin,teacher', 'teacher.approved']
 
     // Tests
     Route::get('/tests/search', [\App\Http\Controllers\Admin\TestController::class, 'search'])->name('tests.search');
+    Route::post('/tests/batch-status', [\App\Http\Controllers\Admin\TestController::class, 'batchStatus'])->name('tests.batch-status');
+    Route::post('/tests/batch-delete', [\App\Http\Controllers\Admin\TestController::class, 'batchDestroy'])->name('tests.batch-delete');
+    Route::get('/tests/{id}/export', [\App\Http\Controllers\Admin\TestController::class, 'export'])->name('tests.export');
     Route::get('/tests/{test}/versions', [\App\Http\Controllers\Admin\TestController::class, 'versions'])->name('tests.versions');
     Route::post('/tests', [\App\Http\Controllers\Admin\TestController::class, 'store'])->name('tests.store');
     Route::put('/tests/{id}', [\App\Http\Controllers\Admin\TestController::class, 'update'])->name('tests.update');
@@ -305,7 +318,11 @@ Route::middleware(['auth', 'verified', 'role:admin,teacher', 'teacher.approved']
 
     // Modules
     Route::get('/modules/search', [\App\Http\Controllers\Admin\ModuleController::class, 'search'])->name('modules.search');
+    Route::post('/modules/batch-update', [\App\Http\Controllers\Admin\ModuleController::class, 'batchUpdate'])->name('modules.batch-update');
+    Route::post('/modules/batch-delete', [\App\Http\Controllers\Admin\ModuleController::class, 'batchDestroy'])->name('modules.batch-delete');
     Route::post('/modules', [\App\Http\Controllers\Admin\ModuleController::class, 'store'])->name('modules.store');
+    Route::put('/modules/{id}/reorder-questions', [\App\Http\Controllers\Admin\ModuleController::class, 'reorderQuestions'])->name('modules.reorder-questions');
+    Route::get('/modules/{id}/export', [\App\Http\Controllers\Admin\ModuleController::class, 'export'])->name('modules.export');
     Route::match(['put', 'patch'], '/modules/{id}', [\App\Http\Controllers\Admin\ModuleController::class, 'update'])->name('modules.update');
     Route::delete('/modules/{id}', [\App\Http\Controllers\Admin\ModuleController::class, 'destroy'])->name('modules.delete');
     Route::post('/modules/{id}/clone', [\App\Http\Controllers\Admin\TestStructureController::class, 'cloneModule'])->name('modules.clone');

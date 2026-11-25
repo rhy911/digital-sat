@@ -14,7 +14,7 @@ class ReusableTestContentTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_teacher_derives_independent_section_test_with_shared_questions(): void
+    public function test_teacher_derives_independent_section_test_with_independent_question_copies(): void
     {
         $teacher = User::factory()->teacher()->create(['teacher_approval_status' => 'approved', 'email_verified_at' => now()]);
         [$source, $section, $module, $question] = $this->source($teacher, false);
@@ -23,12 +23,19 @@ class ReusableTestContentTest extends TestCase
         $copy = Test::with('sections.modules.questions')->findOrFail($response->json('data.id'));
         $copiedSection = $copy->sections->first();
         $copiedModule = $copiedSection->modules->first();
+        $copiedQuestion = $copiedModule->questions->first();
 
         $this->assertSame('section_only', $copy->test_type);
         $this->assertSame('draft', $copy->status);
         $this->assertSame($copiedSection->id, $copiedModule->section_id);
         $this->assertNotSame($module->id, $copiedModule->id);
-        $this->assertSame([$question->id], $copiedModule->questions->pluck('id')->all());
+        $this->assertCount(1, $copiedModule->questions);
+        $this->assertNotSame($question->id, $copiedQuestion->id);
+        $this->assertSame($question->stem, $copiedQuestion->stem);
+
+        $copiedQuestion->update(['stem' => 'Modified derived stem']);
+        $this->assertSame('Reusable', $question->fresh()->stem);
+
         $copiedModule->update(['duration_minutes' => 99]);
         $this->assertNotSame(99, $module->fresh()->duration_minutes);
     }

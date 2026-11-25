@@ -26,58 +26,103 @@
                     class="flex items-center justify-center w-8 h-8 rounded-full bg-[var(--color-brand-soft)] text-brand font-bold text-sm border border-brand/20">1</span>
                 <h4 class="text-base font-bold text-slate-800 tracking-tight">Choose where questions should go</h4>
             </div>
-            <div class="pl-11 grid grid-cols-1 md:grid-cols-12 gap-5">
-                <div class="md:col-span-8">
-                    <label for="bulkQuestionModule" class="block text-sm font-bold text-slate-600 mb-1.5">Module <span
-                            class="text-rose-500">*</span></label>
-                    <select
-                        class="w-full text-sm text-slate-800 bg-white border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-brand/20 focus:border-brand tom-select"
-                        id="bulkQuestionModule" required>
-                        <option value="">Search module to import into...</option>
-                        @php
-                            $hasModules = false;
-                            foreach ($tests as $test) {
-                                foreach ($test->sections as $section) {
-                                    foreach ($section->modules as $module) {
-                                        if (
-                                            auth()->user()->role !== 'teacher' ||
-                                            $module->created_by === auth()->id()
-                                        ) {
-                                            $hasModules = true;
-                                            break 3;
-                                        }
-                                    }
-                                }
-                            }
-                        @endphp
-                        @if (!$hasModules)
-                            <option value="" disabled>No data yet</option>
-                        @endif
-                        @foreach ($tests as $test)
-                            @foreach ($test->sections as $section)
-                                @foreach ($section->modules as $module)
-                                    @if (auth()->user()->role !== 'teacher' || $module->created_by === auth()->id())
-                                        <option value="{{ $module->id }}" data-section-type="{{ $section->type }}">
-                                            {{ $test->title }} |
-                                            {{ $section->type === 'reading_writing' ? 'R&W' : 'Math' }} - Mod
-                                            {{ $module->module_number }} ({{ ucfirst($module->difficulty_level) }})
-                                        </option>
-                                    @endif
-                                @endforeach
-                            @endforeach
-                        @endforeach
-                    </select>
-                    <div class="text-sm text-slate-500 mt-1.5">Select the test module that will receive these questions.
+            <div class="pl-11 space-y-4">
+                <div class="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
+                    <div class="md:col-span-5">
+                        <span class="block text-sm font-bold text-slate-600 mb-1.5">Import Scope</span>
+                        <div class="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1 w-full">
+                            <label class="flex-1 text-center cursor-pointer">
+                                <input type="radio" name="bulk_import_scope" id="bulkImportScopeModule" value="module" class="sr-only peer" checked>
+                                <span class="block rounded-md px-3 py-1.5 text-sm font-semibold text-slate-600 peer-checked:bg-white peer-checked:text-brand peer-checked:shadow-xs peer-focus-visible:ring-2 peer-focus-visible:ring-brand/40 peer-focus-visible:outline-none">Single Module</span>
+                            </label>
+                            <label class="flex-1 text-center cursor-pointer">
+                                <input type="radio" name="bulk_import_scope" id="bulkImportScopeTest" value="test" class="sr-only peer">
+                                <span class="block rounded-md px-3 py-1.5 text-sm font-semibold text-slate-600 peer-checked:bg-white peer-checked:text-brand peer-checked:shadow-xs peer-focus-visible:ring-2 peer-focus-visible:ring-brand/40 peer-focus-visible:outline-none">Whole Test</span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="md:col-span-4">
+                        <label for="bulkImportMode" class="block text-sm font-bold text-slate-600 mb-1.5">Import Mode</label>
+                        <select id="bulkImportMode" class="w-full px-3 py-2 text-sm text-slate-800 bg-white border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-brand/20 focus:border-brand">
+                            <option value="insert" selected>Insert / Append (new rows)</option>
+                            <option value="upsert">Upsert (update matched + append new)</option>
+                            <option value="replace">Replace (sync order &amp; remove omitted)</option>
+                        </select>
+                        <div id="bulkModeHint" class="text-sm text-slate-500 mt-1">Adds new questions starting at the chosen question number.</div>
+                    </div>
+                    <div class="md:col-span-3" id="bulkStartPositionContainer">
+                        <label for="bulkStartPosition" class="block text-sm font-bold text-slate-600 mb-1.5">Start at question <span class="text-rose-500">*</span></label>
+                        <input type="number"
+                            class="w-full px-3 py-2 text-sm text-slate-800 bg-white border border-slate-200 rounded-lg placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-brand/20 focus:border-brand"
+                            id="bulkStartPosition" min="1" value="1" required>
                     </div>
                 </div>
-                <div class="md:col-span-4">
-                    <label for="bulkStartPosition" class="block text-sm font-bold text-slate-600 mb-1.5">Start at
-                        question <span class="text-rose-500">*</span></label>
-                    <input type="number"
-                        class="w-full px-3 py-2 text-sm text-slate-800 bg-white border border-slate-200 rounded-lg placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-brand/20 focus:border-brand"
-                        id="bulkStartPosition" min="1" value="1" required>
-                    <div class="text-sm text-slate-500 mt-1.5">Existing questions at this number or later move down
-                        automatically.</div>
+
+                <div class="grid grid-cols-1 md:grid-cols-12 gap-5">
+                    <div class="md:col-span-12" id="bulkQuestionModuleContainer">
+                        <label for="bulkQuestionModule" class="block text-sm font-bold text-slate-600 mb-1.5">Target Module <span class="text-rose-500">*</span></label>
+                        <select
+                            class="w-full text-sm text-slate-800 bg-white border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-brand/20 focus:border-brand tom-select"
+                            id="bulkQuestionModule" required>
+                            <option value="">Search module to import into...</option>
+                            @foreach ($tests as $test)
+                                @continue($test->status === 'archived')
+                                @foreach ($test->sections as $section)
+                                    @foreach ($section->modules as $module)
+                                        @if (auth()->user()->role !== 'teacher' || $module->created_by === auth()->id())
+                                            @php
+                                                $modQCount = $module->questions->count();
+                                                $modQLimit = (int) $module->total_questions;
+                                            @endphp
+                                            <option value="{{ $module->id }}" data-section-type="{{ $section->type }}" data-questions-count="{{ $modQCount }}" data-total-questions="{{ $modQLimit }}">
+                                                {{ $test->title }} |
+                                                {{ $section->type === 'reading_writing' ? 'R&W' : 'Math' }} - Mod
+                                                {{ $module->module_number }} ({{ ucfirst($module->difficulty_level) }})@if ($modQLimit > 0) [{{ $modQCount }}/{{ $modQLimit }}{{ $modQCount > $modQLimit ? ' OVER' : '' }}]@endif
+                                            </option>
+                                        @endif
+                                    @endforeach
+                                @endforeach
+                            @endforeach
+                        </select>
+                        <div class="text-sm text-slate-500 mt-1.5">Select the test module that will receive or re-sync these questions.</div>
+                    </div>
+
+                    <div class="md:col-span-12 hidden space-y-4" id="bulkQuestionTestContainer">
+                        <div>
+                            <label for="bulkQuestionTest" class="block text-sm font-bold text-slate-600 mb-1.5">Target Draft Test <span class="text-rose-500">*</span></label>
+                            <select
+                                class="w-full text-sm text-slate-800 bg-white border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-brand/20 focus:border-brand tom-select"
+                                id="bulkQuestionTest">
+                                <option value="">Select draft test...</option>
+                                <option value="__new__">+ Create new draft test</option>
+                                @foreach ($tests as $test)
+                                    @continue($test->status === 'archived')
+                                    @if (auth()->user()->role !== 'teacher' || $test->created_by === auth()->id())
+                                        <option value="{{ $test->id }}">{{ $test->title }} ({{ ucfirst($test->status) }})</option>
+                                    @endif
+                                @endforeach
+                            </select>
+                            <div class="text-sm text-slate-500 mt-1.5">Items route by <code>section_type</code>, <code>module_number</code>, and <code>difficulty_level</code>. Missing sections/modules on drafts are created automatically.</div>
+                        </div>
+
+                        <div id="bulkNewTestFields" class="hidden grid grid-cols-1 md:grid-cols-12 gap-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
+                            <div class="md:col-span-8">
+                                <label for="bulkNewTestTitle" class="block text-sm font-bold text-slate-700 mb-1.5">New Draft Title <span class="text-rose-500">*</span></label>
+                                <input type="text" id="bulkNewTestTitle" class="w-full px-3 py-2 text-sm text-slate-800 bg-white border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-brand/20 focus:border-brand" placeholder="e.g., Practice Test 8">
+                            </div>
+                            <div class="md:col-span-4">
+                                <label for="bulkNewTestType" class="block text-sm font-bold text-slate-700 mb-1.5">Format</label>
+                                <select id="bulkNewTestType" class="w-full px-3 py-2 text-sm text-slate-800 bg-white border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-brand/20 focus:border-brand">
+                                    <option value="full_length">Full Length (Linear)</option>
+                                    <option value="adaptive_full_length">Adaptive Full Length</option>
+                                    <option value="short_test">Short Test</option>
+                                    <option value="section_only">Section Only</option>
+                                    <option value="module_only">Module Only</option>
+                                    <option value="custom_test">Custom Test</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -346,37 +391,24 @@
                                     <div class="file-name-display mt-2.5 text-sm text-emerald-600 font-bold hidden">
                                     </div>
                                 </div>
-
-                                <!-- ZIP Progress Bar Container -->
-                                <div id="zipUploadProgressContainer"
-                                    class="hidden mt-4 bg-slate-50 border border-slate-200 rounded-xl p-4 shadow-inner">
-                                    <div class="flex justify-between text-sm font-semibold text-slate-500 mb-2">
-                                        <span>Uploading &amp; Unzipping Package...</span>
-                                        <span id="zipUploadPercentage" class="text-brand font-bold">0%</span>
-                                    </div>
-                                    <div
-                                        class="w-full bg-slate-200 rounded-full h-2 overflow-hidden border border-slate-350">
-                                        <div id="zipUploadProgressBar"
-                                            class="bg-brand h-2 rounded-full relative overflow-hidden"
-                                            style="width: 0%">
-                                            <div class="absolute inset-0 bg-white/20"
-                                                style="background-image: linear-gradient(45deg, rgba(255,255,255,.15) 25%, transparent 25%, transparent 50%, rgba(255,255,255,.15) 50%, rgba(255,255,255,.15) 75%, transparent 75%, transparent); background-size: 1rem 1rem; animation: progress-stripes 1s linear infinite;">
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
                             </div>
                             <div class="flex flex-col justify-center gap-3">
                                 <span class="text-sm font-bold text-slate-700">ZIP Package Requirements</span>
                                 <ul class="text-sm text-slate-600 space-y-2 list-disc pl-4 leading-relaxed">
-                                    <li>Contains exactly one <code>questions.json</code> or <code>questions.csv</code> file.</li>
-                                    <li>Contains all referenced images in the root or subfolders.</li>
-                                    <li>Images referenced in stems or choices are automatically mapped.</li>
+                                    <li>Contains <code>questions.json</code> or <code>questions.csv</code> data file.</li>
+                                    <li>Contains all referenced images in the root or <code>images/</code> folder.</li>
+                                    <li>Preview renders KaTeX &amp; staged ZIP images before saving to the database.</li>
                                 </ul>
                             </div>
                         </div>
 
                         <div class="flex justify-end gap-3 mt-6 pt-4 border-t border-slate-100">
+                            <button type="button"
+                                class="inline-flex items-center justify-center gap-2 px-4 py-2 bg-white border border-slate-200 text-slate-700 hover:text-slate-900 rounded-lg hover:bg-slate-50 shadow-xs text-sm font-semibold cursor-pointer"
+                                id="bulkZipPreviewBtn">
+                                <x-ui.icon name="eye" class="w-4 h-4 shrink-0" />
+                                <span>Preview ZIP</span>
+                            </button>
                             <button type="button"
                                 class="inline-flex items-center justify-center gap-2 px-5 py-2 bg-[var(--ui-action-bg)] hover:bg-[var(--ui-action-hover)] text-[var(--ui-action-fg)] font-semibold text-sm rounded-lg shadow-xs cursor-pointer"
                                 id="bulkZipImportBtn">

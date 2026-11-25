@@ -14,6 +14,11 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property string $question_type
  * @property ?int $module_position
  * @property ?string $section_type
+ * @property ?float $irt_a
+ * @property ?float $irt_b
+ * @property ?float $irt_c
+ * @property ?string $irt_calibration_status
+ * @property ?string $external_id
  * @property-read object{position?: int}|null $pivot
  * @property-read ?Passage $passage
  * @property-read ?QuestionExplanation $explanation
@@ -37,13 +42,78 @@ class Question extends Model
                 $question->irt_c = $question->question_type === self::TYPE_SPR ? 0.0 : 0.25;
             }
             if ($question->irt_b === null) {
-                $question->irt_b = match ($question->difficulty) {
-                    'easy' => -1.2,
-                    'hard' => 1.4,
-                    default => 0.0,
-                };
+                $question->irt_b = self::provisionalIrtB($question->difficulty);
+            }
+            if ($question->irt_calibration_status === null) {
+                $question->irt_calibration_status = 'provisional';
             }
         });
+    }
+
+    public static function provisionalIrtB(?string $difficulty): float
+    {
+        return match ($difficulty) {
+            'easy' => -1.2,
+            'hard' => 1.4,
+            default => 0.0,
+        };
+    }
+
+    /** @param array<string, mixed> $attrs */
+    public static function syncProvisionalIrt(array &$attrs, ?self $existing = null): void
+    {
+        $requestedProvisional = ($attrs['irt_calibration_status'] ?? null) === 'provisional';
+        $hasExplicitIrt = false;
+        foreach (['irt_a', 'irt_b', 'irt_c'] as $param) {
+            if (! array_key_exists($param, $attrs) || $attrs[$param] === null || $attrs[$param] === '') {
+                unset($attrs[$param]);
+                continue;
+            }
+
+            $incoming = (float) $attrs[$param];
+            $isChanged = $existing === null
+                || $existing->$param === null
+                || abs($incoming - (float) $existing->$param) > 1e-6;
+
+            if ($isChanged) {
+                $attrs[$param] = $incoming;
+                $hasExplicitIrt = true;
+            } else {
+                unset($attrs[$param]);
+            }
+        }
+
+        if ($existing !== null && $hasExplicitIrt) {
+            $attrs['irt_calibration_status'] = 'calibrated';
+
+            return;
+        }
+
+        if ($requestedProvisional) {
+            $attrs['irt_calibration_status'] = 'provisional';
+            if ($existing !== null
+                && isset($attrs['difficulty'])
+                && $attrs['difficulty'] !== $existing->difficulty
+            ) {
+                $attrs['irt_b'] = self::provisionalIrtB((string) $attrs['difficulty']);
+            }
+
+            return;
+        }
+
+        if ($hasExplicitIrt) {
+            $attrs['irt_calibration_status'] = 'calibrated';
+
+            return;
+        }
+
+        if ($existing !== null
+            && isset($attrs['difficulty'])
+            && $attrs['difficulty'] !== $existing->difficulty
+            && $existing->irt_calibration_status !== 'calibrated'
+        ) {
+            $attrs['irt_b'] = self::provisionalIrtB((string) $attrs['difficulty']);
+        }
     }
 
     protected $fillable = [

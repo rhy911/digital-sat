@@ -32,10 +32,35 @@
                 </div>
             </div>
         </div>
+        <div id="modulesBatchBar"
+            class="hidden px-6 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3 border-b border-slate-700">
+            <div class="flex items-center gap-2 text-sm font-bold">
+                <span id="modulesSelectedCount">0</span> selected
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                <button type="button" id="modulesBatchPublicBtn"
+                    class="px-3 py-1.5 text-sm font-bold rounded-lg bg-brand hover:bg-brand-hover text-white cursor-pointer">
+                    Make Public
+                </button>
+                <button type="button" id="modulesBatchPrivateBtn"
+                    class="px-3 py-1.5 text-sm font-bold rounded-lg bg-slate-700 hover:bg-slate-600 text-white cursor-pointer">
+                    Make Private
+                </button>
+                <button type="button" id="modulesBatchDeleteBtn"
+                    class="px-3 py-1.5 text-sm font-bold rounded-lg bg-rose-600 hover:bg-rose-500 text-white cursor-pointer">
+                    Delete
+                </button>
+                <button type="button" id="modulesBatchClearBtn"
+                    class="px-2.5 py-1.5 text-sm font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer">
+                    Clear
+                </button>
+            </div>
+        </div>
         <p class="lg:hidden px-4 py-2 text-sm text-slate-600">Scroll horizontally to view all columns.</p>
             <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Modules table">
             <table class="teacher-data-table teacher-modules-table w-full text-left text-sm text-slate-600">
                 <colgroup>
+                    <col class="col-select" style="width: 44px;">
                     <col class="col-id">
 
                     <col class="col-target">
@@ -49,6 +74,11 @@
                 </colgroup>
                 <thead>
                     <tr>
+                        <th class="text-center">
+                            <input type="checkbox" id="modulesSelectAll"
+                                class="w-4 h-4 text-brand border-slate-300 bg-white rounded cursor-pointer"
+                                aria-label="Select all modules on page">
+                        </th>
                         <th class="text-center">Id</th>
 
                         <th>Target</th>
@@ -73,6 +103,13 @@
                                 : 'Admin';
                         @endphp
                         <tr class="{{ !$isOwner ? 'row-shared' : '' }}">
+                            <td class="px-4 py-4 text-center">
+                                @if ($isOwner)
+                                    <input type="checkbox" data-id="{{ $module->id }}"
+                                        class="w-4 h-4 text-brand border-slate-300 bg-white rounded cursor-pointer module-select-cb"
+                                        aria-label="Select module {{ $module->id }}">
+                                @endif
+                            </td>
                             <td class="px-6 py-4 font-normal text-slate-400">{{ $module->id }}</td>
 
                             <td class="px-6 py-4">
@@ -139,9 +176,17 @@
                             <td class="px-6 py-4 font-semibold text-slate-700 text-center">
                                 {{ $module->duration_minutes }}<span
                                     class="text-sm ml-0.5 opacity-50 uppercase tracking-tighter">min</span></td>
+                            @php
+                                $mQCount = (int) ($module->questions_count ?? 0);
+                                $mQLimit = (int) $module->total_questions;
+                                $mOver = $mQLimit > 0 && $mQCount > $mQLimit;
+                            @endphp
                             <td class="px-6 py-4 font-bold text-slate-750 text-sm text-center">
-                                <span class="text-slate-900 font-extrabold">{{ $module->questions_count ?? 0 }}</span>
-                                <span class="text-slate-400 font-normal">/ {{ $module->total_questions }}</span>
+                                <span class="{{ $mOver ? 'text-amber-700 font-extrabold' : 'text-slate-900 font-extrabold' }}">{{ $mQCount }}</span>
+                                <span class="text-slate-400 font-normal">/ {{ $mQLimit }}</span>
+                                @if ($mOver)
+                                    <span class="ml-1.5 inline-flex items-center px-2 py-0.5 rounded-full text-sm font-bold bg-amber-50 text-amber-700 border border-amber-200">Over (+{{ $mQCount - $mQLimit }})</span>
+                                @endif
                             </td>
                             <td class="px-6 py-4 text-center">
                                 @if ($isOwner)
@@ -153,9 +198,29 @@
                                             Actions <x-ui.icon name="chevron-down" class="w-2.5 h-2.5" />
                                         </button>
                                         <div class="dropdown-menu hidden">
+                                            <button type="button" class="dropdown-item edit-module-btn"
+                                                data-id="{{ $module->id }}"
+                                                data-key="{{ $module->key }}"
+                                                data-module-number="{{ $module->module_number }}"
+                                                data-difficulty-level="{{ $module->difficulty_level }}"
+                                                data-duration-minutes="{{ $module->duration_minutes }}"
+                                                data-total-questions="{{ $module->total_questions }}"
+                                                data-is-public="{{ $module->is_public ? '1' : '0' }}"><x-ui.icon name="pencil" class="w-4 h-4 mr-2" />
+                                                Edit</button>
                                             <button type="button" class="dropdown-item clone-module-btn"
                                                 data-id="{{ $module->id }}"><x-ui.icon name="copy" class="w-4 h-4 mr-2" />
                                                 Clone</button>
+                                            <div class="border-t border-slate-100 my-1"></div>
+                                            <a class="dropdown-item"
+                                                href="{{ route('home-dashboard.modules.export', ['id' => $module->id, 'format' => 'json']) }}"><x-ui.icon name="file-earmark-code" class="w-4 h-4 mr-2" />
+                                                Export JSON</a>
+                                            <a class="dropdown-item"
+                                                href="{{ route('home-dashboard.modules.export', ['id' => $module->id, 'format' => 'csv']) }}"><x-ui.icon name="file-earmark-spreadsheet" class="w-4 h-4 mr-2" />
+                                                Export CSV</a>
+                                            <a class="dropdown-item"
+                                                href="{{ route('home-dashboard.modules.export', ['id' => $module->id, 'format' => 'zip']) }}"><x-ui.icon name="file-earmark-zip" class="w-4 h-4 mr-2" />
+                                                Export ZIP</a>
+                                            <div class="border-t border-slate-100 my-1"></div>
                                             <button type="button" class="dropdown-item text-danger delete-module-btn"
                                                 data-id="{{ $module->id }}"><x-ui.icon name="trash" class="w-4 h-4 mr-2" />
                                                 Delete</button>
@@ -310,5 +375,64 @@
         </form>
     </x-ui.offcanvas>
 
+    <!-- Edit Module Modal -->
+    <x-ui.modal id="editModuleModal" max-width="md">
+        <x-slot:title>
+            <div class="flex items-center gap-2">
+                <x-ui.icon name="pencil" class="w-4 h-4 text-brand" /> Edit Module Metadata
+            </div>
+        </x-slot:title>
+        <form id="editModuleForm" class="space-y-4">
+            <input type="hidden" id="editModuleId">
+            <div>
+                <label for="editModuleKey" class="block text-sm font-bold text-slate-600 mb-1">Module Key / Code <span class="text-rose-500">*</span></label>
+                <input type="text" id="editModuleKey" name="key" required maxlength="255"
+                    class="w-full px-3 py-2 text-sm font-mono font-bold border border-slate-300 rounded-lg bg-white text-slate-800">
+            </div>
+            <div class="grid grid-cols-2 gap-4">
+                <div>
+                    <label for="editModuleNumber" class="block text-sm font-bold text-slate-600 mb-1">Module # <span class="text-rose-500">*</span></label>
+                    <select id="editModuleNumber" name="module_number" required
+                        class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-800">
+                        <option value="1">1 (Standard)</option>
+                        <option value="2">2 (Adaptive)</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="editModuleDifficulty" class="block text-sm font-bold text-slate-600 mb-1">Difficulty <span class="text-rose-500">*</span></label>
+                    <select id="editModuleDifficulty" name="difficulty_level" required
+                        class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-800">
+                        <option value="standard">Standard</option>
+                        <option value="easy">Easy</option>
+                        <option value="hard">Hard</option>
+                    </select>
+                </div>
+            </div>
+            <div class="grid grid-cols-2 gap-4">
+                <div>
+                    <label for="editModuleDuration" class="block text-sm font-bold text-slate-600 mb-1">Duration (min) <span class="text-rose-500">*</span></label>
+                    <input type="number" id="editModuleDuration" name="duration_minutes" min="1" required
+                        class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-800">
+                </div>
+                <div>
+                    <label for="editModuleTotalQuestions" class="block text-sm font-bold text-slate-600 mb-1">Target Questions <span class="text-rose-500">*</span></label>
+                    <input type="number" id="editModuleTotalQuestions" name="total_questions" min="1" required
+                        class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-800">
+                </div>
+            </div>
+            <label class="flex items-center gap-2 text-sm font-semibold text-slate-700 cursor-pointer">
+                <input type="checkbox" id="editModuleIsPublic" name="is_public" value="1"
+                    class="w-4 h-4 text-brand border-slate-300 bg-white rounded cursor-pointer">
+                <span>Public visibility</span>
+            </label>
+            <div class="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                <button type="button" class="px-4 py-2 text-sm font-semibold rounded-lg border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 cursor-pointer"
+                    x-on:click="$dispatch('close-modal', 'editModuleModal')">Cancel</button>
+                <button type="submit" class="px-4 py-2 text-sm font-semibold rounded-lg bg-[var(--ui-action-bg)] hover:bg-[var(--ui-action-hover)] text-[var(--ui-action-fg)] cursor-pointer">
+                    Save Changes
+                </button>
+            </div>
+        </form>
+    </x-ui.modal>
 
 </div>

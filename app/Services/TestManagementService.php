@@ -117,7 +117,8 @@ class TestManagementService
                     }
 
                     foreach ($questions->values() as $position => $question) {
-                        $module->questions()->attach($question->id, ['position' => $position + 1]);
+                        $copyId = $this->createEditableQuestionCopy($question, $userId);
+                        $module->questions()->attach($copyId, ['position' => $position + 1]);
                         $usedQuestionIds->push($question->id);
                     }
                 }
@@ -262,7 +263,7 @@ class TestManagementService
 
         if ($destination) {
             $destTest = $destination->test;
-            if ($destTest && ($destTest->version_number !== null || ($destTest->family && $destTest->family->is_published))) {
+            if ($destTest && $destTest->version_number !== null) {
                 throw ValidationException::withMessages(['destination_test_id' => 'Published versions are immutable.']);
             }
 
@@ -283,17 +284,11 @@ class TestManagementService
             $clone->save();
             if ($destination) {
                 $clone->sections()->syncWithoutDetaching([$destination->id]);
+                $this->markDraftDirty($destination->test);
             }
 
             foreach ($module->questions as $question) {
-                $targetQuestionId = $question->id;
-                if ($question->is_snapshot) {
-                    if ($question->canonical_question_id && Question::where('id', $question->canonical_question_id)->where('is_snapshot', false)->exists()) {
-                        $targetQuestionId = $question->canonical_question_id;
-                    } else {
-                        $targetQuestionId = $this->createEditableQuestionCopy($question, $userId);
-                    }
-                }
+                $targetQuestionId = $this->createEditableQuestionCopy($question, $userId);
                 $clone->questions()->attach($targetQuestionId, ['position' => $question->pivot->position]);
             }
 
@@ -303,8 +298,9 @@ class TestManagementService
         });
     }
 
-    private function createEditableQuestionCopy(Question $question, ?int $userId = null): int
+    public function createEditableQuestionCopy(Question $question, ?int $userId = null): int
     {
+        $question->loadMissing('passage', 'answerChoices', 'sprCorrectAnswers', 'explanation');
         $clonedPassageId = null;
         if ($question->passage_id && $question->passage) {
             $clonedPassage = $question->passage->replicate(['created_at', 'updated_at', 'deleted_at']);
@@ -315,6 +311,7 @@ class TestManagementService
         $copy = $question->replicate(['created_at', 'updated_at', 'deleted_at']);
         $copy->is_snapshot = false;
         $copy->canonical_question_id = null;
+        $copy->deletion_batch_id = null;
         $copy->passage_id = $clonedPassageId;
         if ($userId) {
             $copy->created_by = $userId;
@@ -347,7 +344,7 @@ class TestManagementService
 
     public function copySection(Section $source, Test $destination, ?int $userId = null): Section
     {
-        if ($destination->version_number !== null || ($destination->family && $destination->family->is_published)) {
+        if ($destination->version_number !== null) {
             throw ValidationException::withMessages(['destination_test_id' => 'Published versions are immutable.']);
         }
 
@@ -362,8 +359,202 @@ class TestManagementService
                 $this->cloneModule($module, $section, $userId);
             }
             $destination->refreshTotalDuration();
+            $this->markDraftDirty($destination);
 
             return $section->load('modules.questions');
+        });
+    }
+
+    public function markDraftDirty(?Test $test): void
+    {
+        if (! $test || $test->version_number !== null) {
+            return;
+        }
+
+        if ($test->test_family_id
+            && TestFamily::where('id', $test->test_family_id)->where('is_published', true)->exists()
+            && ! $test->has_unpublished_changes
+        ) {
+            $test->update(['has_unpublished_changes' => true]);
+        }
+    }
+
+    /**
+     * Resolve a module's primary or pivot section without firing hidden queries on unloaded relations.
+     */
+    public function resolveModuleSection(Module $module): ?Section
+    {
+        if ($module->relationLoaded('section')) {
+            /** @var Section|null $section */
+            $section = $module->getRelation('section');
+            if ($section !== null) {
+                return $section;
+            }
+        }
+        if ($module->relationLoaded('sections')) {
+            /** @var Section|null $pivotSection */
+            $pivotSection = $module->getRelation('sections')->first();
+            if ($pivotSection !== null) {
+                return $pivotSection;
+            }
+        }
+        if (! $module->exists) {
+            return null;
+        }
+
+        return $module->section ?? $module->sections()->first();
+    }
+
+    /**
+     * @param  Module|\Illuminate\Support\Collection<int, Test>  $target
+     */
+    public function hasPublishedSnapshotTest(Module|\Illuminate\Support\Collection $target): bool
+    {
+        $tests = $target instanceof Module ? $this->attachedTestsForModule($target) : $target;
+
+        return $tests->contains(fn (Test $test): bool => $test->version_number !== null);
+    }
+
+    /**
+     * @param  Module|\Illuminate\Support\Collection<int, Test>  $target
+     */
+    public function hasArchivedTest(Module|\Illuminate\Support\Collection $target): bool
+    {
+        $tests = $target instanceof Module ? $this->attachedTestsForModule($target) : $target;
+
+        return $tests->contains(fn (Test $test): bool => $test->status === 'archived');
+    }
+
+    /**
+     * Build the canonical HTTP 409 capacity-confirmation payload.
+     *
+     * @param  list<array{module_id: ?int, label: string, current_count: int, projected_count: int, limit: int, excess: int}>  $warnings
+     * @return array<string, mixed>
+     */
+    public function capacityConfirmationPayload(array $warnings, ?string $mode = null): array
+    {
+        return [
+            'status' => 'confirmation_required',
+            'requires_confirmation' => true,
+            'message' => $this->formatCapacityWarningMessage($warnings, $mode),
+            'capacity_warnings' => $warnings,
+        ];
+    }
+
+    /**
+     * Collect every unique Test attached to a module via legacy `section_id` or `section_modules`.
+     *
+     * @return \Illuminate\Support\Collection<int, Test>
+     */
+    public function attachedTestsForModule(Module $module): \Illuminate\Support\Collection
+    {
+        if ($module->section_id) {
+            $module->loadMissing('section.test');
+        }
+        $module->loadMissing('sections.test');
+
+        return $module->sections->map->test->filter()
+            ->push($module->section?->test)
+            ->filter()
+            ->unique('id')
+            ->values();
+    }
+
+    public function markModuleTestDirty(Module $module): void
+    {
+        foreach ($this->attachedTestsForModule($module) as $test) {
+            $this->markDraftDirty($test);
+        }
+    }
+
+    public function markQuestionTestsDirty(Question $question): void
+    {
+        $question->loadMissing('modules.section.test', 'modules.sections.test');
+        foreach ($question->modules as $module) {
+            $this->markModuleTestDirty($module);
+        }
+    }
+
+    /**
+     * Two-phase positive-offset shift avoids unique collisions on uq_module_position.
+     */
+    public function shiftModulePositions(int $moduleId, int $startPos, int $delta): void
+    {
+        if ($delta <= 0) {
+            return;
+        }
+
+        DB::transaction(function () use ($moduleId, $startPos, $delta): void {
+            $rows = DB::table('module_questions')
+                ->where('module_id', $moduleId)
+                ->orderBy('position')
+                ->orderBy('id')
+                ->get(['id', 'position']);
+
+            $shiftRows = $rows->filter(fn ($row) => (int) $row->position >= $startPos)->values();
+            if ($shiftRows->isEmpty()) {
+                return;
+            }
+
+            $base = max(100000, ((int) $rows->max('position')) + $delta + 1000);
+            foreach ($shiftRows as $idx => $row) {
+                DB::table('module_questions')->where('id', $row->id)->update(['position' => $base + $idx]);
+            }
+            foreach ($shiftRows as $row) {
+                DB::table('module_questions')->where('id', $row->id)->update(['position' => (int) $row->position + $delta]);
+            }
+        });
+    }
+
+    /**
+     * Compact module question positions to 1..N, optionally applying an explicit question ID order.
+     *
+     * @param  array<int, int|string>|null  $orderedQuestionIds
+     */
+    public function resequenceModuleQuestions(int $moduleId, ?array $orderedQuestionIds = null): void
+    {
+        DB::transaction(function () use ($moduleId, $orderedQuestionIds): void {
+            $rows = DB::table('module_questions')
+                ->where('module_id', $moduleId)
+                ->orderBy('position')
+                ->orderBy('id')
+                ->get(['id', 'question_id', 'position']);
+
+            if ($rows->isEmpty()) {
+                return;
+            }
+
+            $rowsByQuestionId = $rows->keyBy('question_id');
+            $ordered = [];
+            $seen = [];
+
+            if ($orderedQuestionIds !== null) {
+                foreach ($orderedQuestionIds as $qid) {
+                    $qid = (int) $qid;
+                    if ($rowsByQuestionId->has($qid) && ! isset($seen[$qid])) {
+                        $ordered[] = $rowsByQuestionId->get($qid);
+                        $seen[$qid] = true;
+                    }
+                }
+            }
+
+            foreach ($rows as $row) {
+                if (! isset($seen[(int) $row->question_id])) {
+                    $ordered[] = $row;
+                }
+            }
+
+            if (array_map(fn ($r): int => (int) $r->position, $ordered) === range(1, count($ordered))) {
+                return;
+            }
+
+            $base = max(100000, ((int) $rows->max('position')) + 1000);
+            foreach ($ordered as $idx => $row) {
+                DB::table('module_questions')->where('id', $row->id)->update(['position' => $base + $idx + 1]);
+            }
+            foreach ($ordered as $idx => $row) {
+                DB::table('module_questions')->where('id', $row->id)->update(['position' => $idx + 1]);
+            }
         });
     }
 
@@ -992,10 +1183,11 @@ class TestManagementService
      */
     public function deleteModule(int $id, bool $deleteChildren): void
     {
-        $module = Module::with(['section.test', 'questions'])->findOrFail($id);
-        $test = $module->section->test ?? null;
+        $module = Module::with(['section.test', 'sections.test', 'questions'])->findOrFail($id);
+        $attachedTests = $this->attachedTestsForModule($module);
+        $testIds = $attachedTests->pluck('id')->all();
 
-        if ($test && DB::table('user_tests')->where('test_id', $test->id)->exists()) {
+        if ($testIds !== [] && DB::table('user_tests')->whereIn('test_id', $testIds)->exists()) {
             throw ValidationException::withMessages(['module' => 'Cannot delete module of a test with existing student attempts.']);
         }
 
@@ -1012,8 +1204,8 @@ class TestManagementService
             $module->delete();
         });
 
-        if ($test) {
-            $test->refreshTotalDuration();
+        foreach ($attachedTests as $attachedTest) {
+            $attachedTest->refreshTotalDuration();
         }
     }
 
@@ -1367,5 +1559,95 @@ class TestManagementService
 
             return $liveTest->fresh(['family', 'sections.modules']) ?? $liveTest;
         });
+    }
+
+    /**
+     * Build a capacity warning payload if projected question count exceeds a module's target.
+     *
+     * @return array{module_id: ?int, label: string, current_count: int, projected_count: int, limit: int, excess: int}|null
+     */
+    public function moduleCapacityWarning(Module $module, int $currentCount, int $projectedCount, ?int $limitOverride = null): ?array
+    {
+        return $this->buildCapacityWarning(
+            $module->id,
+            $this->resolveModuleSection($module)?->type,
+            (int) $module->module_number,
+            (string) $module->difficulty_level,
+            $currentCount,
+            $projectedCount,
+            $limitOverride ?? (int) $module->total_questions
+        );
+    }
+
+    /**
+     * Build a capacity warning for a whole-test bucket whose draft module has not been created yet.
+     *
+     * @return array{module_id: ?int, label: string, current_count: int, projected_count: int, limit: int, excess: int}|null
+     */
+    public function descriptorCapacityWarning(string $sectionType, int $moduleNumber, string $difficultyLevel, int $projectedCount): ?array
+    {
+        return $this->buildCapacityWarning(
+            null,
+            $sectionType,
+            $moduleNumber,
+            $difficultyLevel,
+            0,
+            $projectedCount,
+            $sectionType === Section::TYPE_RW ? Module::RW_QUESTIONS : Module::MATH_QUESTIONS
+        );
+    }
+
+    /**
+     * @return array{module_id: ?int, label: string, current_count: int, projected_count: int, limit: int, excess: int}|null
+     */
+    private function buildCapacityWarning(
+        ?int $moduleId,
+        ?string $sectionType,
+        int $moduleNumber,
+        string $difficultyLevel,
+        int $currentCount,
+        int $projectedCount,
+        int $limit
+    ): ?array {
+        if ($limit < 1 || $projectedCount <= $limit) {
+            return null;
+        }
+
+        $sectionLabel = match ($sectionType) {
+            Section::TYPE_RW => 'R&W',
+            Section::TYPE_MATH => 'Math',
+            default => 'Module',
+        };
+        $diff = ucfirst($difficultyLevel !== '' ? $difficultyLevel : Module::DIFFICULTY_STANDARD);
+
+        return [
+            'module_id' => $moduleId,
+            'label' => "{$sectionLabel} - Mod {$moduleNumber} ({$diff})",
+            'current_count' => $currentCount,
+            'projected_count' => $projectedCount,
+            'limit' => $limit,
+            'excess' => $projectedCount - $limit,
+        ];
+    }
+
+    /**
+     * Format capacity warnings for confirmation dialogs and API error messages.
+     *
+     * @param  list<array{module_id: ?int, label: string, current_count: int, projected_count: int, limit: int, excess: int}>  $warnings
+     */
+    public function formatCapacityWarningMessage(array $warnings, ?string $mode = null): string
+    {
+        $lines = array_map(
+            fn (array $w): string => "{$w['label']}: {$w['current_count']} → {$w['projected_count']} / {$w['limit']} (+{$w['excess']} over)",
+            $warnings
+        );
+
+        if ($mode === 'insert') {
+            $lines[] = 'Tip: Cancel and switch Import Mode to Upsert or Replace if you meant to update existing questions.';
+        }
+
+        $lines[] = 'Proceed anyway?';
+
+        return implode("\n", $lines);
     }
 }

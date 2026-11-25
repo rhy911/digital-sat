@@ -4,7 +4,6 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Module;
-use App\Models\Passage;
 use App\Models\Question;
 use App\Models\Section;
 use App\Models\Test;
@@ -35,12 +34,11 @@ class TestBuilderController extends Controller
             ->get();
 
         $tests = $this->testsQuery(true);
-        $passages = $this->passagesQuery(true);
         $allSections = $this->sectionsQuery(true);
         $allModules = $this->modulesQuery(true);
         $questionsPerPage = self::QUESTIONS_TABLE_PER_PAGE;
 
-        return view('admin.test-builder.index', compact('tests', 'passages', 'questions', 'questionsTotal', 'questionsPerPage', 'allSections', 'allModules'));
+        return view('admin.test-builder.index', compact('tests', 'questions', 'questionsTotal', 'questionsPerPage', 'allSections', 'allModules'));
     }
 
     /**
@@ -53,7 +51,6 @@ class TestBuilderController extends Controller
 
         return response()->json([
             'tests' => $this->testsQuery($all, $perPage),
-            'passages' => $this->passagesQuery($all, $perPage),
             'allSections' => $this->sectionsQuery($all, $perPage),
             'allModules' => $this->modulesQuery($all, $perPage),
         ]);
@@ -100,14 +97,6 @@ class TestBuilderController extends Controller
             ->whereHas('test', fn ($q) => $q->where('title', '!=', 'Test Preview')->whereNull('version_number'))
             ->with(['creator', 'test', 'modules.questions' => fn ($q) => $q->select(['questions.id', 'questions.is_pretest', 'questions.irt_b'])])
             ->latest();
-
-        return $this->paginateOrAll($query, $all, $perPage);
-    }
-
-    /** @return LengthAwarePaginator<int, Passage> */
-    private function passagesQuery(bool $all = false, int $perPage = 100): LengthAwarePaginator
-    {
-        $query = Passage::latest();
 
         return $this->paginateOrAll($query, $all, $perPage);
     }

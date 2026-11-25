@@ -1,4 +1,16 @@
-import { humanizeUnderscores, stripTags } from './text.js';
+import { capitalizeFirstLetter, humanizeUnderscores } from './text.js';
+
+export function formatModuleOptionLabel(testTitle, sectionLabel, mod, includeCapacity = false) {
+    const diffStr = humanizeUnderscores(mod.difficulty_level || 'standard');
+    const capitalizedDiff = capitalizeFirstLetter(diffStr);
+    const qCount = Array.isArray(mod.questions) ? mod.questions.length : Number(mod.questions_count ?? 0);
+    const qLimit = Number(mod.total_questions ?? 0);
+    const capacitySuffix = includeCapacity && qLimit > 0
+        ? ` [${qCount}/${qLimit}${qCount > qLimit ? ' OVER' : ''}]`
+        : '';
+
+    return `${testTitle || 'Test'} ${sectionLabel} - Mod ${mod.module_number} (${capitalizedDiff})${capacitySuffix}`;
+}
 
 export function getTomSelectValue(selectId) {
     const el = document.getElementById(selectId);
@@ -42,8 +54,7 @@ export function initTomSelectOn(selectEl) {
 
 export function captureTomSelectPreservation(submittedForm) {
     const ids = [
-        'sectionTest', 'moduleSection', 'questionModule', 'bulkQuestionModule',
-        'questionPassage', 'answerQuestionId', 'explanationQuestionId',
+        'sectionTest', 'moduleSection', 'questionModule', 'bulkQuestionModule', 'bulkQuestionTest',
         'builderModuleId', 'questionsTableModuleFilter'
     ];
     const preserve = {};
@@ -64,11 +75,23 @@ export function rebuildSectionTestTomSelect(tests, preserved, selectId) {
         return;
     }
     destroyTomSelectIfAny(el);
-    el.innerHTML = '<option value="">' + (selectId === 'linkTest' ? 'Select test...' : 'Search test...') + '</option>';
-    tests.forEach(function (t) {
+    let list = tests;
+    if (selectId === 'bulkQuestionTest') {
+        el.innerHTML = '<option value="">Select draft test...</option><option value="__new__">+ Create new draft test</option>';
+        list = tests.filter(t =>
+            (t.version_number === null || t.version_number === undefined)
+            && t.status !== 'archived'
+            && (window.__currentUserRole !== 'teacher' || t.created_by === window.__currentUserId)
+        );
+    } else {
+        el.innerHTML = '<option value="">' + (selectId === 'linkTest' ? 'Select test...' : 'Search test...') + '</option>';
+    }
+    list.forEach(function (t) {
         const opt = document.createElement('option');
         opt.value = t.id;
-        opt.textContent = t.title + (selectId === 'linkTest' ? '' : ' (ID:' + t.id + ')');
+        opt.textContent = selectId === 'bulkQuestionTest'
+            ? `${t.title} (${capitalizeFirstLetter(t.status || 'draft')})`
+            : t.title + (selectId === 'linkTest' ? '' : ' (ID:' + t.id + ')');
         el.appendChild(opt);
     });
     initTomSelectOn(el);
@@ -86,6 +109,9 @@ export function rebuildModuleSectionTomSelect(tests, preserved, selectId) {
     destroyTomSelectIfAny(el);
     el.innerHTML = '<option value="">' + (selectId === 'linkSection' ? 'Select section...' : 'Search section...') + '</option>';
     tests.forEach(function (test) {
+        if (test.status === 'archived' && selectId !== 'questionsTableModuleFilter') {
+            return;
+        }
         (test.sections || []).forEach(function (section) {
             const opt = document.createElement('option');
             opt.value = section.id;
@@ -110,6 +136,9 @@ export function rebuildQuestionModuleTomSelect(tests, preserved, selectId) {
     el.innerHTML = selectId === 'questionsTableModuleFilter' ? '<option value="">All Modules</option>' : '<option value="">Search module...</option>';
     let hasData = false;
     tests.forEach(function (test) {
+        if (test.status === 'archived' && selectId !== 'questionsTableModuleFilter') {
+            return;
+        }
         (test.sections || []).forEach(function (section) {
             (section.modules || []).forEach(function (mod) {
                 if (window.__currentUserRole === 'teacher' && mod.created_by !== window.__currentUserId && selectId !== 'questionsTableModuleFilter') {
@@ -118,17 +147,20 @@ export function rebuildQuestionModuleTomSelect(tests, preserved, selectId) {
                 hasData = true;
                 const opt = document.createElement('option');
                 opt.value = mod.id;
+                const qCount = Array.isArray(mod.questions) ? mod.questions.length : Number(mod.questions_count ?? 0);
+                const qLimit = Number(mod.total_questions ?? 0);
                 opt.setAttribute('data-section-id', section.id);
                 opt.setAttribute('data-section-type', section.type);
                 opt.setAttribute('data-test-id', test.id);
                 opt.setAttribute('data-has-unpublished-changes', test.has_unpublished_changes ? 'true' : 'false');
-                const diffStr = humanizeUnderscores(mod.difficulty_level || 'standard');
-                const capitalizedDiff = diffStr.charAt(0).toUpperCase() + diffStr.slice(1);
+                opt.setAttribute('data-questions-count', String(qCount));
+                opt.setAttribute('data-total-questions', String(qLimit));
+                const includeCapacity = selectId === 'bulkQuestionModule' || selectId === 'builderModuleId';
                 if (selectId === 'questionsTableModuleFilter') {
                     const secType = section.type === 'reading_writing' ? 'R&W' : 'Math';
-                    opt.textContent = test.title + ' | ' + secType + ' - Mod ' + mod.module_number + ' (' + capitalizedDiff + ')';
+                    opt.textContent = formatModuleOptionLabel(test.title, `| ${secType}`, mod, false);
                 } else {
-                    opt.textContent = test.title + ' - ' + section.name + ' - Mod ' + mod.module_number + ' (' + capitalizedDiff + ')';
+                    opt.textContent = formatModuleOptionLabel(test.title, `- ${section.name}`, mod, includeCapacity);
                 }
                 el.appendChild(opt);
             });
@@ -147,24 +179,5 @@ export function rebuildQuestionModuleTomSelect(tests, preserved, selectId) {
         if (selectId === 'questionModule' && window.autoFetchSectionType) {
             window.autoFetchSectionType(el);
         }
-    }
-}
-
-export function rebuildQuestionPassageTomSelect(passages, preserved) {
-    const el = document.getElementById('questionPassage');
-    if (!el) {
-        return;
-    }
-    destroyTomSelectIfAny(el);
-    el.innerHTML = '<option value="">No passage (Standalone) / Search passage...</option>';
-    (passages || []).forEach(function (p) {
-        const opt = document.createElement('option');
-        opt.value = p.id;
-        opt.textContent = stripTags(p.content || '').slice(0, 80) + (stripTags(p.content || '').length > 80 ? '…' : '');
-        el.appendChild(opt);
-    });
-    initTomSelectOn(el);
-    if (preserved && optionExistsInSelect(el, preserved)) {
-        el.tomselect.setValue(String(preserved), true);
     }
 }

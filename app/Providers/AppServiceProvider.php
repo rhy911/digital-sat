@@ -27,8 +27,16 @@ class AppServiceProvider extends ServiceProvider
             return "<?php echo \App\Support\QuestionContentRenderer::markdown($expression); ?>";
         });
 
-        \Illuminate\Foundation\Console\ServeCommand::$passthroughVariables[] = 'SystemRoot';
-        \Illuminate\Foundation\Console\ServeCommand::$passthroughVariables[] = 'SystemDrive';
+        array_push(
+            \Illuminate\Foundation\Console\ServeCommand::$passthroughVariables,
+            'SystemRoot',
+            'SystemDrive',
+            'TEMP',
+            'TMP',
+            'TMPDIR',
+            'USERPROFILE',
+            'LOCALAPPDATA',
+        );
 
         \Illuminate\Support\Facades\Event::listen(
             \Illuminate\Console\Events\CommandStarting::class,

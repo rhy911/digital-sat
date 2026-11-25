@@ -2,12 +2,18 @@ import {
     BASE_URL,
     TEACHERS_SEARCH_URL,
     TEST_UPDATE_URL_TEMPLATE,
+    TEST_EXPORT_URL_TEMPLATE,
+    TESTS_BATCH_STATUS_URL,
+    TESTS_BATCH_DELETE_URL,
     dashboardJsonResponse,
+    dashboardJsonFetch,
     dashboardResourceUrl,
 } from '../core/config.js';
-import { showAlert } from '../utils/custom-alert.js';
+import { showAlert, showCustomConfirm } from '../utils/custom-alert.js';
 import { escapeHtml, humanizeUnderscores, formatDateToShort } from '../utils/text.js';
 import { showTableLoader, hideTableLoader } from '../utils/table-loader.js';
+import { createBulkSelection } from '../utils/bulk-select.js';
+import { captureTomSelectPreservation } from '../utils/tomselect.js';
 import { icon } from '../../../shared/icons.js';
 
 let localAllTests = [];
@@ -16,6 +22,15 @@ let currentTestsRenderId = 0;
 let activeSharingTest = null;
 let selectedShareTeacher = null;
 let shareSearchTimeout = null;
+
+const testsSelection = createBulkSelection({
+    containerSelector: '#testsTableBody',
+    checkboxSelector: '.test-select-cb',
+    selectAllSelector: '#testsSelectAll',
+    barSelector: '#testsBatchBar',
+    countSelector: '#testsSelectedCount',
+    keyAttr: 'data-id',
+});
 
 function testTypeLabel(type) {
     const labels = {
@@ -41,9 +56,16 @@ function testUpdateUrl(testId) {
     return dashboardResourceUrl(TEST_UPDATE_URL_TEMPLATE, 'tests', testId);
 }
 
+function testExportUrl(testId, format) {
+    return `${dashboardResourceUrl(TEST_EXPORT_URL_TEMPLATE, 'tests', testId)}?format=${encodeURIComponent(format)}`;
+}
+
 function renderTestRowHtml(t) {
     const isOwner = t.is_owner;
     const isShared = t.is_shared;
+    const selectHtml = isOwner
+        ? `<div class="flex items-center justify-center"><input type="checkbox" data-id="${t.id}" class="w-4 h-4 text-brand border-slate-300 bg-white rounded cursor-pointer test-select-cb" aria-label="Select test ${escapeHtml(t.id)}"></div>`
+        : '';
     const creatorName = t.created_by_name || 'Admin';
     const createdByHtml = `<span class="text-sm font-medium text-slate-600 truncate max-w-[110px] block" title="${escapeHtml(creatorName)}">${escapeHtml(creatorName)}</span>`;
     const sharedBadge = t.shares_count > 0 && isOwner
@@ -103,12 +125,18 @@ function renderTestRowHtml(t) {
             <div class="dropdown-menu hidden">
                 <a class="dropdown-item" href="/engine/session/${t.ulid}/teacher-preview" target="_blank">${icon('eye', 'w-4 h-4 mr-2')} Preview Test</a>
                 ${t.status !== 'active' ? `<button type="button" class="dropdown-item change-test-status-btn" data-id="${t.id}" data-status="active">${icon('send-check', 'w-4 h-4 mr-2')} Publish</button>` : ''}
+                ${t.status === 'active' && t.has_unpublished_changes ? `<button type="button" class="dropdown-item republish-test-btn" data-id="${t.id}">${icon('arrow-clockwise', 'w-4 h-4 mr-2')} Republish</button>` : ''}
                 ${t.status !== 'draft' ? `<button type="button" class="dropdown-item change-test-status-btn" data-id="${t.id}" data-status="draft">${icon('pencil', 'w-4 h-4 mr-2')} Return to draft</button>` : ''}
                 ${t.status !== 'archived' ? `<button type="button" class="dropdown-item change-test-status-btn" data-id="${t.id}" data-status="archived">${icon('archive', 'w-4 h-4 mr-2')} Archive</button>` : ''}
                 ${t.raw_type === 'full_length' ? `<button type="button" class="dropdown-item score-conversion-btn" data-id="${t.id}" data-title="${escapeHtml(t.title)}">${icon('graph-up-arrow', 'w-4 h-4 mr-2')} Score conversion</button>` : ''}
                 ${t.can_convert_to_normal ? `<button type="button" class="dropdown-item convert-to-normal-btn" data-id="${t.id}">${icon('arrow-left-right', 'w-4 h-4 mr-2')} Convert to Normal Full</button>` : ''}
                 <button type="button" class="dropdown-item manage-test-sharing-btn" data-id="${t.id}">${icon('people', 'w-4 h-4 mr-2')} Manage sharing${sharedBadge}</button>
                 <button type="button" class="dropdown-item clone-test-btn" data-id="${t.id}">${icon('copy', 'w-4 h-4 mr-2')} Clone</button>
+                <div class="border-t border-slate-100 my-1"></div>
+                <a class="dropdown-item" href="${testExportUrl(t.id, 'json')}">${icon('file-earmark-code', 'w-4 h-4 mr-2')} Export JSON</a>
+                <a class="dropdown-item" href="${testExportUrl(t.id, 'csv')}">${icon('file-earmark-spreadsheet', 'w-4 h-4 mr-2')} Export CSV</a>
+                <a class="dropdown-item" href="${testExportUrl(t.id, 'zip')}">${icon('file-earmark-zip', 'w-4 h-4 mr-2')} Export ZIP</a>
+                <div class="border-t border-slate-100 my-1"></div>
                 <button type="button" class="dropdown-item text-danger delete-test-btn" data-id="${t.id}">${icon('trash', 'w-4 h-4 mr-2')} Delete</button>
             </div>
           </div>`
@@ -121,6 +149,10 @@ function renderTestRowHtml(t) {
                     <a class="dropdown-item" href="/engine/session/${t.ulid}/teacher-preview" target="_blank">${icon('eye', 'w-4 h-4 mr-2')} Preview Test</a>
                     <button type="button" class="dropdown-item clone-test-btn" data-id="${t.id}">${icon('copy', 'w-4 h-4 mr-2')} Clone</button>
                     ${t.status === 'active' ? `<a class="dropdown-item" href="/teacher/classes">${icon('send', 'w-4 h-4 mr-2')} Assign in class</a>` : ''}
+                    <div class="border-t border-slate-100 my-1"></div>
+                    <a class="dropdown-item" href="${testExportUrl(t.id, 'json')}">${icon('file-earmark-code', 'w-4 h-4 mr-2')} Export JSON</a>
+                    <a class="dropdown-item" href="${testExportUrl(t.id, 'csv')}">${icon('file-earmark-spreadsheet', 'w-4 h-4 mr-2')} Export CSV</a>
+                    <a class="dropdown-item" href="${testExportUrl(t.id, 'zip')}">${icon('file-earmark-zip', 'w-4 h-4 mr-2')} Export ZIP</a>
                 </div>
               </div>`
             : `<span class="status-chip status-chip-readonly">Read-Only</span>`;
@@ -132,6 +164,7 @@ function renderTestRowHtml(t) {
     const rowClass = isOwner ? '' : 'row-shared';
 
     return `<tr class="${rowClass}">
+        <td class="text-center">${selectHtml}</td>
         <td class="font-semibold text-slate-500 text-center">${escapeHtml(t.id)}</td>
         <td>${titleHtml}${adaptivePillsHtml}${unpublishedHtml}</td>
         <td>${escapeHtml(t.type)}</td>
@@ -150,6 +183,7 @@ function _renderTestsChunked(tbody, items, emptyHtml) {
 
     if (!items.length) {
         tbody.innerHTML = emptyHtml;
+        testsSelection.syncDom();
         return;
     }
 
@@ -161,13 +195,18 @@ function _renderTestsChunked(tbody, items, emptyHtml) {
         if (renderId !== currentTestsRenderId) return;
 
         const chunk = items.slice(index, index + chunkSize);
-        if (!chunk.length) return;
+        if (!chunk.length) {
+            testsSelection.syncDom();
+            return;
+        }
 
         tbody.insertAdjacentHTML('beforeend', chunk.map(renderTestRowHtml).join(''));
         index += chunkSize;
 
         if (index < items.length) {
             requestAnimationFrame(() => setTimeout(renderChunk, 0));
+        } else {
+            testsSelection.syncDom();
         }
     }
 
@@ -186,7 +225,7 @@ function renderTestsPage() {
     const sliced = currentFilteredTests.slice(start, end);
 
     const emptyHtml = '<tr>'
-        + '<td colspan="9" class="px-6 py-20 text-center">'
+        + '<td colspan="10" class="px-6 py-20 text-center">'
         + '<div class="flex flex-col items-center justify-center">'
         + '<div class="w-20 h-20 rounded-full bg-slate-50 border border-slate-200 flex items-center justify-center mb-6">'
         + icon('inbox', 'w-10 h-10 text-slate-500')
@@ -468,6 +507,73 @@ function initTestsEvents() {
     }
 
     initScoreConversionPanel();
+    initTestsBatchActions();
+}
+
+function initTestsBatchActions() {
+    testsSelection.bind();
+    testsSelection.syncDom();
+    const sel = testsSelection;
+
+    const container = document.getElementById('testsTableContainer');
+    if (!container || container.dataset.batchBound === '1') return;
+    container.dataset.batchBound = '1';
+
+    document.getElementById('testsBatchClearBtn')?.addEventListener('click', () => sel.clear());
+
+    const runBatchStatus = async (action, extraPayload = {}, confirmMsg = '') => {
+        const ids = sel.getSelected().map(Number);
+        if (!ids.length) return;
+        if (confirmMsg && !await showCustomConfirm(confirmMsg, 'info', 'Batch Update Tests')) return;
+
+        try {
+            const json = await dashboardJsonFetch(
+                TESTS_BATCH_STATUS_URL || `${BASE_URL}/tests/batch-status`,
+                'POST',
+                { test_ids: ids, action, ...extraPayload }
+            );
+            showAlert('success', json.message || 'Tests updated.');
+            sel.clear();
+            if (window.refreshTestDashboardData) {
+                await window.refreshTestDashboardData(captureTomSelectPreservation(null));
+            }
+        } catch (err) {
+            showAlert('danger', err.message || 'Batch update failed.');
+        }
+    };
+
+    document.getElementById('testsBatchPublishBtn')?.addEventListener('click', () =>
+        runBatchStatus('publish', {}, 'Publish / republish all selected tests for students?'));
+    document.getElementById('testsBatchUnpublishBtn')?.addEventListener('click', () =>
+        runBatchStatus('unpublish', {}, 'Return selected tests to draft / unpublished?'));
+    document.getElementById('testsBatchArchiveBtn')?.addEventListener('click', () =>
+        runBatchStatus('archive', {}, 'Archive selected tests?'));
+    document.getElementById('testsBatchPublicBtn')?.addEventListener('click', () =>
+        runBatchStatus('set_public', { is_public: true }));
+    document.getElementById('testsBatchPrivateBtn')?.addEventListener('click', () =>
+        runBatchStatus('set_public', { is_public: false }));
+
+    document.getElementById('testsBatchDeleteBtn')?.addEventListener('click', async () => {
+        const ids = sel.getSelected().map(Number);
+        if (!ids.length) return;
+        if (!await showCustomConfirm(`Move ${ids.length} selected test(s) to the 7-day Recycle Bin?`, 'warning', 'Batch Delete Tests')) return;
+        const deleteChildren = await showCustomConfirm('Also move sections and modules inside the selected tests to the Recycle Bin?', 'warning', 'Move Child Elements');
+
+        try {
+            const json = await dashboardJsonFetch(
+                TESTS_BATCH_DELETE_URL || `${BASE_URL}/tests/batch-delete`,
+                'POST',
+                { test_ids: ids, delete_children: deleteChildren }
+            );
+            showAlert('success', json.message || 'Selected tests moved to Recycle Bin.');
+            sel.clear();
+            if (window.refreshTestDashboardData) {
+                await window.refreshTestDashboardData(captureTomSelectPreservation(null));
+            }
+        } catch (err) {
+            showAlert('danger', err.message || 'Batch delete failed.');
+        }
+    });
 }
 
 function initTestSharingModal() {
@@ -942,5 +1048,19 @@ export async function updateTestStatus(testId, status, refreshCallback) {
         if (refreshCallback) await refreshCallback();
     } catch (error) {
         showAlert('danger', 'Error: ' + (error.message || 'Failed to update status'));
+    }
+}
+
+export async function republishTest(testId, refreshCallback) {
+    try {
+        const result = await dashboardJsonFetch(testUpdateUrl(testId), 'PUT', { republish: true });
+        showAlert('success', 'New version published.');
+        if (result && Array.isArray(result.warnings) && result.warnings.length > 0) {
+            const details = result.warnings.map(w => w.message).join(' ');
+            showAlert('warning', `Published with advisory notice: ${details}`);
+        }
+        if (refreshCallback) await refreshCallback();
+    } catch (error) {
+        showAlert('danger', 'Error: ' + (error.message || 'Failed to republish test'));
     }
 }

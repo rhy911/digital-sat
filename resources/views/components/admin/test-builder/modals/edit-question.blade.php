@@ -111,6 +111,35 @@
                             </label>
                         </div>
                     </div>
+                    <div class="grid grid-cols-1 md:grid-cols-12 gap-3 p-3 bg-slate-50 border border-slate-200 rounded-xl items-end">
+                        <div class="md:col-span-3">
+                            <label for="editExternalId" class="block text-sm font-bold text-slate-600 mb-1">External ID</label>
+                            <input type="text"
+                                class="w-full px-2.5 py-1.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand/20 focus:border-brand"
+                                id="editExternalId" name="external_id" maxlength="100" placeholder="e.g. RW-01">
+                        </div>
+                        <div class="md:col-span-2">
+                            <label for="editIrtA" class="block text-sm font-bold text-slate-600 mb-1">IRT a</label>
+                            <input type="number" step="0.01" min="0.01" max="10"
+                                class="w-full px-2.5 py-1.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand/20 focus:border-brand"
+                                id="editIrtA" name="irt_a" placeholder="0.9">
+                        </div>
+                        <div class="md:col-span-2">
+                            <label for="editIrtB" class="block text-sm font-bold text-slate-600 mb-1">IRT b</label>
+                            <input type="number" step="0.01" min="-6" max="6"
+                                class="w-full px-2.5 py-1.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand/20 focus:border-brand"
+                                id="editIrtB" name="irt_b" placeholder="0.0">
+                        </div>
+                        <div class="md:col-span-2">
+                            <label for="editIrtC" class="block text-sm font-bold text-slate-600 mb-1">IRT c</label>
+                            <input type="number" step="0.01" min="0" max="1"
+                                class="w-full px-2.5 py-1.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand/20 focus:border-brand"
+                                id="editIrtC" name="irt_c" placeholder="0.25">
+                        </div>
+                        <div class="md:col-span-3 flex items-center justify-end pb-1">
+                            <span id="editIrtStatusBadge" class="inline-flex items-center px-2.5 py-1 rounded-full text-sm font-bold bg-slate-100 text-slate-600 border border-slate-200 uppercase">Provisional</span>
+                        </div>
+                    </div>
 
                     <div class="border-t border-slate-200 pt-4">
                         <div id="editMcqChoicesContainer" class="space-y-3">

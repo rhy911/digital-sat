@@ -4,6 +4,7 @@ namespace App\Http\Requests\Admin;
 
 use App\Models\Module;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class UpdateModuleRequest extends FormRequest
 {
@@ -20,7 +21,7 @@ class UpdateModuleRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'key' => 'sometimes|required|string|max:255',
+            'key' => ['sometimes', 'required', 'string', 'max:255', Rule::unique('modules', 'key')->ignore($this->route('id'))],
             'module_number' => 'sometimes|required|integer|min:1',
             'difficulty_level' => 'sometimes|required|in:standard,easy,hard',
             'duration_minutes' => 'sometimes|required|integer|min:1',

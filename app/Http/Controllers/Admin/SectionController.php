@@ -33,8 +33,8 @@ class SectionController extends Controller
         if ($test->version_number !== null) {
             return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
         }
-        if ($test->family && $test->family->is_published) {
-            return response()->json(['status' => 'error', 'message' => 'Unpublish the test before modifying its content.'], 422);
+        if ($test->status === 'archived') {
+            return response()->json(['status' => 'error', 'message' => 'Archived tests cannot be edited directly.'], 422);
         }
 
         if (Section::where('test_id', $validated['test_id'])->where('type', $validated['type'])->exists()) {
@@ -52,7 +52,7 @@ class SectionController extends Controller
         $validated['is_public'] = $request->boolean('is_public', false);
         $section = Section::create($validated);
 
-        $test->update(['has_unpublished_changes' => true]);
+        $this->testManagement->markDraftDirty($test);
 
         return response()->json([
             'status' => 'success',
@@ -70,8 +70,8 @@ class SectionController extends Controller
         if ($test && $test->version_number !== null) {
             return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
         }
-        if ($test && $test->family && $test->family->is_published) {
-            return response()->json(['status' => 'error', 'message' => 'Unpublish the test before modifying its content.'], 422);
+        if ($test && $test->status === 'archived') {
+            return response()->json(['status' => 'error', 'message' => 'Archived tests cannot be edited directly.'], 422);
         }
 
         $validated = $request->validated();
@@ -81,7 +81,7 @@ class SectionController extends Controller
         $section->update($validated);
 
         if ($test) {
-            $test->update(['has_unpublished_changes' => true]);
+            $this->testManagement->markDraftDirty($test);
         }
 
         return response()->json([
@@ -100,15 +100,15 @@ class SectionController extends Controller
         if ($test && $test->version_number !== null) {
             return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
         }
-        if ($test && $test->family && $test->family->is_published) {
-            return response()->json(['status' => 'error', 'message' => 'Unpublish the test before modifying its content.'], 422);
+        if ($test && $test->status === 'archived') {
+            return response()->json(['status' => 'error', 'message' => 'Archived tests cannot be edited directly.'], 422);
         }
 
         try {
             $this->testManagement->deleteSection((int) $id, $request->boolean('delete_children'));
 
             if ($test) {
-                $test->update(['has_unpublished_changes' => true]);
+                $this->testManagement->markDraftDirty($test);
             }
 
             return response()->json(['status' => 'success', 'message' => 'Section deleted.']);

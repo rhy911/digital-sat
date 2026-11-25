@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Services\RecycleBinBlockedException;
 use App\Services\RecycleBinService;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -86,5 +87,96 @@ class RecycleBinController extends Controller
                 'message' => 'Could not empty the recycle bin. Please try again.',
             ], 500);
         }
+    }
+
+    public function batchRestore(Request $request, RecycleBinService $recycleBin): JsonResponse
+    {
+        return $this->runBatch(
+            $request,
+            ['test' => 1, 'section' => 2, 'module' => 3, 'question' => 4],
+            fn (string $type, int $id) => $recycleBin->restoreItem($type, $id, $request->user()),
+            'restored',
+            'skipped',
+            'restored_count',
+            'failed',
+            'Could not restore selected items.'
+        );
+    }
+
+    public function batchDestroy(Request $request, RecycleBinService $recycleBin): JsonResponse
+    {
+        return $this->runBatch(
+            $request,
+            ['question' => 1, 'module' => 2, 'section' => 3, 'test' => 4],
+            fn (string $type, int $id) => $recycleBin->permanentlyDeleteItem($type, $id, $request->user()),
+            'permanently deleted',
+            'blocked',
+            'deleted_count',
+            'blocked',
+            'Could not permanently delete selected items.'
+        );
+    }
+
+    /**
+     * @param  array<string, int>  $priority
+     * @param  callable(string, int): mixed  $operation
+     */
+    private function runBatch(
+        Request $request,
+        array $priority,
+        callable $operation,
+        string $successVerb,
+        string $failureLabel,
+        string $countKey,
+        string $errorsKey,
+        string $defaultErrorMessage
+    ): JsonResponse {
+        $validated = $request->validate([
+            'items' => ['required', 'array', 'min:1', 'max:200'],
+            'items.*.type' => ['required', 'string', 'in:test,section,module,question'],
+            'items.*.id' => ['required', 'integer', 'min:1'],
+        ]);
+
+        /** @var array<int, array{type: string, id: int}> $entries */
+        $entries = $validated['items'];
+        $sorted = collect($entries)
+            ->unique(fn (array $it): string => $it['type'].':'.(int) $it['id'])
+            ->sortBy(fn (array $it): int => $priority[$it['type']] ?? 9)
+            ->values();
+
+        $succeeded = 0;
+        $failures = [];
+
+        foreach ($sorted as $entry) {
+            try {
+                $operation($entry['type'], (int) $entry['id']);
+                $succeeded++;
+            } catch (ValidationException $e) {
+                $msg = collect($e->errors())->flatten()->first() ?: $e->getMessage();
+                $failures[] = ['type' => $entry['type'], 'id' => (int) $entry['id'], 'message' => $msg];
+            } catch (RecycleBinBlockedException $e) {
+                $failures[] = ['type' => $entry['type'], 'id' => (int) $entry['id'], 'message' => $e->getMessage()];
+            } catch (ModelNotFoundException) {
+                $failures[] = ['type' => $entry['type'], 'id' => (int) $entry['id'], 'message' => 'Item not found or inaccessible.'];
+            } catch (\Throwable $e) {
+                Log::error('Recycle bin batch operation failed', ['type' => $entry['type'], 'id' => (int) $entry['id'], 'exception' => $e]);
+                $failures[] = ['type' => $entry['type'], 'id' => (int) $entry['id'], 'message' => $defaultErrorMessage];
+            }
+        }
+
+        if ($succeeded === 0 && $failures !== []) {
+            return response()->json([
+                'status' => 'error',
+                'message' => $failures[0]['message'] ?: $defaultErrorMessage,
+                $errorsKey => $failures,
+            ], 422);
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => "{$succeeded} item(s) {$successVerb}.".(count($failures) > 0 ? ' '.count($failures)." {$failureLabel}." : ''),
+            $countKey => $succeeded,
+            $errorsKey => $failures,
+        ]);
     }
 }

@@ -5,7 +5,9 @@ namespace App\Support;
 class QuestionMediaUrl
 {
     private const LEGACY_MEDIA_PREFIX = '/storage/media/';
+
     private const MEDIA_PREFIX = '/media/';
+
     private const FILENAME_PATTERN = '/\A[A-Za-z0-9]{20}\.(?:jpe?g|png|gif|webp|svg)\z/i';
 
     public static function normalizeMarkdown(?string $markdown): string
@@ -32,23 +34,27 @@ class QuestionMediaUrl
         $host = parse_url($value, PHP_URL_HOST);
         $path = parse_url($value, PHP_URL_PATH) ?: $value;
 
-        if (! str_starts_with($path, self::LEGACY_MEDIA_PREFIX)) {
-            return $value;
+        foreach ([self::LEGACY_MEDIA_PREFIX, self::MEDIA_PREFIX] as $prefix) {
+            if (! str_starts_with($path, $prefix)) {
+                continue;
+            }
+
+            if ($host !== null && ! self::isAppHost($host)) {
+                return $value;
+            }
+
+            $filename = substr($path, strlen($prefix));
+            if (! preg_match(self::FILENAME_PATTERN, $filename)) {
+                return $value;
+            }
+
+            return self::MEDIA_PREFIX.$filename;
         }
 
-        if ($host !== null && ! self::isAppHost($host)) {
-            return $value;
-        }
-
-        $filename = substr($path, strlen(self::LEGACY_MEDIA_PREFIX));
-        if (! preg_match(self::FILENAME_PATTERN, $filename)) {
-            return $value;
-        }
-
-        return self::MEDIA_PREFIX.$filename;
+        return $value;
     }
 
-    private static function isAppHost(string $host): bool
+    public static function isAppHost(string $host): bool
     {
         $knownHosts = array_filter([
             'dsat.bkse.vn',

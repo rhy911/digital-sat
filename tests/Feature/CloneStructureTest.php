@@ -2,11 +2,11 @@
 
 namespace Tests\Feature;
 
-use App\Models\User;
-use App\Models\Test;
-use App\Models\Section;
 use App\Models\Module;
 use App\Models\Question;
+use App\Models\Section;
+use App\Models\Test;
+use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -14,7 +14,7 @@ class CloneStructureTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_can_clone_test_hierarchy_without_questions(): void
+    public function test_can_clone_test_hierarchy_with_independent_question_copies(): void
     {
         $user = User::factory()->create(['role' => 'admin']);
 
@@ -23,15 +23,16 @@ class CloneStructureTest extends TestCase
         $section = Section::create(['test_id' => $test->id, 'type' => 'math', 'name' => 'Math Section']);
         $module = Module::create(['module_number' => 1, 'difficulty_level' => 'standard', 'key' => 'ORIGINAL_KEY']);
         $module->sections()->attach($section->id);
-        
-        Question::create([
+
+        $origQuestion = Question::create([
             'section_type' => 'math',
             'stem' => 'What is 1+1?',
             'question_type' => 'multiple_choice',
             'skill_domain' => 'algebra',
             'is_pretest' => false,
-            'is_complete' => true
-        ])->modules()->attach($module->id, ['position' => 1]);
+            'is_complete' => true,
+        ]);
+        $origQuestion->modules()->attach($module->id, ['position' => 1]);
 
         $this->assertEquals(1, Test::count());
         $this->assertEquals(1, Section::count());
@@ -40,11 +41,11 @@ class CloneStructureTest extends TestCase
 
         $response = $this->actingAs($user)->postJson(route('home-dashboard.tests.clone', $test->id));
         $response->assertStatus(201);
-        
+
         $this->assertEquals(2, Test::count());
         $this->assertEquals(2, Section::count());
         $this->assertEquals(2, Module::count());
-        $this->assertEquals(1, Question::count()); // Questions should remain exactly 1 (not duplicated)
+        $this->assertEquals(2, Question::count());
 
         $clonedTest = Test::where('id', '!=', $test->id)->first();
         $this->assertEquals('Original SAT Test (Clone)', $clonedTest->title);
@@ -53,9 +54,14 @@ class CloneStructureTest extends TestCase
         $clonedSection = Section::where('test_id', $clonedTest->id)->first();
         $clonedModule = $clonedSection->modules()->first();
         $this->assertStringContainsString('_CLONE_', $clonedModule->key);
-        
-        // Copied containers stay independent while item-bank questions remain shared.
-        $this->assertEquals($module->questions()->pluck('questions.id'), $clonedModule->questions()->pluck('questions.id'));
+
+        $clonedQuestion = $clonedModule->questions->first();
+        $this->assertInstanceOf(Question::class, $clonedQuestion);
+        $this->assertNotEquals($origQuestion->id, $clonedQuestion->id);
+        $this->assertSame($origQuestion->stem, $clonedQuestion->stem);
         $this->assertSame($clonedSection->id, $clonedModule->section_id);
+
+        $clonedQuestion->update(['stem' => 'Edited cloned stem']);
+        $this->assertSame('What is 1+1?', $origQuestion->fresh()->stem);
     }
 }
