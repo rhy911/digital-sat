@@ -17,6 +17,7 @@ export default defineConfig({
                 'resources/css/admin/test-builder.css',
                 'resources/css/teacher/exam-sessions.css',
                 'resources/css/classroom-workspace.css',
+                'resources/css/community.css',
                 'resources/css/shell.css',
                 'resources/css/engine/main.css',
                 'resources/js/app.js',
@@ -24,6 +25,8 @@ export default defineConfig({
                 'resources/js/test.js',
                 'resources/js/test-dashboard.js',
                 'resources/js/question-renderer.js',
+                'resources/js/blog/editor.js',
+                'resources/js/blog/reader.js',
                 'resources/js/student/scores-katex.js',
                 'resources/js/student/progress-charts.js',
                 'resources/js/student/practice-library.js'

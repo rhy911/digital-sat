@@ -216,8 +216,8 @@ class AnalyticsController extends Controller
         return [
             'user' => $user,
             'inProgressAttempt' => $inProgressAttempt,
-            'latestPosts' => BlogPost::with('teacher')->latest('published_at')->limit(3)->get(),
-            'latestThreads' => ForumThread::withCount('replies')->latest()->limit(5)->get(),
+            'latestPosts' => BlogPost::published()->with(['teacher', 'thumbnail'])->latest('published_at')->limit(3)->get(),
+            'latestThreads' => ForumThread::withCount('replies')->orderByDesc('is_pinned')->orderByDesc('last_activity_at')->limit(5)->get(),
             'categories' => ForumController::CATEGORIES,
             'suggestion' => $suggestion,
             'lastCompletedAttempt' => $lastCompletedAttempt,

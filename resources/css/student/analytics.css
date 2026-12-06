@@ -1627,3 +1627,22 @@ a.home-row:hover .home-row__chevron {
     .home-history__point:hover .home-history__tooltip { display: block; }
 }
 .home-portal__target-indicator .home-portal__target-line-sample { background-color: var(--ds-progress-strong); }
+.product-ui .home-feature-link__image {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    border-radius: 0.75rem;
+    margin-bottom: 0.5rem;
+}
+
+.product-ui .home-minilist__image {
+    display: block;
+    width: 4.5rem;
+    flex: 0 0 4.5rem;
+    height: auto;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    border-radius: 0.375rem;
+}

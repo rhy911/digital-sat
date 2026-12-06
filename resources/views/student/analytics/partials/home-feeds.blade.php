@@ -11,11 +11,15 @@
 
                         @if($featuredPost)
                             <a href="{{ route('blog.show', $featuredPost) }}" class="home-feature-link">
+                                @if ($featuredPost->thumbnail)
+                                    <img class="home-feature-link__image" src="{{ $featuredPost->thumbnail->url() }}" alt="{{ $featuredPost->thumbnail_alt }}"
+                                        width="{{ $featuredPost->thumbnail->width }}" height="{{ $featuredPost->thumbnail->height }}" loading="lazy">
+                                @endif
                                 <span class="home-feature-link__title">{{ $featuredPost->title }}</span>
                                 @if($featuredPost->excerpt)
                                     <span class="home-feature-link__excerpt">{{ \Illuminate\Support\Str::limit($featuredPost->excerpt, 90) }}</span>
                                 @endif
-                                <span class="home-feature-link__byline">{{ $featuredPost->teacher->name }} &middot; {{ optional($featuredPost->published_at)->diffForHumans() }}</span>
+                                <span class="home-feature-link__byline">{{ $featuredPost->authorName() }} &middot; {{ optional($featuredPost->published_at)->diffForHumans() }}</span>
                             </a>
 
                             @if($moreposts->isNotEmpty())
@@ -23,8 +27,12 @@
                                     @foreach($moreposts->take(2) as $post)
                                         <li>
                                             <a href="{{ route('blog.show', $post) }}" class="home-minilist__link">
+                                                @if ($post->thumbnail)
+                                                    <img class="home-minilist__image" src="{{ $post->thumbnail->url() }}" alt="{{ $post->thumbnail_alt }}"
+                                                        width="{{ $post->thumbnail->width }}" height="{{ $post->thumbnail->height }}" loading="lazy">
+                                                @endif
                                                 <span class="home-minilist__title">{{ $post->title }}</span>
-                                                <span class="home-minilist__meta">{{ $post->teacher->name }}</span>
+                                                <span class="home-minilist__meta">{{ $post->authorName() }}</span>
                                             </a>
                                         </li>
                                     @endforeach

@@ -10,6 +10,7 @@
     $isDisabled = (bool) $loading;
 
     $sizeClasses = match ($size) {
+        'icon' => 'size-11 p-0',
         'sm' => 'min-h-9 px-3 text-sm gap-1.5',
         default => 'min-h-11 px-4 text-sm gap-2',
     };

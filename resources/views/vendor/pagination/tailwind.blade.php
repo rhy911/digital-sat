@@ -49,7 +49,7 @@
                 </p>
             </div>
 
-            <div class="inline-flex items-center gap-1.5" role="list">
+            <div class="inline-flex items-center gap-1.5">
                 {{-- Previous Page Button --}}
                 @if ($paginator->onFirstPage())
                     <span aria-disabled="true" aria-label="{{ __('pagination.previous') }}" class="inline-flex items-center justify-center h-9 w-9 text-slate-300 bg-slate-50/50 border border-slate-200/60 rounded-lg cursor-not-allowed select-none">

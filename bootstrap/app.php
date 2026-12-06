@@ -52,5 +52,6 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->command('assignments:finalize-expired')->everyMinute()->withoutOverlapping(5);
         $schedule->command('public-trial:purge')->everyFiveMinutes()->withoutOverlapping(10);
         $schedule->command('pdf:prune-temp')->hourly()->withoutOverlapping(5);
+        $schedule->command('blog-media:prune')->hourly()->withoutOverlapping(5);
     })
     ->create();

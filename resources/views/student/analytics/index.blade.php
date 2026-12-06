@@ -993,7 +993,7 @@
                                 @if($featuredPost->excerpt)
                                     <span class="home-feature-link__excerpt">{{ \Illuminate\Support\Str::limit($featuredPost->excerpt, 90) }}</span>
                                 @endif
-                                <span class="home-feature-link__byline">{{ $featuredPost->teacher->name }} &middot; {{ optional($featuredPost->published_at)->diffForHumans() }}</span>
+                                <span class="home-feature-link__byline">{{ $featuredPost->authorName() }} &middot; {{ optional($featuredPost->published_at)->diffForHumans() }}</span>
                             </a>
 
                             @if($moreposts->isNotEmpty())
@@ -1002,7 +1002,7 @@
                                         <li>
                                             <a href="{{ route('blog.show', $post) }}" class="home-minilist__link">
                                                 <span class="home-minilist__title">{{ $post->title }}</span>
-                                                <span class="home-minilist__meta">{{ $post->teacher->name }}</span>
+                                                <span class="home-minilist__meta">{{ $post->authorName() }}</span>
                                             </a>
                                         </li>
                                     @endforeach

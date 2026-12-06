@@ -23,4 +23,4 @@ Earlier sections of this document described a global Roboto-first presentation, 
 - The progress stylesheet and chart renderer have one shared theme. Remove duplicate legacy/product declarations rather than adding another teacher override layer.
 - Standard controls/body use 16px; tables and supporting labels use 14px. Preserve real notes and all classroom content while removing notebook/dashed-paper decoration from inspection surfaces.
 - Keep existing access rules, ownership checks, polling, exports, timing and scoring behavior. Print/PDF remain export-specific; the engine is isolated.
-- Active legacy classroom consumers still include Blog, Forum, Profile, Notifications and Teacher Applications. Retain their shared rules until reviewed; remove only confirmed-unused styling and replaced teacher-specific presentation.
+- Active legacy classroom consumers still include Profile, Notifications and Teacher Applications. Blog and Forum use `.product-ui` with `resources/css/community.css`. Retain shared legacy classroom rules until the remaining consumers migrate; remove only confirmed-unused styling and replaced teacher-specific presentation.

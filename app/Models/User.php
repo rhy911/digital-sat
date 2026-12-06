@@ -117,6 +117,8 @@ class User extends Authenticatable implements MustVerifyEmail
 
     public function isApprovedTeacher(): bool { return $this->role === 'teacher' && $this->teacher_approval_status === 'approved'; }
 
+    public function isInstructor(): bool { return $this->role === 'admin' || $this->isApprovedTeacher(); }
+
     /** @return HasMany<ExamSession, $this> */
     public function examSessions(): HasMany { return $this->hasMany(ExamSession::class, 'teacher_id'); }
 }

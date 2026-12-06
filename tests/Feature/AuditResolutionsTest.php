@@ -311,6 +311,7 @@ class AuditResolutionsTest extends TestCase
                     'question_type' => 'multiple_choice',
                     'order' => 1,
                     'paired_passage_id' => $invalidPairedId,
+                    'passage_id' => $passageA->id,
                     'choices' => [
                         ['label' => 'A', 'content' => '1'],
                         ['label' => 'B', 'content' => '2'],

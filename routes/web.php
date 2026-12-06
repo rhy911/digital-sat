@@ -75,11 +75,29 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('/home', \App\Http\Controllers\Student\AnalyticsController::class)->name('home');
 
     Route::get('/blog', [\App\Http\Controllers\BlogController::class, 'index'])->name('blog.index');
+    Route::get('/blog/create', [\App\Http\Controllers\BlogController::class, 'create'])->name('blog.create');
+    Route::post('/blog/media', [\App\Http\Controllers\BlogMediaController::class, 'store'])->middleware('throttle:20,1,blog-upload')->name('blog.media.store');
+    Route::get('/blog/media/{media:ulid}', [\App\Http\Controllers\BlogMediaController::class, 'show'])->name('blog.media.show');
+    Route::post('/blog/preview', [\App\Http\Controllers\BlogController::class, 'preview'])->middleware('throttle:30,1,blog-preview')->name('blog.preview');
+    Route::post('/blog', [\App\Http\Controllers\BlogController::class, 'store'])->middleware('throttle:10,1,blog-create')->name('blog.store');
     Route::get('/blog/{blogPost:ulid}', [\App\Http\Controllers\BlogController::class, 'show'])->name('blog.show');
+    Route::get('/blog/{blogPost:ulid}/edit', [\App\Http\Controllers\BlogController::class, 'edit'])->name('blog.edit');
+    Route::put('/blog/{blogPost:ulid}', [\App\Http\Controllers\BlogController::class, 'update'])->middleware('throttle:20,1,blog-manage')->name('blog.update');
+    Route::patch('/blog/{blogPost:ulid}/publish', [\App\Http\Controllers\BlogController::class, 'publish'])->middleware('throttle:20,1,blog-manage')->name('blog.publish');
+    Route::delete('/blog/{blogPost:ulid}', [\App\Http\Controllers\BlogController::class, 'destroy'])->middleware('throttle:20,1,blog-manage')->name('blog.destroy');
+
     Route::get('/forum', [\App\Http\Controllers\ForumController::class, 'index'])->name('forum.index');
-    Route::get('/forum/{forumThread:ulid}', [\App\Http\Controllers\ForumController::class, 'show'])->name('forum.show');
     Route::post('/forum', [\App\Http\Controllers\ForumController::class, 'store'])->middleware('throttle:10,1')->name('forum.store');
+    Route::get('/forum/{forumThread:ulid}', [\App\Http\Controllers\ForumController::class, 'show'])->name('forum.show');
+    Route::put('/forum/{forumThread:ulid}', [\App\Http\Controllers\ForumController::class, 'update'])->middleware('throttle:15,1')->name('forum.update');
+    Route::delete('/forum/{forumThread:ulid}', [\App\Http\Controllers\ForumController::class, 'destroy'])->middleware('throttle:15,1')->name('forum.destroy');
+    Route::post('/forum/{forumThread:ulid}/pin', [\App\Http\Controllers\ForumController::class, 'togglePin'])->middleware('throttle:30,1')->name('forum.pin');
+    Route::post('/forum/{forumThread:ulid}/lock', [\App\Http\Controllers\ForumController::class, 'toggleLock'])->middleware('throttle:30,1')->name('forum.lock');
+
     Route::post('/forum/{forumThread:ulid}/replies', [\App\Http\Controllers\ForumController::class, 'storeReply'])->middleware('throttle:15,1')->name('forum.replies.store');
+    Route::put('/forum/{forumThread:ulid}/replies/{forumReply:ulid}', [\App\Http\Controllers\ForumController::class, 'updateReply'])->middleware('throttle:20,1')->name('forum.replies.update');
+    Route::delete('/forum/{forumThread:ulid}/replies/{forumReply:ulid}', [\App\Http\Controllers\ForumController::class, 'destroyReply'])->middleware('throttle:20,1')->name('forum.replies.destroy');
+    Route::post('/forum/{forumThread:ulid}/replies/{forumReply:ulid}/accept', [\App\Http\Controllers\ForumController::class, 'toggleAcceptedReply'])->middleware('throttle:30,1')->name('forum.replies.accept');
 
     Route::get('/notifications', [\App\Http\Controllers\NotificationController::class, 'index'])->name('notifications.index');
     Route::get('/notifications/summary', [\App\Http\Controllers\NotificationController::class, 'summary'])->name('notifications.summary');

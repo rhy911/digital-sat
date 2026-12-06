@@ -5,6 +5,7 @@ namespace App\Support;
 use DOMDocument;
 use DOMElement;
 use DOMNode;
+use DOMText;
 use Illuminate\Support\Str;
 
 class QuestionContentRenderer
@@ -98,7 +99,204 @@ class QuestionContentRenderer
             'allow_unsafe_links' => false,
         ]);
 
-        return self::restoreMathSpans(self::sanitize($html), $mathSpans);
+        return self::restoreMathSpans(self::sanitizeDom($html), $mathSpans);
+    }
+
+    /**
+     * Render untrusted community Markdown (Blog & Forum) with raw HTML stripped,
+     * images removed, headings shifted below the page H1, and math spans
+     * restored safely inside text nodes for client-side KaTeX rendering.
+     */
+    public static function communityMarkdown(?string $content, int $minHeadingLevel = 2): string
+    {
+        $source = str_replace(['\(', '\)'], ['$', '$'], $content ?? '');
+        [$source, $mathSpans] = self::extractMathSpans($source);
+
+        $html = Str::markdown($source, [
+            'html_input' => 'strip',
+            'allow_unsafe_links' => false,
+        ]);
+
+        return self::sanitizeDom($html, true, max(1, min(6, $minHeadingLevel)), $mathSpans);
+    }
+
+    private static function blogDocument(string $html): DOMDocument
+    {
+        $document = new DOMDocument('1.0', 'UTF-8');
+        $previous = libxml_use_internal_errors(true);
+        try {
+            $document->loadHTML('<?xml encoding="UTF-8"><html><body>'.$html.'</body></html>', LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+
+        return $document;
+    }
+
+    /** @return list<string> */
+    public static function blogMediaIds(string $html): array
+    {
+        $ids = [];
+        foreach (self::blogDocument($html)->getElementsByTagName('figure') as $figure) {
+            if ($figure->hasAttribute('data-blog-image')) {
+                $ids[] = $figure->getAttribute('data-blog-image');
+            }
+        }
+
+        return array_values(array_unique($ids));
+    }
+
+    /**
+     * Rebuild untrusted Blog HTML into a fresh DOM. Media URLs come only from
+     * authorized records supplied by the caller, never from author HTML.
+     *
+     * @param array<string, array{url: string, width: int, height: int}> $media
+     */
+    public static function blogHtml(?string $html, array $media = []): string
+    {
+        $source = self::blogDocument($html ?? '');
+        $output = new DOMDocument('1.0', 'UTF-8');
+        $root = $output->createElement('div');
+        $output->appendChild($root);
+        $body = $source->getElementsByTagName('body')->item(0);
+        if ($body) {
+            self::appendBlogChildren($output, $root, $body, $media);
+        }
+
+        return implode('', array_map(fn (DOMNode $node) => $output->saveHTML($node), iterator_to_array($root->childNodes)));
+    }
+
+    /** @param array<string, array{url: string, width: int, height: int}> $media */
+    private static function appendBlogChildren(DOMDocument $document, DOMNode $target, DOMNode $source, array $media): void
+    {
+        foreach ($source->childNodes as $child) {
+            if ($child instanceof DOMText) {
+                $target->appendChild($document->createTextNode($child->nodeValue ?? ''));
+
+                continue;
+            }
+            if (! $child instanceof DOMElement) {
+                continue;
+            }
+            $tag = strtolower($child->tagName);
+            if (in_array($tag, array_merge(self::BLOCKED_ELEMENTS, ['svg', 'math', 'template', 'noscript', 'video', 'audio']), true)) {
+                continue;
+            }
+            if ($tag === 'figure' && $child->hasAttribute('data-blog-image')) {
+                $id = $child->getAttribute('data-blog-image');
+                if (! isset($media[$id])) {
+                    continue;
+                }
+                $figure = $document->createElement('figure');
+                $figure->setAttribute('data-blog-image', $id);
+                $image = $document->createElement('img');
+                $image->setAttribute('src', $media[$id]['url']);
+                $image->setAttribute('alt', mb_substr($child->getElementsByTagName('img')->item(0)?->getAttribute('alt') ?? '', 0, 500));
+                $image->setAttribute('width', (string) $media[$id]['width']);
+                $image->setAttribute('height', (string) $media[$id]['height']);
+                $image->setAttribute('loading', 'lazy');
+                $figure->appendChild($image);
+                $captions = $child->getElementsByTagName('figcaption');
+                $caption = $captions->length > 0 ? trim($captions->item(0)->textContent) : '';
+                if ($caption !== '') {
+                    $element = $document->createElement('figcaption');
+                    $element->appendChild($document->createTextNode(mb_substr($caption, 0, 2000)));
+                    $figure->appendChild($element);
+                }
+                $target->appendChild($figure);
+
+                continue;
+            }
+            if (in_array($tag, ['span', 'div'], true) && $child->hasAttribute('data-blog-math')) {
+                $type = $child->getAttribute('data-blog-math') === 'block' ? 'block' : 'inline';
+                $latex = $child->getAttribute('data-latex');
+                if (trim($latex) !== '' && mb_strlen($latex) <= 10000) {
+                    $element = $document->createElement($type === 'block' ? 'div' : 'span');
+                    $element->setAttribute('data-blog-math', $type);
+                    $element->setAttribute('data-latex', $latex);
+                    $element->appendChild($document->createTextNode($latex));
+                    $target->appendChild($element);
+                }
+
+                continue;
+            }
+            if ($tag === 'div' && $child->hasAttribute('data-blog-youtube')) {
+                $id = $child->getAttribute('data-blog-youtube');
+                if (preg_match('/\A[A-Za-z0-9_-]{11}\z/', $id) === 1) {
+                    $element = $document->createElement('div');
+                    $element->setAttribute('data-blog-youtube', $id);
+                    $target->appendChild($element);
+                }
+
+                continue;
+            }
+            $allowed = ['p', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'strong', 'b', 'em', 'i', 'u', 's', 'del', 'ul', 'ol', 'li', 'a', 'blockquote', 'pre', 'code', 'hr', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'sup', 'sub'];
+            if (! in_array($tag, $allowed, true)) {
+                // Standalone images and their remote URLs are never admitted.
+                if ($tag !== 'img') {
+                    self::appendBlogChildren($document, $target, $child, $media);
+                }
+
+                continue;
+            }
+            $tag = match ($tag) { 'h1' => 'h2', 'b' => 'strong', 'i' => 'em', default => $tag };
+            $element = $document->createElement($tag);
+            if (in_array($tag, ['p', 'h2', 'h3', 'h4', 'h5', 'h6'], true) && in_array($child->getAttribute('data-blog-align'), ['center', 'right'], true)) {
+                $element->setAttribute('data-blog-align', $child->getAttribute('data-blog-align'));
+            }
+            if ($tag === 'a') {
+                $url = trim($child->getAttribute('href'));
+                if ($child->hasAttribute('href') && $url !== '' && self::isSafeUrl($url) && ! preg_match('/[\x00-\x20\\\\]/', $url)) {
+                    $element->setAttribute('href', $url);
+                    self::sanitizeAttributes($element, true, []);
+                }
+            }
+            if (in_array($tag, ['td', 'th'], true)) {
+                foreach (['colspan', 'rowspan'] as $attribute) {
+                    $value = (int) $child->getAttribute($attribute);
+                    if ($value > 1 && $value <= 100) {
+                        $element->setAttribute($attribute, (string) $value);
+                    }
+                }
+            }
+            if ($tag === 'ol' && (int) $child->getAttribute('start') > 1) {
+                $element->setAttribute('start', (string) ((int) $child->getAttribute('start')));
+            }
+            self::appendBlogChildren($document, $element, $child, $media);
+            $target->appendChild($element);
+        }
+    }
+
+    public static function blogText(string $html): string
+    {
+        $document = self::blogDocument($html);
+        // Empty math/video placeholders are content, but not reading-time markup.
+        foreach (iterator_to_array($document->getElementsByTagName('*')) as $element) {
+            if ($element->hasAttribute('data-blog-math') || $element->hasAttribute('data-blog-youtube')) {
+                $element->parentNode?->removeChild($element);
+            }
+        }
+        $text = preg_replace('/<\/(?:p|h[1-6]|li|blockquote|tr|td|th|figcaption)>|<br\s*\/?\s*>/i', ' ', $document->saveHTML() ?: '');
+
+        return trim(preg_replace('/\s+/u', ' ', html_entity_decode(strip_tags($text ?? ''), ENT_QUOTES | ENT_HTML5, 'UTF-8')) ?? '');
+    }
+
+    public static function blogEditorHtml(string $markdown): string
+    {
+        $document = self::blogDocument(self::communityMarkdown($markdown));
+        foreach (iterator_to_array($document->getElementsByTagName('span')) as $span) {
+            if (! str_contains($span->getAttribute('class'), 'latex-pending')) {
+                continue;
+            }
+            $literal = $span->textContent;
+            $block = str_starts_with($literal, '$$') || str_starts_with($literal, '\\[');
+            $delimiter = $block ? 2 : 1;
+            $span->setAttribute('data-blog-math', $block ? 'block' : 'inline');
+            $span->setAttribute('data-latex', substr($literal, $delimiter, -$delimiter));
+        }
+
+        return self::blogHtml($document->saveHTML() ?: '');
     }
 
     /**
@@ -155,13 +353,22 @@ class QuestionContentRenderer
         return $html;
     }
 
-    private static function sanitize(string $html): string
-    {
+    /**
+     * @param  array<string, array{0: string, 1: string}>  $mathSpans
+     */
+    private static function sanitizeDom(
+        string $html,
+        bool $community = false,
+        int $minHeadingLevel = 2,
+        array $mathSpans = [],
+    ): string {
         if (! class_exists(DOMDocument::class)) {
-            return Str::markdown(strip_tags($html), [
+            $fallback = Str::markdown(strip_tags($html), [
                 'html_input' => 'strip',
                 'allow_unsafe_links' => false,
             ]);
+
+            return $community ? self::restoreMathText($fallback, $mathSpans) : $fallback;
         }
 
         $previous = libxml_use_internal_errors(true);
@@ -179,7 +386,15 @@ class QuestionContentRenderer
             return '';
         }
 
-        self::sanitizeChildren($root);
+        $headingShift = 0;
+        if ($community) {
+            $minHeadingFound = self::findMinHeadingLevel($root);
+            if ($minHeadingFound !== null && $minHeadingFound < $minHeadingLevel) {
+                $headingShift = $minHeadingLevel - $minHeadingFound;
+            }
+        }
+
+        self::sanitizeChildren($document, $root, $community, $headingShift, $mathSpans);
 
         $clean = '';
         foreach ($root->childNodes as $child) {
@@ -192,29 +407,143 @@ class QuestionContentRenderer
         return $clean;
     }
 
-    private static function sanitizeChildren(DOMNode $node): void
+    private static function findMinHeadingLevel(DOMNode $node): ?int
     {
+        $min = null;
+        foreach ($node->childNodes as $child) {
+            if (! $child instanceof DOMElement) {
+                continue;
+            }
+            if (preg_match('/^h([1-6])$/', strtolower($child->tagName), $m) === 1) {
+                $level = (int) $m[1];
+                $min = $min === null ? $level : min($min, $level);
+            }
+            $nested = self::findMinHeadingLevel($child);
+            if ($nested !== null) {
+                $min = $min === null ? $nested : min($min, $nested);
+            }
+        }
+
+        return $min;
+    }
+
+    /**
+     * @param  array<string, array{0: string, 1: string}>  $mathSpans
+     */
+    private static function sanitizeChildren(
+        DOMDocument $document,
+        DOMNode $node,
+        bool $community,
+        int $headingShift,
+        array $mathSpans,
+    ): void {
+        $allowedElements = $community
+            ? array_values(array_diff(self::ALLOWED_ELEMENTS, ['img', 'div', 'span']))
+            : self::ALLOWED_ELEMENTS;
+
         foreach (iterator_to_array($node->childNodes) as $child) {
+            if ($child instanceof DOMText) {
+                if ($community && $mathSpans !== []) {
+                    self::replaceMathTokensInTextNode($document, $child, $mathSpans);
+                }
+
+                continue;
+            }
+
             if (! $child instanceof DOMElement) {
                 continue;
             }
 
             $tagName = strtolower($child->tagName);
 
-            if (in_array($tagName, self::BLOCKED_ELEMENTS, true)) {
+            if (in_array($tagName, self::BLOCKED_ELEMENTS, true) || ($community && $tagName === 'img')) {
                 $child->parentNode?->removeChild($child);
+
                 continue;
             }
 
-            if (! in_array($tagName, self::ALLOWED_ELEMENTS, true)) {
-                self::sanitizeChildren($child);
+            if (! in_array($tagName, $allowedElements, true)) {
+                self::sanitizeChildren($document, $child, $community, $headingShift, $mathSpans);
                 self::unwrapElement($child);
+
                 continue;
             }
 
-            self::sanitizeAttributes($child);
-            self::sanitizeChildren($child);
+            if ($community && $headingShift > 0 && preg_match('/^h([1-6])$/', $tagName, $m) === 1) {
+                $targetLevel = min(6, ((int) $m[1]) + $headingShift);
+                $replacement = $document->createElement('h'.$targetLevel);
+                while ($child->firstChild) {
+                    $replacement->appendChild($child->firstChild);
+                }
+                $child->parentNode?->replaceChild($replacement, $child);
+                $child = $replacement;
+                $tagName = 'h'.$targetLevel;
+            }
+
+            self::sanitizeAttributes($child, $community, $mathSpans);
+            self::sanitizeChildren($document, $child, $community, $headingShift, $mathSpans);
         }
+    }
+
+    /**
+     * @param  array<string, array{0: string, 1: string}>  $mathSpans
+     */
+    private static function replaceMathTokensInTextNode(DOMDocument $document, DOMText $textNode, array $mathSpans): void
+    {
+        $text = $textNode->nodeValue ?? '';
+        if (! str_contains($text, 'mathspan') || ! $textNode->parentNode) {
+            return;
+        }
+
+        $pattern = '/('.implode('|', array_map(fn (string $k) => preg_quote($k, '/'), array_keys($mathSpans))).')/';
+        $parts = preg_split($pattern, $text, -1, PREG_SPLIT_DELIM_CAPTURE);
+        if (! is_array($parts) || count($parts) <= 1) {
+            return;
+        }
+
+        $parentTag = $textNode->parentNode instanceof DOMElement
+            ? strtolower($textNode->parentNode->tagName)
+            : '';
+        $insideCode = in_array($parentTag, ['code', 'pre'], true);
+
+        foreach ($parts as $part) {
+            if ($part === '') {
+                continue;
+            }
+
+            if (isset($mathSpans[$part])) {
+                [$opening, $math] = $mathSpans[$part];
+                $closing = $opening === '\\[' ? '\\]' : $opening;
+                $literal = $opening.$math.$closing;
+
+                if ($insideCode) {
+                    $textNode->parentNode->insertBefore($document->createTextNode($literal), $textNode);
+                } else {
+                    $span = $document->createElement('span');
+                    $span->setAttribute('class', $opening === '\\[' ? 'latex-pending latex-pending--display' : 'latex-pending');
+                    $span->setAttribute('data-math-state', 'pending');
+                    $span->appendChild($document->createTextNode($literal));
+                    $textNode->parentNode->insertBefore($span, $textNode);
+                }
+            } else {
+                $textNode->parentNode->insertBefore($document->createTextNode($part), $textNode);
+            }
+        }
+
+        $textNode->parentNode->removeChild($textNode);
+    }
+
+    /**
+     * @param  array<string, array{0: string, 1: string}>  $mathSpans
+     */
+    private static function restoreMathText(string $value, array $mathSpans): string
+    {
+        foreach ($mathSpans as $token => [$opening, $math]) {
+            $closing = $opening === '\\[' ? '\\]' : $opening;
+            $value = str_replace($token, $opening.$math.$closing, $value);
+        }
+
+        return $value;
     }
 
     private static function unwrapElement(DOMElement $element): void
@@ -231,17 +560,35 @@ class QuestionContentRenderer
         $parent->removeChild($element);
     }
 
-    private static function sanitizeAttributes(DOMElement $element): void
+    /**
+     * @param  array<string, array{0: string, 1: string}>  $mathSpans
+     */
+    private static function sanitizeAttributes(DOMElement $element, bool $community, array $mathSpans): void
     {
         $tagName = strtolower($element->tagName);
-        $allowed = array_merge(
+        $allowed = $community
+            ? match ($tagName) {
+                'a' => ['href', 'target', 'rel'],
+                'th' => ['colspan', 'rowspan', 'scope'],
+                'td' => ['colspan', 'rowspan'],
+                default => [],
+            }
+        : array_merge(
             self::GLOBAL_ATTRIBUTES,
             self::ATTRIBUTES_BY_ELEMENT[$tagName] ?? []
         );
 
         foreach (iterator_to_array($element->attributes) as $attribute) {
             $name = strtolower($attribute->name);
-            $value = trim($attribute->value);
+            $rawValue = $community && $mathSpans !== []
+                ? self::restoreMathText($attribute->value, $mathSpans)
+                : $attribute->value;
+
+            if ($community && $rawValue !== $attribute->value) {
+                $attribute->value = $rawValue;
+            }
+
+            $value = trim($rawValue);
 
             if (
                 str_starts_with($name, 'on')
@@ -252,6 +599,21 @@ class QuestionContentRenderer
             }
         }
 
+        if ($community) {
+            if ($tagName === 'a' && $element->hasAttribute('href')) {
+                $href = trim($element->getAttribute('href'));
+                if (preg_match('/^https?:\/\//i', $href) === 1) {
+                    $element->setAttribute('target', '_blank');
+                    $element->setAttribute('rel', 'nofollow noopener noreferrer');
+                } else {
+                    $element->removeAttribute('target');
+                    $element->removeAttribute('rel');
+                }
+            }
+
+            return;
+        }
+
         if ($tagName === 'a' && $element->hasAttribute('target')) {
             $element->setAttribute('rel', 'noopener noreferrer');
         }
@@ -259,6 +621,10 @@ class QuestionContentRenderer
 
     private static function isSafeUrl(string $url): bool
     {
+        if (str_starts_with($url, '//')) {
+            return false;
+        }
+
         if ($url === '' || str_starts_with($url, '#') || str_starts_with($url, '/')) {
             return true;
         }
