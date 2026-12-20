@@ -158,4 +158,17 @@ class StudentPracticeVisibilityTest extends TestCase
 
         return $test;
     }
+
+    public function test_practice_library_embeds_test_composition_dataset_on_cards(): void
+    {
+        $student = User::factory()->student()->create();
+        $this->createPracticeTest('Composed Library Test', true);
+
+        $this->actingAs($student)
+            ->get(route('home.practice'))
+            ->assertOk()
+            ->assertSee('data-composition=', false)
+            ->assertSee('Information and Ideas')
+            ->assertSee('"easy":1', false);
+    }
 }

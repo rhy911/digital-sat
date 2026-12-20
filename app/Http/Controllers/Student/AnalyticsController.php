@@ -83,21 +83,23 @@ class AnalyticsController extends Controller
             ->excludingAbsorbedSections()
             ->count();
 
-        // 3. Weekly activity totals in Vietnam timezone (Monday 00:00 to following Monday 00:00)
+        // 3. Weekly activity & 30-day habit tracking in Vietnam timezone
         $tz = 'Asia/Ho_Chi_Minh';
         $nowInTz = now($tz);
         $startOfWeek = (clone $nowInTz)->startOfWeek(\Carbon\Carbon::MONDAY);
         $endOfWeek = (clone $startOfWeek)->addWeek();
 
-        $weeklyAttemptsQuery = $user->userTests()
+        $completedHabitAttempts = $user->userTests()
             ->visibleInGuestAnalytics($user)
             ->where('status', 'completed')
             ->whereHas('test', fn ($q) => $q->where('title', '!=', 'Test Preview'))
             ->excludingAbsorbedSections()
-            ->where('completed_at', '>=', $startOfWeek)
-            ->where('completed_at', '<', $endOfWeek);
+            ->whereNotNull('completed_at')
+            ->get(['id', 'completed_at']);
 
-        $weeklyAttempts = (clone $weeklyAttemptsQuery)->get(['id', 'completed_at']);
+        $weeklyAttempts = $completedHabitAttempts
+            ->filter(fn ($attempt) => $attempt->completed_at->gte($startOfWeek) && $attempt->completed_at->lt($endOfWeek))
+            ->values();
         $weeklyCompletedCount = $weeklyAttempts->count();
         $weeklyAttemptIds = $weeklyAttempts->pluck('id');
 
@@ -124,6 +126,42 @@ class AnalyticsController extends Controller
         ];
 
         $suggestion = $dossierService->studySuggestion($recentWorkAttempts);
+
+        $dailyCounts = $completedHabitAttempts
+            ->countBy(fn ($attempt) => $attempt->completed_at->copy()->timezone($tz)->toDateString())
+            ->all();
+
+        $streakDays = 0;
+        $cursor = $nowInTz->copy()->startOfDay();
+        if (! isset($dailyCounts[$cursor->toDateString()])) {
+            $cursor->subDay();
+        }
+        while (isset($dailyCounts[$cursor->toDateString()])) {
+            $streakDays++;
+            $cursor->subDay();
+        }
+
+        $heatmap = [];
+        $activeDays30 = 0;
+        for ($i = 29; $i >= 0; $i--) {
+            $day = $nowInTz->copy()->subDays($i)->startOfDay();
+            $count = $dailyCounts[$day->toDateString()] ?? 0;
+            if ($count > 0) {
+                $activeDays30++;
+            }
+            $heatmap[] = [
+                'label' => $day->format('M j'),
+                'count' => $count,
+                'level' => min(3, $count),
+                'today' => $i === 0,
+            ];
+        }
+
+        $studyHabits = [
+            'streakDays' => $streakDays,
+            'activeDays30' => $activeDays30,
+            'heatmap' => $heatmap,
+        ];
 
         $hasClassroom = $user->classroomMemberships()->where('status', 'active')->exists();
         $primaryClassroom = $hasClassroom
@@ -224,6 +262,7 @@ class AnalyticsController extends Controller
             'latestComparableAttempt' => $latestComparableAttempt,
             'recentWorkAttempts' => $recentWorkAttempts,
             'weeklyActivity' => $weeklyActivity,
+            'studyHabits' => $studyHabits,
             'hasClassroom' => $hasClassroom,
             'primaryClassroom' => $primaryClassroom,
             'completedCount' => $completedCount,

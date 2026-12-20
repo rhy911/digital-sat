@@ -332,4 +332,19 @@ class ForumFeatureTest extends TestCase
             ->assertDontSee('evil.test', false)
             ->assertSee('data-math-state="pending"', false);
     }
+
+    public function test_forum_index_prefills_ask_composer_from_query_parameters(): void
+    {
+        $student = User::factory()->student()->create();
+
+        $this->actingAs($student)->get(route('forum.index', [
+            'new' => '1',
+            'category' => 'Math',
+            'title' => 'Algebra Mock — Q4 (Algebra)',
+            'body' => 'What concept is tested here?',
+        ]))->assertOk()
+            ->assertSee("\$dispatch('open-modal', 'modal-ask-question')", false)
+            ->assertSee('Algebra Mock — Q4 (Algebra)')
+            ->assertSee('What concept is tested here?');
+    }
 }

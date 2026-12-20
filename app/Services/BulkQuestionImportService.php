@@ -947,7 +947,7 @@ class BulkQuestionImportService
         $validated = $this->validate($payload);
         $module = Module::with(['section.test', 'sections.test'])->findOrFail($validated['module_id']);
         foreach ($this->testManagement->attachedTestsForModule($module) as $attachedTest) {
-            if ($attachedTest->version_number !== null) {
+            if ($attachedTest->hasImmutableContent()) {
                 throw ValidationException::withMessages(['module_id' => 'Published versions are immutable.']);
             }
             if ($attachedTest->status === 'archived') {
@@ -1014,7 +1014,7 @@ class BulkQuestionImportService
                 throw ValidationException::withMessages(['test_id' => ['Select a target test or create a new draft test.']]);
             }
             $test = Test::with('sections.modules')->findOrFail((int) $payload['test_id']);
-            if ($test->version_number !== null) {
+            if ($test->hasImmutableContent()) {
                 throw ValidationException::withMessages(['test_id' => ['Published versions are immutable.']]);
             }
             if ($test->status === 'archived') {

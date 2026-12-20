@@ -7,23 +7,24 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class UserTestAnswerReview extends Model
 {
-    public const ERROR_TYPES = [
-        'conceptual_gap',
-        'misread_question',
-        'misread_text_or_data',
-        'wrong_strategy',
-        'calculation',
-        'grammar_rule',
-        'elimination',
-        'careless',
-        'time_pressure',
-        'guess',
-        'omitted',
+    public const ERROR_LABELS = [
+        'conceptual_gap' => 'Conceptual / knowledge gap',
+        'misread_question' => 'Misread question',
+        'misread_text_or_data' => 'Misread passage, text, or data',
+        'wrong_strategy' => 'Wrong strategy',
+        'calculation' => 'Calculation error',
+        'grammar_rule' => 'Grammar rule error',
+        'elimination' => 'Elimination error',
+        'careless' => 'Careless error',
+        'time_pressure' => 'Time pressure',
+        'guess' => 'Guess',
+        'omitted' => 'Omitted',
     ];
 
     protected $fillable = [
         'user_test_answer_id',
         'student_error_type',
+        'student_note',
         'teacher_error_type',
         'teacher_id',
     ];

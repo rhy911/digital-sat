@@ -11,6 +11,11 @@
             <x-ui.flash />
 
             <div class="binder-panel">
+                <nav class="classroom-view-tabs" aria-label="Classroom sections">
+                    <a href="{{ route('student.classes.index') }}" class="classroom-view-tab is-active" aria-current="page">{{ __('classroom.my_classes') }}</a>
+                    <a href="{{ route('student.assignments.index') }}" class="classroom-view-tab">Assignments</a>
+                </nav>
+
                 <div class="ledger-header">
                     <div class="dh-left">
                         <h2>{{ __('classroom.my_classes') }}</h2>

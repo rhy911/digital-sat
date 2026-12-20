@@ -1,6 +1,7 @@
 /* Shared student and teacher product surfaces opt in through `ui="product"`.
    Authenticated workspaces share the rail skin through `.icon-rail--product`. */
-body.product-ui {
+body.product-ui,
+.public-site .product-ui {
     --ds-bg: #f6f8fc;
     --ds-surface: #ffffff;
     --ds-surface-elevated: #ffffff;

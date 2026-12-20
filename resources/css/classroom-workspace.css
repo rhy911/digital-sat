@@ -546,6 +546,50 @@ textarea {
     margin-top: 4px;
 }
 
+.classroom-view-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    margin-bottom: 16px;
+    border-radius: 9px;
+    border: 1px solid var(--border-strong);
+    background: var(--cw-surface-soft);
+}
+
+.classroom-view-tabs--sidebar {
+    display: flex;
+    margin: 0 14px 10px;
+}
+
+.classroom-view-tab {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 30px;
+    padding: 5px 12px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink-soft);
+    text-decoration: none;
+    white-space: nowrap;
+    transition:
+        background 0.14s ease,
+        color 0.14s ease;
+}
+
+.classroom-view-tab:hover {
+    color: var(--ink);
+}
+
+.classroom-view-tab.is-active {
+    background: var(--panel);
+    color: var(--cw-accent);
+    box-shadow: 0 1px 2px rgba(26, 32, 44, 0.08);
+}
+
 .sidebar-select-row {
     padding: 0 14px 10px;
 }

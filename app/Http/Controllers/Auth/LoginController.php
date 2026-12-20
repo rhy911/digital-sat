@@ -62,7 +62,7 @@ class LoginController extends Controller
             }
             $trialNotice = $request->session()->pull('link_trial_expired_notice');
             if ($trialUlid && $user->hasVerifiedEmail()) {
-                if ($user->role !== 'teacher' || $user->isApprovedTeacher()) {
+                if (($user->role !== 'teacher' || $user->isApprovedTeacher()) && ! $request->session()->has('url.intended')) {
                     $request->session()->put('url.intended', route('student.scores.show', ['userTest' => $trialUlid]));
                 }
                 $request->session()->forget('link_trial_attempt_ulid');

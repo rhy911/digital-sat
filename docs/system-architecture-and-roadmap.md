@@ -67,6 +67,8 @@ Hệ thống là **Nền tảng luyện thi Digital SAT trực tuyến** (Digita
 
 #### **In-scope (Nằm trong phạm vi):**
 
+- **B2C practice commerce (approved 2026-12-07):** test ownership, full-test passes, prepaid tokens, one-time VietQR purchases and scheduled three/six-month releases. See [Commerce operations](commerce.md).
+
 - **SAT:** Bài thi thích ứng 2 phần (Reading & Writing, Math), chấm điểm IRT 3PL EAP thang 400–1600.
 - **Engine Thi (Test Engine):** Mô phỏng 100% Bluebook UI (Timer, Desmos Calculator, Strike-through, Highlight, Review Grid, Lock-down browser mock).
 - **Test Builder & Bank:** Trình soạn thảo đề thi, ngân hàng câu hỏi phân quyền (Mine/Shared), nhập liệu hàng loạt (JSON/CSV/ZIP media).
@@ -75,7 +77,7 @@ Hệ thống là **Nền tảng luyện thi Digital SAT trực tuyến** (Digita
 
 #### **Out-of-scope (Không nằm trong phạm vi):**
 
-- Sàn thương mại điện tử B2C bán khóa học/đề thi trực tiếp cho người dùng lẻ.
+- Course marketplaces, tutor booking and automatic subscription renewal.
 - Tự động phát hiện gian lận bằng AI webcam/micro recording (chỉ áp dụng client-side event lock browser).
 - Chạy hệ thống trên Multi-region AWS/GCP.
 - **Đa kỳ thi (TSA ĐHBK Hà Nội, THPT Quốc gia), containerize Docker/Redis, migrate frontend sang Inertia.js/React** — đây là các hạng mục thuộc lộ trình của một dự án khác. cPanel hosting hiện tại của hệ thống này không có quyền root và không hỗ trợ Redis/Docker nên các hạng mục đó không áp dụng cho repo này.

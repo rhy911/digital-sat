@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -31,6 +32,23 @@ class UserTestAnswer extends Model
         'question_snapshot' => 'array',
         'is_correct' => 'boolean',
     ];
+
+    /**
+     * @param  Builder<UserTestAnswer>  $query
+     * @return Builder<UserTestAnswer>
+     */
+    public function scopeMissedFor(Builder $query, User $user): Builder
+    {
+        return $query->where('user_test_answers.is_correct', false)
+            ->whereHas('userTest', function ($userTestQuery) use ($user): void {
+                /** @var Builder<UserTest> $userTestQuery */
+                $userTestQuery->visibleInGuestAnalytics($user)
+                    ->where('user_id', $user->id)
+                    ->where('status', 'completed')
+                    ->excludingAbsorbedSections()
+                    ->whereHas('test', fn ($testQuery) => $testQuery->where('title', '!=', 'Test Preview'));
+            });
+    }
 
     /** @return BelongsTo<UserTest, $this> */
     public function userTest(): BelongsTo

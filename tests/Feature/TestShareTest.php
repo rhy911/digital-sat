@@ -14,7 +14,13 @@ class TestShareTest extends TestCase
 
     public function test_teacher_can_search_approved_teachers(): void
     {
-        $teacher = User::factory()->create(['role' => 'teacher', 'teacher_approval_status' => 'approved']);
+        $teacher = User::factory()->create([
+            'role' => 'teacher',
+            'teacher_approval_status' => 'approved',
+            'name' => 'Search Requester',
+            'username' => 'search-requester',
+            'email' => 'requester@school.edu',
+        ]);
         $colleague = User::factory()->create([
             'role' => 'teacher',
             'name' => 'Jane Colleague',

@@ -156,6 +156,16 @@
                 @endif
 
                 @include('student.scores.partials.report')
+
+                @if (! empty($hasMorePaidTests))
+                    <section class="commerce-analysis-bridge" aria-labelledby="score-store-bridge-title">
+                        <div>
+                            <strong id="score-store-bridge-title">Ready to measure your next score jump?</strong>
+                            <p>Unlock more full adaptive tests to build your score trend, track pacing, and spot recurring mistake patterns.</p>
+                        </div>
+                        <x-ui.button :href="route('commerce.store')" variant="secondary" size="sm">Explore practice store</x-ui.button>
+                    </section>
+                @endif
             </div>
         </div>
     </div>

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\SatTaxonomy;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -9,6 +10,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\DB;
 
 class Test extends Model
 {
@@ -81,11 +83,26 @@ class Test extends Model
         });
 
         static::deleting(function ($test) {
+            if (CommerceOffer::protects($test)) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['test' => 'Commerce content must be retained. Unlist the offer instead of deleting it.']);
+            }
             if ($test->test_family_id && $test->version_number === null) {
                 $family = TestFamily::where('id', $test->test_family_id)->lockForUpdate()->first();
                 if ($family) {
                     $family->update(['is_published' => false]);
                 }
+            }
+        });
+        static::updating(function (Test $test): void {
+            if ($test->isDirty(['test_type', 'break_duration_minutes']) && $test->hasImmutableContent() && CommerceOffer::protects($test)) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['test' => 'Publish a family draft to change commercial test content.']);
+            }
+            if ($test->isDirty('status') && $test->status !== 'active' && $test->getOriginal('status') === 'active'
+                && (! $test->test_family_id || ($test->relationLoaded('family')
+                    ? (int) $test->family?->current_published_test_id === (int) $test->id
+                    : TestFamily::whereKey($test->test_family_id)->where('current_published_test_id', $test->id)->exists()))
+                && CommerceOffer::protects($test)) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['test' => 'Unlist the commercial offer instead; existing buyers keep access.']);
             }
         });
     }
@@ -112,7 +129,12 @@ class Test extends Model
 
         return $query->where(function ($q) use ($user) {
             $q->where('created_by', $user->id)
-                ->orWhere('is_public', true)
+                ->orWhere(function ($public) {
+                    $public->where('is_public', true);
+                    if (config('commerce.enabled')) {
+                        $public->whereNotIn('tests.id', CommerceOffer::paidTestIds());
+                    }
+                })
                 ->orWhereHas('shares', fn ($shares) => $shares->where('user_id', $user->id))
                 ->orWhereHas('family.draftTest', fn ($draft) => $draft->where('created_by', $user->id)->orWhereHas('shares', fn ($s) => $s->where('user_id', $user->id)));
             if ($user->role === 'student') {
@@ -121,6 +143,29 @@ class Test extends Model
                 ));
             }
         });
+    }
+
+    /**
+     * @param  Builder<Test>  $query
+     * @return Builder<Test>
+     */
+    public function scopeDiscoverableTo(Builder $query, ?User $user): Builder
+    {
+        return $query->where(function (Builder $visible) use ($user): void {
+            $visible->visibleTo($user);
+            if (config('commerce.enabled') && $user && ! $user->is_guest) {
+                $visible->orWhereIn('tests.id', CommerceOffer::catalogTestIds($user));
+            }
+        });
+    }
+
+    public function hasImmutableContent(): bool
+    {
+        return $this->version_number !== null || ($this->exists && $this->status === 'active'
+            && (! $this->test_family_id || ($this->relationLoaded('family')
+                ? (int) $this->family?->current_published_test_id === (int) $this->id
+                : TestFamily::whereKey($this->test_family_id)->where('current_published_test_id', $this->id)->exists()))
+            && CommerceOffer::protects($this));
     }
 
     /**
@@ -147,6 +192,73 @@ class Test extends Model
                     ->orWhereHas('shares', fn ($shares) => $shares->where('user_id', $user->id))
                     ->orWhereHas('family.draftTest', fn ($draft) => $draft->where('created_by', $user->id)->orWhereHas('shares', fn ($s) => $s->where('user_id', $user->id)));
             });
+    }
+
+    /**
+     * Aggregate question difficulty counts and top domains across tests in one batched query.
+     *
+     * @param  array<int, int>  $testIds
+     * @return array<int, array{total: int, easy: int, medium: int, hard: int, is_adaptive: bool, domains: list<array{label: string, count: int}>}>
+     */
+    public static function compositionByTestIds(array $testIds): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $testIds), fn (int $id) => $id > 0)));
+        if ($ids === []) {
+            return [];
+        }
+
+        $rows = DB::table('sections as s')
+            ->join('tests as t', 't.id', '=', 's.test_id')
+            ->join('section_modules as sm', 'sm.section_id', '=', 's.id')
+            ->join('modules as m', 'm.id', '=', 'sm.module_id')
+            ->join('module_questions as mq', 'mq.module_id', '=', 'm.id')
+            ->join('questions as q', 'q.id', '=', 'mq.question_id')
+            ->whereIn('s.test_id', $ids)
+            ->whereNull('s.deleted_at')
+            ->whereNull('m.deleted_at')
+            ->whereNull('q.deleted_at')
+            ->selectRaw('s.test_id, t.test_type, q.difficulty, q.skill_domain, COUNT(DISTINCT q.id) as question_count')
+            ->groupBy('s.test_id', 't.test_type', 'q.difficulty', 'q.skill_domain')
+            ->get();
+
+        $result = [];
+        $domainBuckets = [];
+        foreach ($rows as $row) {
+            $testId = (int) $row->test_id;
+            $count = (int) $row->question_count;
+            $result[$testId] ??= [
+                'total' => 0,
+                'easy' => 0,
+                'medium' => 0,
+                'hard' => 0,
+                'is_adaptive' => $row->test_type === self::TYPE_ADAPTIVE_FULL,
+                'domains' => [],
+            ];
+            $result[$testId]['total'] += $count;
+
+            $diff = strtolower((string) ($row->difficulty ?? ''));
+            if (in_array($diff, ['easy', 'medium', 'hard'], true)) {
+                $result[$testId][$diff] += $count;
+            }
+
+            $domain = trim((string) ($row->skill_domain ?? ''));
+            if ($domain !== '') {
+                $label = SatTaxonomy::domainLabel($domain);
+                $domainBuckets[$testId][$label] = ($domainBuckets[$testId][$label] ?? 0) + $count;
+            }
+        }
+
+        foreach ($result as $testId => &$entry) {
+            $domains = $domainBuckets[$testId] ?? [];
+            arsort($domains);
+            $entry['domains'] = collect($domains)
+                ->take(4)
+                ->map(fn (int $count, string $label) => ['label' => $label, 'count' => $count])
+                ->values()
+                ->all();
+        }
+
+        return $result;
     }
 
     /** @return HasMany<Section, $this> */

@@ -1,4 +1,5 @@
 import Alpine from 'alpinejs';
+import './commerce.js';
 import morph from '@alpinejs/morph';
 import { initTruncatedTooltips } from './ui/truncated-tooltip.js';
 import { initDialogManager } from './ui/dialog-manager.js';
@@ -837,11 +838,43 @@ export function initScoreDetailsPage() {
             }
         }
 
+        const rationalesWrap = document.getElementById('modalChoiceRationales');
+        const rationalesList = document.getElementById('modalChoiceRationalesList');
+        if (rationalesWrap && rationalesList) {
+            const entries = Object.entries(data.choice_rationales ?? {});
+            rationalesWrap.hidden = !entries.length;
+            rationalesList.replaceChildren(...entries.map(([label, html]) => {
+                const row = document.createElement('div');
+                row.className = 'sd-rationale-item';
+                const badge = document.createElement('strong');
+                badge.textContent = label;
+                const content = document.createElement('div');
+                content.className = 'sd-rationale-item__body';
+                content.innerHTML = html;
+                row.append(badge, content);
+                return row;
+            }));
+        }
+
+        const forumLink = document.getElementById('modalDiscussForumLink');
+        if (forumLink) {
+            forumLink.hidden = !data.forum_discuss_url;
+            if (data.forum_discuss_url) {
+                forumLink.href = data.forum_discuss_url;
+            } else {
+                forumLink.removeAttribute('href');
+            }
+        }
+
         // Mistake reflection panel
         const errorPanel = document.getElementById('modalErrorReviewPanel');
         const errorType = document.getElementById('modalErrorType');
         const errorStatus = document.getElementById('modalErrorReviewStatus');
         const retryBtn = document.getElementById('modalRetrySaveBtn');
+        const noteGroup = document.getElementById('modalStudentNoteGroup');
+        const noteInput = document.getElementById('modalStudentNote');
+        const saveNoteBtn = document.getElementById('modalSaveNoteBtn');
+        const noteReadonly = document.getElementById('modalStudentNoteReadonly');
 
         if (errorPanel && errorType) {
             const reviewable = Boolean(data.reviewable && data.review_url);
@@ -856,6 +889,21 @@ export function initScoreDetailsPage() {
 
                 errorType.value = displayVal;
                 errorType.disabled = Boolean(data.isSavingClassification);
+
+                if (noteGroup) {
+                    const noteText = data.student_note || '';
+                    if (noteInput) {
+                        noteGroup.hidden = false;
+                        noteInput.value = noteText;
+                        noteInput.disabled = Boolean(data.isSavingClassification);
+                        if (saveNoteBtn) {
+                            saveNoteBtn.disabled = Boolean(data.isSavingClassification);
+                        }
+                    } else if (noteReadonly) {
+                        noteReadonly.textContent = noteText;
+                        noteGroup.hidden = noteText === '';
+                    }
+                }
 
                 if (data.isSavingClassification) {
                     if (retryBtn) retryBtn.style.display = 'none';
@@ -915,25 +963,31 @@ export function initScoreDetailsPage() {
         }
     };
 
-    // ── Save Classification with response isolation & retry ───
-    async function saveClassification(answerId, errorTypeValue) {
+    // ── Save Classification / Note with response isolation & retry ───
+    async function saveClassification(answerId, payload, successLabel = 'Classification saved.') {
         const data = questionDataMap[answerId];
         if (!data || !data.review_url) return;
 
-        data.pendingErrorType = errorTypeValue;
+        if ('error_type' in payload) {
+            data.pendingErrorType = payload.error_type;
+        }
         data.isSavingClassification = true;
         data.classificationError = null;
         data.classificationSuccess = null;
 
         const errorTypeSelect = document.getElementById('modalErrorType');
+        const noteInput = document.getElementById('modalStudentNote');
+        const saveNoteBtn = document.getElementById('modalSaveNoteBtn');
         const status = document.getElementById('modalErrorReviewStatus');
         const retryBtn = document.getElementById('modalRetrySaveBtn');
 
         if (currentModalAnswerId === String(answerId)) {
-            if (errorTypeSelect) {
-                errorTypeSelect.value = errorTypeValue || '';
-                errorTypeSelect.disabled = true;
+            if (errorTypeSelect && 'error_type' in payload) {
+                errorTypeSelect.value = payload.error_type || '';
             }
+            if (errorTypeSelect) errorTypeSelect.disabled = true;
+            if (noteInput) noteInput.disabled = true;
+            if (saveNoteBtn) saveNoteBtn.disabled = true;
             if (retryBtn) retryBtn.style.display = 'none';
             if (status) {
                 status.textContent = 'Saving…';
@@ -950,12 +1004,12 @@ export function initScoreDetailsPage() {
                     'Content-Type': 'application/json',
                     ...(token ? { 'X-CSRF-TOKEN': token } : {}),
                 },
-                body: JSON.stringify({ error_type: errorTypeValue || null }),
+                body: JSON.stringify(payload),
             });
 
             if (!response.ok) {
                 const errJson = await response.json().catch(() => null);
-                throw new Error(errJson?.message || 'Could not save review classification.');
+                throw new Error(errJson?.message || 'Could not save review.');
             }
 
             const saved = await response.json();
@@ -963,9 +1017,10 @@ export function initScoreDetailsPage() {
             data.isSavingClassification = false;
             data.pendingErrorType = null;
             data.classificationError = null;
-            data.classificationSuccess = 'Classification saved.';
+            data.classificationSuccess = successLabel;
             data.effective_error_type = saved.effective_error_type;
             data.student_error_type = saved.student_error_type;
+            data.student_note = saved.student_note ?? null;
             data.teacher_error_type = saved.teacher_error_type;
 
             if (currentModalAnswerId === String(answerId)) {
@@ -974,6 +1029,13 @@ export function initScoreDetailsPage() {
                     errorTypeSelect.value = val === 'unclassified' ? '' : val;
                     errorTypeSelect.disabled = false;
                 }
+                if (noteInput) {
+                    if ('student_note' in payload) {
+                        noteInput.value = data.student_note || '';
+                    }
+                    noteInput.disabled = false;
+                }
+                if (saveNoteBtn) saveNoteBtn.disabled = false;
                 updateTeacherOverrideDisplay(data);
                 if (retryBtn) retryBtn.style.display = 'none';
                 if (status) {
@@ -983,9 +1045,11 @@ export function initScoreDetailsPage() {
             }
         } catch (error) {
             data.isSavingClassification = false;
-            data.classificationError = error.message || 'Could not save review classification.';
+            data.classificationError = error.message || 'Could not save review.';
             if (currentModalAnswerId === String(answerId)) {
                 if (errorTypeSelect) errorTypeSelect.disabled = false;
+                if (noteInput) noteInput.disabled = false;
+                if (saveNoteBtn) saveNoteBtn.disabled = false;
                 if (status) {
                     status.textContent = data.classificationError;
                     status.style.color = 'var(--ds-danger-text, #b91c1c)';
@@ -1033,12 +1097,20 @@ export function initScoreDetailsPage() {
         if (!currentModalAnswerId) return;
         const data = questionDataMap[currentModalAnswerId];
         const val = data?.pendingErrorType ?? document.getElementById('modalErrorType')?.value ?? '';
-        saveClassification(currentModalAnswerId, val);
+        const noteEl = document.getElementById('modalStudentNote');
+        const payload = { error_type: val || null, ...(noteEl ? { student_note: noteEl.value } : {}) };
+        saveClassification(currentModalAnswerId, payload, 'Review saved.');
     });
 
     document.getElementById('modalErrorType')?.addEventListener('change', function () {
         if (!currentModalAnswerId) return;
-        saveClassification(currentModalAnswerId, this.value);
+        saveClassification(currentModalAnswerId, { error_type: this.value || null }, 'Classification saved.');
+    });
+
+    document.getElementById('modalSaveNoteBtn')?.addEventListener('click', () => {
+        if (!currentModalAnswerId) return;
+        const noteEl = document.getElementById('modalStudentNote');
+        saveClassification(currentModalAnswerId, { student_note: noteEl ? noteEl.value : '' }, 'Note saved.');
     });
 
     // Close listeners

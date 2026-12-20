@@ -48,6 +48,10 @@
         </button>
     </div>
 
+    @isset($topNav)
+        {{ $topNav }}
+    @endisset
+
     @if (!empty($classrooms) && count($classrooms) > 0)
         <div class="sidebar-select-row">
             <label for="sidebar-class-filter" class="sr-only">Filter by class</label>

@@ -67,7 +67,13 @@ class Module extends Model
         }
         return $query->where(function ($q) use ($user) {
             $q->where('created_by', $user->id)
-              ->orWhere('is_public', true)
+              ->orWhere(function ($public) {
+                  $public->where('is_public', true);
+                  if (config('commerce.enabled')) {
+                      $paid = fn ($section) => $section->whereIn('test_id', CommerceOffer::paidTestIds());
+                      $public->whereDoesntHave('sections', $paid)->whereDoesntHave('section', $paid);
+                  }
+              })
               ->orWhereHas('sections', function (Builder $s) use ($user) {
                   /** @var Builder<Section> $s */
                   $s->visibleTo($user);
@@ -78,6 +84,16 @@ class Module extends Model
                 ));
             }
         });
+    }
+
+    /**
+     * @param  Builder<Module>  $query
+     * @return Builder<Module>
+     */
+    public function scopeDiscoverableTo(Builder $query, ?User $user): Builder
+    {
+        return $query->where(fn (Builder $visible) => $visible->visibleTo($user)
+            ->orWhereHas('sections', fn ($section) => $section->whereIn('test_id', Test::discoverableTo($user)->select('tests.id'))));
     }
 
     protected static function booted()

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Student;
 
 use App\Http\Controllers\Controller;
+use App\Models\CommerceOffer;
 use App\Services\ProgressChartService;
 use App\Services\ProgressDossierService;
 use App\Services\ProgressPdfChartService;
@@ -35,12 +36,17 @@ class ProgressController extends Controller
 
         $scoredAttempts = $completedTests->whereNotNull('total_score')->values();
         $comparableScores = $scoredAttempts;
+        $showCommerceBridge = false;
+        if (config('commerce.enabled') && $user->role === 'student' && ! $user->is_guest && $comparableScores->count() < 2) {
+            $showCommerceBridge = CommerceOffer::hasUnownedPaidOffers($user);
+        }
 
         return view('student.progress.index', array_merge(
             [
                 'user' => $user,
                 'completedTests' => $completedTests,
                 'comparableScores' => $comparableScores,
+                'showCommerceBridge' => $showCommerceBridge,
             ],
             $charts,
             $dossier

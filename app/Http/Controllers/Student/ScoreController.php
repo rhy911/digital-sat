@@ -3,15 +3,22 @@
 namespace App\Http\Controllers\Student;
 
 use App\Http\Controllers\Controller;
+use App\Models\CommerceOffer;
 use App\Models\Section;
 use App\Models\Test;
 use App\Models\UserTest;
+use App\Models\UserTestAnswer;
+use App\Models\UserTestAnswerReview;
 use App\Services\AttemptEngine;
 use App\Services\ScoreReportService;
 use App\Support\PdfDocument;
+use App\Support\SatTaxonomy;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Illuminate\View\View;
 
 class ScoreController extends Controller
 {
@@ -32,6 +39,169 @@ class ScoreController extends Controller
         }
 
         return redirect()->route('student.scores.show', $latest);
+    }
+
+    public function errorLog(Request $request): View
+    {
+        $user = $request->user();
+        abort_if($user->is_guest, 403);
+
+        $baseQuery = UserTestAnswer::missedFor($user);
+        $errorLabels = UserTestAnswerReview::ERROR_LABELS;
+
+        $totalMistakes = (clone $baseQuery)->count();
+        $classifiedCount = 0;
+        $topCause = null;
+        if ($totalMistakes > 0) {
+            $causeCounts = (clone $baseQuery)
+                ->join('user_test_answer_reviews as r', 'r.user_test_answer_id', '=', 'user_test_answers.id')
+                ->selectRaw('COALESCE(r.teacher_error_type, r.student_error_type) AS cause, COUNT(*) AS cnt')
+                ->whereRaw('COALESCE(r.teacher_error_type, r.student_error_type) IS NOT NULL')
+                ->groupBy('cause')
+                ->orderByDesc('cnt')
+                ->pluck('cnt', 'cause');
+            $classifiedCount = (int) $causeCounts->sum();
+            $topKey = $causeCounts->keys()->first();
+            $topCause = $topKey ? ($errorLabels[$topKey] ?? ucwords(str_replace('_', ' ', (string) $topKey))) : null;
+        }
+
+        $section = in_array((string) $request->query('section'), ['reading_writing', 'math'], true)
+            ? (string) $request->query('section')
+            : '';
+        $domain = trim((string) $request->query('domain', ''));
+        $errorType = (string) $request->query('error_type', '');
+        if ($errorType !== 'unclassified' && ! array_key_exists($errorType, $errorLabels)) {
+            $errorType = '';
+        }
+        $search = trim((string) $request->query('q', ''));
+
+        $snapshotDomainSql = "CASE WHEN JSON_VALID(user_test_answers.question_snapshot) THEN NULLIF(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(user_test_answers.question_snapshot, '$.skill_domain')), 'null'), '') END";
+        $effectiveDomainSql = "COALESCE({$snapshotDomainSql}, q.skill_domain)";
+        $snapshotSectionSql = "CASE WHEN JSON_VALID(user_test_answers.question_snapshot) THEN NULLIF(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(user_test_answers.question_snapshot, '$.section_type')), 'null'), '') END";
+        $effectiveSectionSql = "COALESCE({$snapshotSectionSql}, sec.type, q.section_type)";
+        $isBlankSql = "(user_test_answers.selected_answer IS NULL OR user_test_answers.selected_answer = '')";
+
+        $availableDomains = (clone $baseQuery)
+            ->leftJoin('questions as q', 'q.id', '=', 'user_test_answers.question_id')
+            ->selectRaw("{$effectiveDomainSql} AS skill_domain")
+            ->distinct()
+            ->pluck('skill_domain')
+            ->filter(fn ($value) => is_string($value) && trim($value) !== '')
+            ->mapWithKeys(fn (string $key) => [$key => SatTaxonomy::domainLabel($key)])
+            ->sort()
+            ->all();
+
+        $filteredQuery = (clone $baseQuery)
+            ->select('user_test_answers.*')
+            ->leftJoin('questions as q', 'q.id', '=', 'user_test_answers.question_id');
+        if ($section !== '') {
+            $filteredQuery
+                ->leftJoin('modules as m', 'm.id', '=', 'user_test_answers.module_id')
+                ->leftJoin('sections as sec', 'sec.id', '=', 'm.section_id')
+                ->whereRaw("LOWER({$effectiveSectionSql}) = ?", [$section]);
+        }
+        if ($domain !== '') {
+            $filteredQuery->whereRaw("{$effectiveDomainSql} = ?", [$domain]);
+        }
+        if ($errorType === 'unclassified') {
+            $filteredQuery->whereRaw("NOT {$isBlankSql}")
+                ->whereDoesntHave('review', fn ($reviewQuery) => $reviewQuery->whereRaw('COALESCE(teacher_error_type, student_error_type) IS NOT NULL'));
+        } elseif ($errorType === 'omitted') {
+            $filteredQuery->where(function ($query) use ($isBlankSql): void {
+                $query->whereHas('review', fn ($reviewQuery) => $reviewQuery->whereRaw("COALESCE(teacher_error_type, student_error_type) = 'omitted'"))
+                    ->orWhere(fn ($blankQuery) => $blankQuery->whereRaw($isBlankSql)
+                        ->whereDoesntHave('review', fn ($reviewQuery) => $reviewQuery->whereRaw('COALESCE(teacher_error_type, student_error_type) IS NOT NULL')));
+            });
+        } elseif ($errorType !== '') {
+            $filteredQuery->whereHas('review', fn ($reviewQuery) => $reviewQuery->whereRaw('COALESCE(teacher_error_type, student_error_type) = ?', [$errorType]));
+        }
+        if ($search !== '') {
+            $like = '%'.addcslashes($search, '\\%_').'%';
+            $matchingDomainKeys = collect($availableDomains)
+                ->filter(fn (string $label) => str_contains(strtolower($label), strtolower($search)))
+                ->keys()
+                ->values()
+                ->all();
+
+            $filteredQuery->where(function ($query) use ($like, $effectiveDomainSql, $matchingDomainKeys): void {
+                $query->whereHas('userTest.test', fn ($testQuery) => $testQuery->where('title', 'like', $like))
+                    ->orWhereRaw("{$effectiveDomainSql} like ?", [$like])
+                    ->orWhereHas('review', fn ($reviewQuery) => $reviewQuery->where('student_note', 'like', $like));
+                if ($matchingDomainKeys !== []) {
+                    $placeholders = implode(', ', array_fill(0, count($matchingDomainKeys), '?'));
+                    $query->orWhereRaw("{$effectiveDomainSql} IN ({$placeholders})", $matchingDomainKeys);
+                }
+            });
+        }
+
+        $answers = $filteredQuery
+            ->with(['userTest.test', 'module.section', 'question.answerChoices', 'question.sprCorrectAnswers', 'review'])
+            ->orderByDesc('user_test_answers.id')
+            ->paginate(20)
+            ->withQueryString();
+
+        $positions = $this->reportService->questionPositionsFor($answers->getCollection());
+
+        $entries = $answers->through(function (UserTestAnswer $answer) use ($errorLabels, $positions): array {
+            $question = $answer->question;
+            $module = $answer->module;
+            $section = $module?->section;
+            $userTest = $answer->userTest;
+            $rawSection = ($question ? $question->section_type : null)
+                ?? ($section ? $section->type : null)
+                ?? 'reading_writing';
+            $sectionKey = in_array($rawSection, ['math', 'Math'], true) ? 'math' : 'reading_writing';
+            $domainKey = (string) ($question ? ($question->skill_domain ?? 'other') : 'other');
+            $domainLabel = $this->reportService->domainLabel($domainKey);
+            $questionNumber = (int) (($question ? $question->module_position : null)
+                ?? $positions->get("{$answer->module_id}:{$answer->question_id}")
+                ?? $answer->id);
+            $review = $answer->relationLoaded('review') ? $answer->review : null;
+            $test = $userTest?->test;
+            $testTitle = ($test !== null ? $test->title : null) ?? 'Practice test';
+
+            return [
+                'testTitle' => $testTitle,
+                'sectionLabel' => $sectionKey === 'math' ? 'Math' : 'Reading & Writing',
+                'moduleNumber' => $module?->module_number,
+                'questionNumber' => $questionNumber,
+                'domainLabel' => $domainLabel,
+                'difficulty' => ucfirst((string) (($question ? $question->difficulty : null) ?: 'standard')),
+                'yourAnswer' => ($answer->selected_answer !== null && $answer->selected_answer !== '') ? $answer->selected_answer : 'Omitted',
+                'correctAnswer' => $this->reportService->correctAnswerFor($answer),
+                'studentErrorType' => $review !== null ? ($review->student_error_type ?? '') : '',
+                'studentNote' => $review !== null ? ($review->student_note ?? '') : '',
+                'teacherOverride' => ($review !== null && $review->teacher_error_type) ? ($errorLabels[$review->teacher_error_type] ?? $review->teacher_error_type) : null,
+                'reviewUrl' => route('student.scores.answers.review', [$userTest, $answer]),
+                'reportUrl' => route('student.scores.show', $userTest),
+                'forumDiscussUrl' => ScoreReportService::forumDiscussUrl(
+                    $testTitle,
+                    $sectionKey,
+                    $module?->module_number,
+                    $questionNumber,
+                    $domainLabel
+                ),
+            ];
+        });
+
+        return view('student.scores.error-log', [
+            'user' => $user,
+            'entries' => $entries,
+            'hasReviews' => true,
+            'summary' => [
+                'total' => $totalMistakes,
+                'classified' => $classifiedCount,
+                'topCause' => $topCause,
+            ],
+            'filters' => [
+                'section' => $section,
+                'domain' => $domain,
+                'error_type' => $errorType,
+                'q' => $search,
+            ],
+            'availableDomains' => $availableDomains,
+            'errorLabels' => $errorLabels,
+        ]);
     }
 
     public function show(UserTest $userTest, AttemptEngine $engine): \Illuminate\Http\RedirectResponse|\Illuminate\View\View|\Illuminate\Http\Response
@@ -136,7 +306,7 @@ class ScoreController extends Controller
                     $isTargetLaunchable = $preferredTest->status === 'active'
                         && $preferredTest->superseded_at === null
                         && (! $family || $family->is_published)
-                        && Test::visibleTo($authUser)->whereKey($preferredTest->id)->exists();
+                        && Test::discoverableTo($authUser)->whereKey($preferredTest->id)->exists();
 
                     if ($isTargetLaunchable) {
                         $oppositeType = $userTest->section_type === Section::TYPE_RW
@@ -154,6 +324,11 @@ class ScoreController extends Controller
             }
         }
 
+        $hasMorePaidTests = false;
+        if (config('commerce.enabled') && ! $authUser->is_guest && $authUser->role === 'student') {
+            $hasMorePaidTests = CommerceOffer::hasUnownedPaidOffers($authUser);
+        }
+
         return view('student.scores.show', array_merge(
             [
                 'user' => $userTest->user,
@@ -164,6 +339,7 @@ class ScoreController extends Controller
                 'sectionMergeState' => $sectionMergeState,
                 'mergeTargetTestId' => $mergeTargetTestId,
                 'remainingSectionPractice' => $remainingSectionPractice,
+                'hasMorePaidTests' => $hasMorePaidTests,
             ],
             $this->reportService->buildReportData($this->loadForReport($userTest))
         ));

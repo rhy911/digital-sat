@@ -75,6 +75,11 @@ class SessionController extends Controller
             || $requestedAttempt->exam_session_id
             || $requestedAttempt->is_public_trial
             || $hasStartedSelfStudy;
+        if (config('commerce.enabled') && ! $hasIssuedContentEntitlement) {
+            $attemptOffer = $requestedAttempt->test ? \App\Models\CommerceOffer::forTest($requestedAttempt->test) : null;
+            $hasIssuedContentEntitlement = \Illuminate\Support\Facades\DB::table('commerce_passes')->where('user_test_id', $requestedAttempt->id)->exists()
+                || ($attemptOffer && ($attemptOffer->isFreeLive() || app(\App\Services\CommerceService::class)->hasAccess($user, $attemptOffer)));
+        }
         $moduleQuery = Module::query();
         if (! $hasIssuedContentEntitlement) {
             $moduleQuery->visibleTo($user);
@@ -277,7 +282,11 @@ class SessionController extends Controller
 
         $test = Test::where('ulid', $testUlid)->firstOrFail();
 
-        $testExists = Test::visibleTo($user)->where('id', $test->id)->exists();
+        $testExists = Test::discoverableTo($user)->where('id', $test->id)->exists();
+        if ($offer = \App\Models\CommerceOffer::forTest($test)) {
+            $commerce = app(\App\Services\CommerceService::class);
+            abort_unless($commerce->bypassesPurchase($user, $test) || $commerce->hasAccess($user, $offer) || $offer->is_free, 403);
+        }
         abort_unless($testExists, 403, 'Unauthorized test access.');
 
         $moduleUlid = $request->query('module');

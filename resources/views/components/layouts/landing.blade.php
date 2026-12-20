@@ -23,6 +23,8 @@
                 <a href="/#students">For students</a>
                 <a href="/#score-reports">Score reports</a>
                 <a href="/#tutors">For tutors</a>
+                <span class="public-nav__divider" aria-hidden="true"></span>
+                <a href="{{ route('public.classes') }}" @if(request()->routeIs('public.classes')) aria-current="page" @endif>Classes</a>
             </nav>
             <div class="public-header__actions">
                 <a class="public-header__exam" href="{{ route('exam-join.entry') }}">Join an exam</a>
@@ -50,6 +52,7 @@
                 <a href="/#students" @click="mobileNavOpen = false">For students</a>
                 <a href="/#score-reports" @click="mobileNavOpen = false">Score reports</a>
                 <a href="/#tutors" @click="mobileNavOpen = false">For tutors</a>
+                <a href="{{ route('public.classes') }}" class="public-mobile-links__page" @if(request()->routeIs('public.classes')) aria-current="page" @endif @click="mobileNavOpen = false">Classes</a>
                 <a href="{{ route('exam-join.entry') }}" @click="mobileNavOpen = false">Join an exam</a>
                 <a href="{{ route('signin') }}" @click="mobileNavOpen = false">Sign in</a>
                 <a href="{{ route('signup') }}" @click="mobileNavOpen = false">Create account</a>
@@ -63,7 +66,7 @@
                 <a href="/" aria-label="DFET SAT home"><img src="/brand/logo-horizontal.svg" alt="DFET SAT"></a>
                 <p>Digital SAT practice for students, families, and independent tutors.</p>
             </div>
-            <div><h2>Practice</h2><a href="{{ route('public-trial.index') }}">Try DFET SAT</a><a href="/#students">Student experience</a><a href="/#score-reports">Score reports</a></div>
+            <div><h2>Practice</h2><a href="{{ route('public-trial.index') }}">Try DFET SAT</a><a href="{{ route('public.classes') }}">SAT Classes</a><a href="/#students">Student experience</a><a href="/#score-reports">Score reports</a></div>
             <div><h2>Accounts</h2><a href="{{ route('signup') }}">Create an account</a><a href="{{ route('signin') }}">Sign in</a><a href="{{ route('exam-join.entry') }}">Join an exam</a></div>
             <div><h2>Educators</h2><a href="{{ route('signup', ['role' => 'teacher']) }}">Apply for teacher access</a><a href="/#faq">Frequently asked questions</a></div>
         </div>

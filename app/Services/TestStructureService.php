@@ -97,6 +97,21 @@ class TestStructureService
         return $shape;
     }
 
+    public function validateForCommerce(Test $test): void
+    {
+        $shape = $this->validateForPublication($test);
+        foreach ($shape['sections'] as $section) {
+            foreach ($section->modules as $module) {
+                $module->loadMissing('questions.explanation');
+                foreach ($module->questions as $question) {
+                    if (trim(strip_tags((string) $question->explanation?->explanation)) === '') {
+                        $this->fail("Question #{$question->id} needs an explanation before it can be offered for practice.");
+                    }
+                }
+            }
+        }
+    }
+
     public function validateQuestionReadiness(\App\Models\Question $question, Section $section): void
     {
         $label = "Question #{$question->id}";
@@ -222,6 +237,14 @@ class TestStructureService
      */
     public function validatePublicTrial(Test $test, ?string $key = null): array
     {
+        if (config('commerce.enabled')) {
+            $offer = \App\Models\CommerceOffer::forTest($test);
+            if (! $offer?->isFreeLive() || (int) $offer->liveTest()?->id !== (int) $test->id) {
+                $this->fail('This test is not currently available for free practice.');
+            }
+
+            return $this->validate($test);
+        }
         if ($test->status !== 'active' || ! $test->is_public) {
             $this->fail('Public trial tests must be active and public.');
         }

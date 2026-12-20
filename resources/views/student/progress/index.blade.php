@@ -62,6 +62,18 @@
                 </div>
             </div>
 
+            @if (! empty($showCommerceBridge))
+                <div class="progress-container">
+                    <section class="commerce-analysis-bridge commerce-analysis-bridge--compact" aria-labelledby="progress-store-bridge-title">
+                        <div>
+                            <strong id="progress-store-bridge-title">Your score trajectory unlocks after 2+ full tests.</strong>
+                            <p>Unlock another adaptive practice test to compare pacing, skill mastery, and score growth over time.</p>
+                        </div>
+                        <x-ui.button :href="route('commerce.store')" variant="secondary" size="sm">Explore practice store</x-ui.button>
+                    </section>
+                </div>
+            @endif
+
             <!-- Sticky Quick-Scroll Navigation -->
             <nav class="progress-nav-sticky" aria-label="Progress navigation">
                 <div class="progress-nav-inner">

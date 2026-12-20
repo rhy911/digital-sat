@@ -94,3 +94,13 @@
 @container (max-width: 600px) { .study-metrics,.study-discovery__grid { grid-template-columns: 1fr; } .study-work { align-items: start; flex-direction: column; gap: 10px; } .study-next { padding: 24px; } .study-home h1 { font-size: 30px; } }
 @media (max-width: 640px) { .study-home { gap: 24px; } .study-home__eyebrow { padding-inline-start: 56px; min-height: 24px; } }
 @media (prefers-reduced-motion: no-preference) { .study-next { animation: study-welcome 300ms ease-out; } @keyframes study-welcome { from { box-shadow: 0 10px 24px #10234a16; } to { box-shadow: 0 0 0 transparent; } } }
+.home-heatmap-block { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--ds-border-default); }
+.home-heatmap-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 14px; color: var(--ds-muted); font-variant-numeric: tabular-nums; }
+.home-heatmap-legend { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; }
+.home-heatmap-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; border: 1px solid var(--ds-border-default); font-style: normal; }
+.home-heatmap { display: grid; grid-template-columns: repeat(15, minmax(0, 1fr)); gap: 4px; }
+.home-heatmap__cell { aspect-ratio: 1; border-radius: 4px; border: 1px solid var(--ds-border-default); background: var(--ds-surface-muted); }
+.home-heatmap__cell[data-level="1"], .home-heatmap-legend i[data-level="1"] { background: color-mix(in srgb, var(--ds-brand) 25%, var(--ds-surface)); border-color: color-mix(in srgb, var(--ds-brand) 38%, transparent); }
+.home-heatmap__cell[data-level="2"], .home-heatmap-legend i[data-level="2"] { background: color-mix(in srgb, var(--ds-brand) 58%, var(--ds-surface)); border-color: color-mix(in srgb, var(--ds-brand) 68%, transparent); }
+.home-heatmap__cell[data-level="3"], .home-heatmap-legend i[data-level="3"] { background: var(--ds-brand); border-color: var(--ds-brand); }
+.home-heatmap__cell.is-today { box-shadow: 0 0 0 1.5px var(--ds-ink); }

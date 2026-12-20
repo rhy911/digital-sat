@@ -30,7 +30,7 @@ class SectionController extends Controller
         $test = Test::findOrFail($validated['test_id']);
         $this->authorize('update', $test);
 
-        if ($test->version_number !== null) {
+        if ($test->hasImmutableContent()) {
             return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
         }
         if ($test->status === 'archived') {
@@ -67,7 +67,7 @@ class SectionController extends Controller
         $this->authorize('update', $section);
         $test = $section->test;
 
-        if ($test && $test->version_number !== null) {
+        if ($test && $test->hasImmutableContent()) {
             return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
         }
         if ($test && $test->status === 'archived') {
@@ -97,7 +97,7 @@ class SectionController extends Controller
         $this->authorize('delete', $section);
         $test = $section->test;
 
-        if ($test && $test->version_number !== null) {
+        if ($test && $test->hasImmutableContent()) {
             return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
         }
         if ($test && $test->status === 'archived') {

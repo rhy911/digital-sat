@@ -23,18 +23,26 @@ class UserTestAnswerReviewController extends Controller
         abort_if((bool) $answer->is_correct, 422, 'Only missed or omitted answers can be classified.');
 
         $validated = $request->validate([
-            'error_type' => ['nullable', 'string', Rule::in(UserTestAnswerReview::ERROR_TYPES)],
+            'error_type' => ['nullable', 'string', Rule::in(array_keys(UserTestAnswerReview::ERROR_LABELS))],
+            'student_note' => ['nullable', 'string', 'max:1000'],
         ]);
 
         $actor = $request->user();
         $review = $answer->review()->firstOrNew();
 
         if ((int) $actor->id === (int) $userTest->user_id) {
-            $review->student_error_type = $validated['error_type'] ?? null;
+            if ($request->has('error_type')) {
+                $review->student_error_type = $validated['error_type'] ?? null;
+            }
+            if ($request->has('student_note')) {
+                $review->student_note = $validated['student_note'] ?? null;
+            }
         } else {
             abort_unless(in_array($actor->role, ['teacher', 'admin'], true), 403);
-            $review->teacher_error_type = $validated['error_type'] ?? null;
-            $review->teacher_id = $validated['error_type'] ? $actor->id : null;
+            if ($request->has('error_type')) {
+                $review->teacher_error_type = $validated['error_type'] ?? null;
+                $review->teacher_id = $validated['error_type'] ? $actor->id : null;
+            }
         }
 
         $review->user_test_answer_id = $answer->id;
@@ -43,6 +51,7 @@ class UserTestAnswerReviewController extends Controller
         return response()->json([
             'effective_error_type' => $review->effectiveErrorType($answer),
             'student_error_type' => $review->student_error_type,
+            'student_note' => $review->student_note,
             'teacher_error_type' => $review->teacher_error_type,
         ]);
     }

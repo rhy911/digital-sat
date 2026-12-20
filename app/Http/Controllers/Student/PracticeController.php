@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Test;
 use App\Models\UserTest;
 use App\Services\AttemptEngine;
+use App\Services\CommerceService;
 use App\Services\TestManagementService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
@@ -22,12 +23,12 @@ class PracticeController extends Controller
         $user = Auth::user();
         $isAdmin = $user->role === 'admin';
 
-        $tests = Test::visibleTo($user)
+        $tests = Test::discoverableTo($user)
             ->leftJoin('test_families', 'test_families.id', '=', 'tests.test_family_id')
             ->select('tests.*')
             ->with([
                 $isAdmin ? 'family.draftTest:id,created_at' : 'family',
-                'sections.modules' => fn ($query) => $query->visibleTo($user),
+                'sections.modules' => fn ($query) => $query->discoverableTo($user),
                 'userTests' => fn ($query) => $query->visibleInGuestAnalytics($user)->where('user_id', $user->id)->with(['test.sections.modules', 'currentModule.section'])->orderBy('updated_at', 'desc'),
             ])
             ->where('tests.status', 'active')
@@ -98,6 +99,8 @@ class PracticeController extends Controller
 
         $typeLockReasons = $isAdmin ? $this->testManagement->libraryTypeLockReasons($tests) : [];
         $libraryTypeOptions = $isAdmin ? Test::libraryTypeOptions() : [];
+        $commerceByTestId = $user->is_guest ? [] : app(CommerceService::class)->accessByTestId($user, $tests);
+        $testCompositions = Test::compositionByTestIds($tests->pluck('id')->all());
 
         return view('student.practice.index', compact(
             'tests',
@@ -107,6 +110,8 @@ class PracticeController extends Controller
             'user',
             'inProgressAttempts',
             'mergeStatesByTestId',
+            'commerceByTestId',
+            'testCompositions',
             'isAdmin',
             'typeLockReasons',
             'libraryTypeOptions',

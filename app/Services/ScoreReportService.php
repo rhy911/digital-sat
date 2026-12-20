@@ -9,6 +9,7 @@ use App\Support\QuestionPacing;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 class ScoreReportService
 {
@@ -224,8 +225,20 @@ class ScoreReportService
     // -------------------------------------------------------------------------
 
     /**
-     * @param  Collection<int, int|string>  $moduleIds
-     * @param  Collection<int, int|string>  $questionIds
+     * @param  Collection<int, UserTestAnswer>  $answers
+     * @return Collection<string, int>
+     */
+    public function questionPositionsFor(Collection $answers): Collection
+    {
+        return $this->loadQuestionPositions(
+            $answers->pluck('module_id')->filter()->unique()->values(),
+            $answers->pluck('question_id')->filter()->unique()->values()
+        );
+    }
+
+    /**
+     * @param  Collection<int, mixed>  $moduleIds
+     * @param  Collection<int, mixed>  $questionIds
      * @return Collection<string, int>
      */
     private function loadQuestionPositions(Collection $moduleIds, Collection $questionIds): Collection
@@ -377,6 +390,7 @@ class ScoreReportService
             $rawExplanation = $question->explanation?->explanation;
             $hasExplanation = ! empty(trim($rawExplanation ?? ''));
             $explanationHtml = $hasExplanation ? QuestionContentRenderer::markdown($rawExplanation) : null;
+            $choiceRationales = $this->choiceRationalesFor($question);
 
             $isPretest = (bool) ($question->is_pretest ?? false);
             $questionType = $question->question_type;
@@ -389,11 +403,20 @@ class ScoreReportService
                 'effective_error_type' => $review?->effectiveErrorType($answer)
                     ?? ($isOmitted ? 'omitted' : 'unclassified'),
                 'student_error_type'   => $review?->student_error_type,
+                'student_note'         => $review?->student_note,
                 'teacher_error_type'   => $review?->teacher_error_type,
                 'passage'              => $passage,
                 'stem'                 => $stem,
                 'explanation'          => $explanationHtml,
                 'has_explanation'      => $hasExplanation,
+                'choice_rationales'    => $choiceRationales,
+                'forum_discuss_url'    => self::forumDiscussUrl(
+                    $userTest->test?->title,
+                    $sectionType,
+                    $answer->module?->module_number,
+                    (int) $idx,
+                    $formattedDomain
+                ),
                 'correct_answer'       => $correctAnswer,
                 'your_answer'          => $answer->selected_answer ?? 'Omitted',
                 'status'               => $statusKey,
@@ -702,21 +725,72 @@ class ScoreReportService
     public function correctAnswerFor(UserTestAnswer $answer): string
     {
         $question = $answer->question;
-        if (! $question) {
-            return 'N/A';
-        }
 
-        $spr = $question->sprCorrectAnswers->pluck('answer')->implode(', ');
-        if (! empty($spr)) {
+        return $question ? $this->correctAnswerForQuestion($question) : 'N/A';
+    }
+
+    public function correctAnswerForQuestion(\App\Models\Question $question): string
+    {
+        $spr = $question->sprCorrectAnswers
+            ->pluck('answer')
+            ->filter(fn ($value) => trim((string) $value) !== '')
+            ->implode(', ');
+        if ($spr !== '') {
             return $spr;
         }
 
-        return $question->answerChoices->where('is_correct', true)->first()->label ?? 'N/A';
+        $choice = $question->answerChoices->where('is_correct', true)->first();
+
+        return $choice !== null ? $choice->label : 'N/A';
+    }
+
+    /** @return array<string, string> */
+    public function choiceRationalesFor(\App\Models\Question $question): array
+    {
+        if ($question->question_type !== \App\Models\Question::TYPE_MCQ) {
+            return [];
+        }
+
+        $explanation = $question->explanation;
+        if ($explanation === null) {
+            return [];
+        }
+
+        $choiceRationales = [];
+        foreach (['A' => 'rationale_a', 'B' => 'rationale_b', 'C' => 'rationale_c', 'D' => 'rationale_d'] as $label => $col) {
+            $rawRationale = trim((string) ($explanation->{$col} ?? ''));
+            if ($rawRationale !== '') {
+                $choiceRationales[$label] = QuestionContentRenderer::markdown($rawRationale);
+            }
+        }
+
+        return $choiceRationales;
     }
 
     public function domainLabel(string $domain): string
     {
         return \App\Support\SatTaxonomy::domainLabel($domain);
+    }
+
+    public static function forumDiscussUrl(
+        ?string $testTitle,
+        string $sectionType,
+        ?int $moduleNumber,
+        int $questionNumber,
+        string $domainLabel
+    ): string {
+        $isMath = in_array($sectionType, ['math', 'Math'], true);
+        $category = $isMath ? 'Math' : 'Reading & Writing';
+        $sectionShort = $isMath ? 'Math' : 'R&W';
+        $modulePart = $moduleNumber ? ' M'.$moduleNumber : '';
+        $ref = trim(($testTitle ?: 'Practice test').' · '.$sectionShort.$modulePart.' Q'.$questionNumber.' — '.$domainLabel);
+
+        return route('forum.index', [
+            'new' => 1,
+            'category' => $category,
+            'title' => Str::limit($ref, 150, ''),
+            'body' => "I missed this question ({$domainLabel}) and want to check my reasoning.\n\nWhat I tried:\n- \n\nWhere I got stuck:\n- ",
+        ]);
     }
 
     /**

@@ -200,8 +200,8 @@ class QuestionController extends Controller
     {
         $question = Question::with(['passage', 'answerChoices', 'explanation'])->findOrFail($id);
 
-        if ($question->is_snapshot) {
-            abort(422, 'Published question snapshots cannot be edited directly.');
+        if ($testManagement->hasImmutableContent($question)) {
+            abort(422, 'Published or commercial questions cannot be edited directly.');
         }
 
         $validated = $request->validated();
@@ -230,9 +230,10 @@ class QuestionController extends Controller
 
             if ($question->section_type === Section::TYPE_RW && array_key_exists('passage_content', $validated)) {
                 if ($question->passage_id && $question->passage) {
-                    $question->passage->update([
-                        'content' => $validated['passage_content'] ?? '',
-                    ]);
+                    $passage = $question->passage->questions()->whereKeyNot($question->id)->exists()
+                        ? $question->passage->replicate() : $question->passage;
+                    $passage->fill(['content' => $validated['passage_content'] ?? ''])->save();
+                    $question->update(['passage_id' => $passage->id]);
                 } elseif (trim((string) $validated['passage_content']) !== '') {
                     $passage = Passage::create([
                         'content' => $validated['passage_content'],
@@ -299,7 +300,7 @@ class QuestionController extends Controller
 
         $module = Module::with(['section.test', 'sections.test'])->findOrFail($validated['module_id']);
         $attachedTests = $testManagement->attachedTestsForModule($module);
-        if ($testManagement->hasPublishedSnapshotTest($attachedTests)) {
+        if ($testManagement->hasImmutableContent($attachedTests)) {
             return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
         }
         if ($testManagement->hasArchivedTest($attachedTests)) {
@@ -727,10 +728,10 @@ class QuestionController extends Controller
 
         foreach ($questions as $q) {
             $this->authorize('update', $q);
-            if ($q->is_snapshot) {
+            if ($testManagement->hasImmutableContent($q)) {
                 return response()->json([
                     'status' => 'error',
-                    'message' => "Question #{$q->id} is an immutable published snapshot.",
+                    'message' => "Question #{$q->id} belongs to immutable published or commercial content.",
                 ], 422);
             }
             if (! empty($validated['skill_domain']) && ! SatTaxonomy::isValidDomain($validated['skill_domain'], $q->section_type)) {
@@ -1022,7 +1023,7 @@ class QuestionController extends Controller
     private function abortIfModuleReadOnly(Module $module, TestManagementService $testManagement): void
     {
         $attachedTests = $testManagement->attachedTestsForModule($module);
-        if ($testManagement->hasPublishedSnapshotTest($attachedTests)) {
+        if ($testManagement->hasImmutableContent($attachedTests)) {
             abort(422, 'Published versions are immutable.');
         }
         if ($testManagement->hasArchivedTest($attachedTests)) {
@@ -1054,16 +1055,13 @@ class QuestionController extends Controller
         $question->loadMissing('modules.section.test', 'modules.sections.test');
         $moduleIds = $question->modules->pluck('id')->unique()->values();
 
-        $inPublishedVersion = $question->is_snapshot
-            || $question->modules->contains(fn (Module $m): bool => $testManagement->hasPublishedSnapshotTest($m));
-
-        if ($inPublishedVersion) {
+        if ($testManagement->hasImmutableContent($question)) {
             return [
                 'ok' => false,
                 'status' => 422,
                 'payload' => [
                     'status' => 'error',
-                    'message' => 'Published snapshot questions cannot be deleted.',
+                    'message' => 'Published or commercial questions cannot be deleted.',
                 ],
             ];
         }

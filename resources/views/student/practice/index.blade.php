@@ -241,6 +241,7 @@
                                         'isAdmin' => $isAdmin,
                                         'typeLockReasons' => $typeLockReasons,
                                         'mergeStatesByTestId' => $mergeStatesByTestId,
+                                        'commerceByTestId' => $commerceByTestId ?? [],
                                         'position' => $loop->iteration,
                                         'slot' => 'featured',
                                     ])
@@ -309,6 +310,7 @@
                                                     'isAdmin' => $isAdmin,
                                                     'typeLockReasons' => $typeLockReasons,
                                                     'mergeStatesByTestId' => $mergeStatesByTestId,
+                                                    'commerceByTestId' => $commerceByTestId ?? [],
                                                     'position' => $loop->iteration,
                                                     'slot' => 'group',
                                                 ])
@@ -373,6 +375,7 @@
                 </div>
 
                 <div id="practiceSlotNotice" class="practice-modal-note" hidden></div>
+                <div id="practiceCompositionPreview" class="practice-modal-note practice-modal-note--info" hidden></div>
 
                 <div id="practiceReadinessBody" class="ds-modal__body mt-2 text-xs text-slate-600 leading-relaxed" style="text-align: left; margin-bottom: 0;">
                     Review your readiness before launching:
@@ -827,6 +830,34 @@
 
                 hideAjaxError();
 
+                const compositionEl = document.getElementById('practiceCompositionPreview');
+                if (compositionEl) {
+                    compositionEl.replaceChildren();
+                    compositionEl.hidden = true;
+                    const card = document.querySelector(`[data-library-card][data-test-id="${CSS.escape(String(testId))}"]`);
+                    if (card?.dataset.composition) {
+                        try {
+                            const comp = JSON.parse(card.dataset.composition);
+                            if (comp && Number(comp.total) > 0) {
+                                const summary = document.createElement('div');
+                                summary.className = 'font-medium text-slate-800';
+                                const poolText = comp.is_adaptive
+                                    ? `${comp.total}-question adaptive pool`
+                                    : `${comp.total} questions`;
+                                summary.textContent = `${poolText} · Easy ${comp.easy} · Medium ${comp.medium} · Hard ${comp.hard}`;
+                                compositionEl.appendChild(summary);
+                                if (Array.isArray(comp.domains) && comp.domains.length > 0) {
+                                    const domains = document.createElement('div');
+                                    domains.className = 'mt-1 text-slate-600';
+                                    domains.textContent = 'Top domains: ' + comp.domains.map((d) => `${d.label} (${d.count})`).join(' · ');
+                                    compositionEl.appendChild(domains);
+                                }
+                                compositionEl.hidden = false;
+                            }
+                        } catch (_) {}
+                    }
+                }
+
                 const scopes = options.scopes || {};
                 const supportsSections = Boolean(options.supports_section_practice && scopes.reading_writing && scopes.math);
                 const scopeOrder = supportsSections ? ['full', 'reading_writing', 'math'] : ['full'];
@@ -972,6 +1003,10 @@
                         } else if (scopeSectionArg && !inProgress && ((scopeSectionArg === 'math' && rwActive) || (scopeSectionArg === 'reading_writing' && mathActive))) {
                             const otherName = scopeSectionArg === 'math' ? 'Reading & Writing' : 'Math';
                             slotNotice.textContent = `Your in-progress ${otherName} attempt will stay saved so you can resume it anytime.`;
+                            slotNotice.classList.add('practice-modal-note--info');
+                            slotNotice.hidden = false;
+                        } else if (options.commerce && !options.commerce.unlimited && options.commerce.has_pass && !inProgress) {
+                            slotNotice.textContent = 'Starting this full test will use your 1 practice pass. Continuing the same attempt later is free.';
                             slotNotice.classList.add('practice-modal-note--info');
                             slotNotice.hidden = false;
                         } else {

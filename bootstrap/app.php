@@ -13,6 +13,10 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->prependToGroup('web', \App\Http\Middleware\GuestTrialSessionCookie::class);
+        $middleware->prependToPriorityList(
+            \Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests::class,
+            \App\Http\Middleware\HandleGuestAuthAccess::class,
+        );
         $middleware->alias([
             'verified' => \App\Http\Middleware\EnsureEmailIsVerified::class,
             'role' => \App\Http\Middleware\EnsureHasRole::class,
@@ -53,5 +57,6 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->command('public-trial:purge')->everyFiveMinutes()->withoutOverlapping(10);
         $schedule->command('pdf:prune-temp')->hourly()->withoutOverlapping(5);
         $schedule->command('blog-media:prune')->hourly()->withoutOverlapping(5);
+        $schedule->command('commerce:process')->everyMinute()->withoutOverlapping(5);
     })
     ->create();

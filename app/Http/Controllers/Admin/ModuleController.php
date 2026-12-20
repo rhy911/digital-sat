@@ -36,7 +36,7 @@ class ModuleController extends Controller
             if (auth()->user()->role === 'teacher' && $test->created_by !== auth()->id()) {
                 abort(403, 'Unauthorized. You do not own the parent test.');
             }
-            if ($test->version_number !== null) {
+            if ($test->hasImmutableContent()) {
                 return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
             }
             if ($test->status === 'archived') {
@@ -62,7 +62,7 @@ class ModuleController extends Controller
             }
 
             $test = $section->test;
-            if ($test && $test->version_number !== null) {
+            if ($test && $test->hasImmutableContent()) {
                 return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
             }
             if ($test && $test->status === 'archived') {
@@ -108,7 +108,7 @@ class ModuleController extends Controller
         $this->authorize('update', $module);
 
         $attachedTests = $this->testManagement->attachedTestsForModule($module);
-        if ($this->testManagement->hasPublishedSnapshotTest($attachedTests)) {
+        if ($this->testManagement->hasImmutableContent($attachedTests)) {
             return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
         }
         if ($this->testManagement->hasArchivedTest($attachedTests)) {
@@ -154,7 +154,7 @@ class ModuleController extends Controller
         $this->authorize('delete', $module);
 
         $attachedTests = $this->testManagement->attachedTestsForModule($module);
-        if ($this->testManagement->hasPublishedSnapshotTest($attachedTests)) {
+        if ($this->testManagement->hasImmutableContent($attachedTests)) {
             return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
         }
 
@@ -226,7 +226,7 @@ class ModuleController extends Controller
         $this->authorize('update', $module);
 
         $attachedTests = $this->testManagement->attachedTestsForModule($module);
-        if ($this->testManagement->hasPublishedSnapshotTest($attachedTests)) {
+        if ($this->testManagement->hasImmutableContent($attachedTests)) {
             return response()->json(['status' => 'error', 'message' => 'Published versions are immutable.'], 422);
         }
         if ($this->testManagement->hasArchivedTest($attachedTests)) {
@@ -276,7 +276,7 @@ class ModuleController extends Controller
         foreach ($modules as $module) {
             $this->authorize('update', $module);
             $attachedTests = $this->testManagement->attachedTestsForModule($module);
-            if ($this->testManagement->hasPublishedSnapshotTest($attachedTests)) {
+            if ($this->testManagement->hasImmutableContent($attachedTests)) {
                 return response()->json([
                     'status' => 'error',
                     'message' => "Module \"{$module->key}\" belongs to an immutable published version.",
@@ -335,7 +335,7 @@ class ModuleController extends Controller
 
         foreach ($modules as $module) {
             $attachedTests = $this->testManagement->attachedTestsForModule($module);
-            if ($this->testManagement->hasPublishedSnapshotTest($attachedTests)) {
+            if ($this->testManagement->hasImmutableContent($attachedTests)) {
                 $blocked[] = ['id' => $module->id, 'message' => "Module \"{$module->key}\" belongs to an immutable published version."];
                 continue;
             }

@@ -42,6 +42,18 @@
     $typeLockReason = $typeLockReasons[$test->id] ?? null;
     $uploadedAt = $isAdmin ? $test->libraryUploadedAt() : null;
     $titleDomId = "test-card-{$cardSlot}-{$test->id}-title";
+    $commerceEntry = ($commerceByTestId ?? [])[$test->id] ?? null;
+    $commercialOffer = $commerceEntry['offer'] ?? null;
+    $commercialState = $commerceEntry['state'] ?? null;
+    $commerceBadge = null;
+    if ($commercialOffer && $commercialState) {
+        $commerceBadge = match (true) {
+            $commercialOffer->is_free => ['label' => 'Free', 'class' => 'library-pill--category'],
+            $commercialState['unlimited'] => ['label' => 'Owned', 'class' => 'library-pill--category'],
+            $commercialState['has_pass'] => ['label' => '1 pass ready', 'class' => 'library-pill--featured'],
+            default => ['label' => 'Store', 'class' => 'library-pill--hidden'],
+        };
+    }
 @endphp
 <article
     class="index-card test-index-card {{ $inProgressAttempt ? 'is-in-progress' : '' }} {{ $isFeatured ? 'is-featured' : '' }} {{ $isHiddenFromPublic ? 'is-hidden-test' : '' }}"
@@ -52,6 +64,7 @@
     data-description="{{ $test->description ?? '' }}"
     data-test-type="{{ $test->test_type }}"
     data-category="{{ $category }}"
+    data-composition='@json(($testCompositions ?? [])[$test->id] ?? null)'
     data-is-featured="{{ $isFeatured ? '1' : '0' }}"
     data-is-public="{{ $test->is_public ? '1' : '0' }}"
     data-in-progress="{{ $inProgressAttempt ? '1' : '0' }}"
@@ -63,12 +76,15 @@
     @endif
     aria-labelledby="{{ $titleDomId }}"
     @if ($hideInInitialView) hidden @endif>
-    <div class="library-card-badges" @if (! $isFeatured && $category === '' && ! $isHiddenFromPublic) hidden @endif>
+    <div class="library-card-badges" @if (! $isFeatured && $category === '' && ! $isHiddenFromPublic && ! $commerceBadge) hidden @endif>
         @if ($isFeatured)
             <span class="library-pill library-pill--featured">Featured</span>
         @endif
         @if ($category !== '')
             <span class="library-pill library-pill--category">{{ $category }}</span>
+        @endif
+        @if ($commerceBadge)
+            <span class="library-pill {{ $commerceBadge['class'] }}">{{ $commerceBadge['label'] }}</span>
         @endif
         @if ($isHiddenFromPublic)
             <span class="library-pill library-pill--hidden">Hidden</span>
@@ -111,6 +127,10 @@
     </div>
 
     <div class="test-card-action">
+        @if ($commercialState && !$commercialState['unlimited'] && !$commercialState['has_pass'] && !$inProgressAttempt && !$requiresMerge)
+            @php($fromTokens = $isFullLengthTest ? min($commercialState['lifetime_tokens'], $commercialState['attempt_tokens']) : $commercialState['lifetime_tokens'])
+            <a href="{{ route('commerce.store') }}#offer-{{ $commercialOffer->id }}" class="library-btn-primary">Choose access · from {{ $fromTokens }} tokens</a>
+        @else
         <button type="button" class="library-btn-primary {{ $isRetake ? 'library-btn-primary--retake' : '' }}" data-test-id="{{ $test->id }}"
             @if ($inProgressAttempt?->attempt_type === 'section' && $inProgressAttempt->section_type) data-section-type="{{ $inProgressAttempt->section_type }}" @endif>
             @if ($inProgressAttempt)
@@ -125,6 +145,7 @@
                 Start practice
             @endif
         </button>
+        @endif
     </div>
 
     @if ($isAdmin)

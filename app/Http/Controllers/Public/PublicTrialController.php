@@ -53,24 +53,32 @@ class PublicTrialController extends Controller
                 ->filter(fn (UserTest $a) => ! $a->isGuestTrialExpired())
             : collect();
 
+        if (config('commerce.enabled')) {
+            $freeTests = \App\Models\CommerceOffer::where('is_free', true)->where('listed', true)->with('test.family.currentPublishedTest')->get()
+                ->map(fn ($offer) => $offer->liveTest())->filter();
+
+            return view('commerce.trial', ['freeTests' => $freeTests, 'attempts' => $attempts]);
+        }
+
         return view('public.try', ['options' => $this->options(), 'attempts' => $attempts]);
     }
 
     public function start(Request $request, AttemptController $attempts, TestStructureService $structures): RedirectResponse
     {
         $data = $request->validate([
-            'experience' => ['required', 'in:module,full'],
+            'experience' => [config('commerce.enabled') ? 'nullable' : 'required', 'in:module,full'],
+            'test_ulid' => [config('commerce.enabled') ? 'required' : 'nullable', 'string'],
             'section' => ['nullable', 'in:reading_writing,math'],
             'mode' => ['nullable', 'in:continue,fresh'],
             'confirm_fresh' => ['nullable', 'boolean'],
         ]);
         $section = $data['section'] ?? null;
-        if ($data['experience'] === 'module' && ! $section) {
+        if (($data['experience'] ?? null) === 'module' && ! $section) {
             throw ValidationException::withMessages(['section' => 'Choose Reading and Writing or Math.']);
         }
 
-        $key = $data['experience'] === 'full' ? 'full' : $section;
-        $ulid = config("public_trial.tests.{$key}");
+        $key = ($data['experience'] ?? null) === 'full' ? 'full' : $section;
+        $ulid = config('commerce.enabled') ? $data['test_ulid'] : config("public_trial.tests.{$key}");
         $test = $ulid ? Test::where('ulid', $ulid)->first() : null;
         if ($test && $test->family && $test->family->is_published && $test->family->currentPublishedTest) {
             $test = $test->family->currentPublishedTest;

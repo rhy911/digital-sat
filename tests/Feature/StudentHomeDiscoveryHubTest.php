@@ -404,7 +404,9 @@ class StudentHomeDiscoveryHubTest extends TestCase
 
     public function test_student_navigation_has_labeled_groups_and_student_rail(): void
     {
-        $student = User::factory()->student()->create();
+        config(['commerce.enabled' => true]);
+
+        $student = User::factory()->student()->create(['token_balance' => 12]);
 
         $response = $this->actingAs($student)->get('/home');
         $response->assertOk();
@@ -414,7 +416,17 @@ class StudentHomeDiscoveryHubTest extends TestCase
             ->assertSee('Progress')
             ->assertSee('Community')
             ->assertSee('Test Library')
-            ->assertSee('Classes');
+            ->assertSee('Practice Drills')
+            ->assertSee('Classes')
+            ->assertSee('Scores')
+            ->assertSee('Error Log')
+            ->assertSee('Blog')
+            ->assertSee('Forum')
+            ->assertSee('Store')
+            ->assertSee('Wallet &amp; purchases', false)
+            ->assertDontSee('<div class="rail-group__title">Home</div>', false)
+            ->assertDontSee('title="Assignments"', false)
+            ->assertDontSee('title="Wallet and purchases"', false);
     }
 
     public function test_weekly_activity_boundary_handling_and_more_than_ten_completions(): void
@@ -689,5 +701,31 @@ class StudentHomeDiscoveryHubTest extends TestCase
         // Headline open count remains accurate (5 total open assignments)
         $focus = $response->viewData('assignmentFocus');
         $this->assertSame(5, $focus['open']);
+    }
+
+    public function test_home_displays_30_day_heatmap_and_consecutive_streak(): void
+    {
+        $student = User::factory()->student()->create();
+        $test = $this->createFullTest();
+        $nowVn = now('Asia/Ho_Chi_Minh');
+
+        foreach ([$nowVn, $nowVn->copy()->subDay()] as $completedAt) {
+            UserTest::create([
+                'user_id' => $student->id,
+                'test_id' => $test->id,
+                'status' => 'completed',
+                'attempt_type' => 'full',
+                'total_score' => 1280,
+                'score_reading_writing' => 640,
+                'score_math' => 640,
+                'completed_at' => $completedAt,
+            ]);
+        }
+
+        $this->actingAs($student)->get('/home')
+            ->assertOk()
+            ->assertSee('2-day streak')
+            ->assertSee('Last 30 days')
+            ->assertSee('2 active days');
     }
 }

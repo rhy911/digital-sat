@@ -60,13 +60,13 @@ class Section extends Model
         }
         return $query->where(function ($q) use ($user) {
             $q->where('created_by', $user->id)
-              ->orWhere('is_public', true)
-              ->orWhereHas('test', function ($t) use ($user) {
-                  $t->where('created_by', $user->id)
-                    ->orWhere('is_public', true)
-                    ->orWhereHas('shares', fn ($shares) => $shares->where('user_id', $user->id))
-                    ->orWhereHas('family.draftTest', fn ($draft) => $draft->where('created_by', $user->id)->orWhereHas('shares', fn ($s) => $s->where('user_id', $user->id)));
-              });
+              ->orWhere(function ($public) {
+                  $public->where('is_public', true);
+                  if (config('commerce.enabled')) {
+                      $public->whereNotIn('sections.test_id', CommerceOffer::paidTestIds());
+                  }
+              })
+              ->orWhereHas('test', fn ($test) => $test->whereIn('tests.id', Test::visibleTo($user)->select('tests.id')));
         });
     }
 

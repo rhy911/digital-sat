@@ -10,27 +10,85 @@
                 </div>
                 <p class="public-note">Start without an account &middot; Timed practice requires 900 &times; 500 screen &middot; Demo, module, or full test</p>
             </div>
-            <figure class="public-device-wrap">
-                <div class="public-device" aria-label="Sample Reading and Writing test interface">
-                    <div class="public-device__bar"><span>Reading and Writing</span><span>Module 1 <i>31:48</i></span></div>
-                    <div class="public-device__body">
-                        <div class="public-device__passage" aria-hidden="true">
+            <figure class="public-device-wrap" x-data="{
+                tab: 'rw',
+                selected: { rw: null, math: null },
+                marked: { rw: false, math: false },
+                questions: {
+                    rw: {
+                        correct: 'A',
+                        explanation: 'Choice A is correct: the highlighted sentence presents the central empirical finding that the following sentence interprets.',
+                        choices: [
+                            { key: 'A', text: 'It introduces the empirical finding that the rest of the text contextualizes.' },
+                            { key: 'B', text: 'It questions the reliability of the municipal zoning records examined.' },
+                            { key: 'C', text: 'It defines a transit metric introduced in the opening sentence.' },
+                            { key: 'D', text: 'It provides an exception to the general trend observed by the researchers.' }
+                        ]
+                    },
+                    math: {
+                        correct: 'B',
+                        explanation: 'Choice B is correct: 30 notebooks cost 30 × 8 = 240 dollars, leaving 240 dollars for packets (240 ÷ 12 = 20).',
+                        choices: [
+                            { key: 'A', text: '15 practice packets' },
+                            { key: 'B', text: '20 practice packets' },
+                            { key: 'C', text: '24 practice packets' },
+                            { key: 'D', text: '30 practice packets' }
+                        ]
+                    }
+                },
+                pick(choice) { this.selected[this.tab] = choice; },
+                toggleMark() { this.marked[this.tab] = !this.marked[this.tab]; }
+            }">
+                <div class="public-device" aria-label="Interactive Digital SAT sample interface">
+                    <div class="public-device__bar">
+                        <div class="public-device__tabs" role="tablist" aria-label="Sample section">
+                            <button id="hero-tab-rw" type="button" role="tab" class="public-device__tab" aria-controls="hero-sample-panel" :aria-selected="(tab === 'rw').toString()" :tabindex="tab === 'rw' ? 0 : -1" @click="tab = 'rw'" @keydown.arrow-right.prevent="tab = 'math'; $nextTick(() => $refs.mathTab.focus())" @keydown.arrow-left.prevent="tab = 'math'; $nextTick(() => $refs.mathTab.focus())" x-ref="rwTab">Reading and Writing</button>
+                            <button id="hero-tab-math" type="button" role="tab" class="public-device__tab" aria-controls="hero-sample-panel" :aria-selected="(tab === 'math').toString()" :tabindex="tab === 'math' ? 0 : -1" @click="tab = 'math'" @keydown.arrow-right.prevent="tab = 'rw'; $nextTick(() => $refs.rwTab.focus())" @keydown.arrow-left.prevent="tab = 'rw'; $nextTick(() => $refs.rwTab.focus())" x-ref="mathTab">Math</button>
+                        </div>
+                        <span class="public-device__timer">Module 1 <i x-text="tab === 'rw' ? '31:48' : '34:12'">31:48</i></span>
+                    </div>
+                    <div id="hero-sample-panel" class="public-device__body" role="tabpanel" :aria-labelledby="tab === 'rw' ? 'hero-tab-rw' : 'hero-tab-math'">
+                        <div class="public-device__passage" x-show="tab === 'rw'">
                             <span class="public-tool">Highlights &amp; Notes</span>
                             <h2>Migration Patterns in Urban Transit</h2>
                             <p>Researchers compared weekday rail usage against revised municipal zoning data. <mark>Commute density shifted most sharply near mixed-use commercial corridors where residential development expanded alongside rapid transit.</mark> This finding suggests that integrating housing with transit infrastructure directly reduces single-occupancy vehicle travel in metropolitan centers.</p>
                         </div>
-                        <div class="public-device__question" aria-hidden="true">
-                            <div class="public-device__meta"><span>Question 14</span><span>Mark for Review</span></div>
-                            <p>Which choice best describes the function of the highlighted sentence in the overall structure of the text?</p>
-                            <div class="public-answer is-selected"><b>A</b><span>It introduces the empirical finding that the rest of the text contextualizes.</span></div>
-                            <div class="public-answer"><b>B</b><span>It questions the reliability of the municipal zoning records examined.</span></div>
-                            <div class="public-answer"><b>C</b><span>It defines a transit metric introduced in the opening sentence.</span></div>
-                            <div class="public-answer"><b>D</b><span>It provides an exception to the general trend observed by the researchers.</span></div>
+                        <div class="public-device__passage" x-show="tab === 'math'" x-cloak>
+                            <span class="public-tool">Built-in Calculator Ready</span>
+                            <h2>Word Problem &middot; Linear Equations</h2>
+                            <p>Use the sample budget constraint to solve for the remaining quantity. In the full workspace, Desmos graphing and the SAT reference sheet stay one click away.</p>
+                            <div class="public-device__math-note">12p + 8n = 480 &nbsp;&middot;&nbsp; n = 30</div>
+                        </div>
+                        <div class="public-device__question">
+                            <div class="public-device__meta">
+                                <span x-text="tab === 'rw' ? 'Question 14' : 'Question 8'">Question 14</span>
+                                <button type="button" class="public-device__mark" :class="{ 'is-marked': marked[tab] }" :aria-pressed="marked[tab].toString()" @click="toggleMark()">
+                                    <span x-text="marked[tab] ? 'Marked for Review' : 'Mark for Review'">Mark for Review</span>
+                                </button>
+                            </div>
+                            <p x-show="tab === 'rw'">Which choice best describes the function of the highlighted sentence in the overall structure of the text?</p>
+                            <p x-show="tab === 'math'" x-cloak>A tutoring center budgets 480 dollars for printed practice packets and graph notebooks. Each packet costs 12 dollars and each notebook costs 8 dollars. If the center buys 30 notebooks, how many practice packets can it buy?</p>
+                            <div class="public-device__choices">
+                                <template x-for="choice in questions[tab].choices" :key="tab + '-' + choice.key">
+                                    <button type="button" class="public-answer" :aria-pressed="(selected[tab] === choice.key).toString()" :class="{
+                                        'is-correct': selected[tab] && choice.key === questions[tab].correct,
+                                        'is-incorrect': selected[tab] === choice.key && choice.key !== questions[tab].correct
+                                    }" @click="pick(choice.key)"><b x-text="choice.key"></b><span x-text="choice.text"></span></button>
+                                </template>
+                            </div>
+                            <div class="public-device__feedback" x-show="selected[tab]" x-cloak role="status" aria-live="polite">
+                                <strong x-text="selected[tab] === questions[tab].correct ? 'Correct' : 'Not quite'"></strong>
+                                <span x-text="questions[tab].explanation"></span>
+                            </div>
                         </div>
                     </div>
-                    <div class="public-device__footer"><span>Question review</span><span>Highlights &amp; Notes</span><span aria-hidden="true">Next question</span></div>
+                    <div class="public-device__footer">
+                        <span>Question review</span>
+                        <span x-text="tab === 'rw' ? 'Highlights & Notes' : 'Reference & Calculator'">Highlights &amp; Notes</span>
+                        <a href="{{ route('public-trial.index') }}" class="public-device__demo-link">Try 12 more in the live demo &rarr;</a>
+                    </div>
                 </div>
-                <figcaption>Sample interface. Shown for illustration.</figcaption>
+                <figcaption>Interactive sample. Shown for illustration.</figcaption>
             </figure>
         </div>
     </section>

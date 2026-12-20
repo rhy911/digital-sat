@@ -748,6 +748,47 @@ class PublicTrialTest extends TestCase
         $this->assertSame('in_progress', $attempt->fresh()->status);
     }
 
+    public function test_landing_interactive_hero_sample_and_public_classes_page_render_cleanly(): void
+    {
+        $this->withoutVite();
+
+        $this->get(route('landing'))
+            ->assertOk()
+            ->assertSee('Interactive sample. Shown for illustration.')
+            ->assertSee('Reading and Writing')
+            ->assertSee('Math')
+            ->assertSee('Mark for Review')
+            ->assertSee(route('public.classes'), false)
+            ->assertDontSee('Practice store');
+
+        config([
+            'commerce.support.zalo' => null,
+            'commerce.support.facebook' => null,
+            'commerce.support.phone' => null,
+            'commerce.support.email' => null,
+        ]);
+
+        $this->get(route('public.classes'))
+            ->assertOk()
+            ->assertSee('SAT Foundation')
+            ->assertSee('SAT Intensive')
+            ->assertSee('1-on-1 Tutoring')
+            ->assertSee('Center direct contact channels are being updated.');
+
+        config([
+            'commerce.support.zalo' => '0901234567',
+            'commerce.support.facebook' => 'dfetsat',
+            'commerce.support.phone' => '+84 901 234 567',
+            'commerce.support.email' => 'hello@dfetsat.example',
+        ]);
+
+        $this->get(route('public.classes'))
+            ->assertOk()
+            ->assertSee('https://zalo.me/0901234567', false)
+            ->assertSee('https://facebook.com/dfetsat', false)
+            ->assertSee('mailto:hello@dfetsat.example', false);
+    }
+
     /** @return array{0: SatTest, 1: Module, 2: Question} */
     private function moduleTest(string $title, string $sectionType = Section::TYPE_RW): array
     {

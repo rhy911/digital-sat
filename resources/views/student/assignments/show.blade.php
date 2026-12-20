@@ -35,7 +35,7 @@
     }">
         <!-- COLUMN 1: ICON RAIL -->
         <x-shell.icon-rail :logo-href="route('home')" :avatar-label="$userInitials"
-            :items="\App\Support\NavRail::student('assignments')" />
+            :items="\App\Support\NavRail::student('classes')" />
 
         @php
             $itemsData = $assignments->map(function ($a) use ($assignment) {
@@ -99,7 +99,14 @@
                 ['value' => 'completed', 'label' => 'Completed', 'count' => $filterCounts['completed']],
                 ['value' => 'closed', 'label' => 'Closed', 'count' => $filterCounts['closed']],
             ]"
-            :items="$itemsData->all()" />
+            :items="$itemsData->all()">
+            <x-slot:topNav>
+                <nav class="classroom-view-tabs classroom-view-tabs--sidebar" aria-label="Classroom sections">
+                    <a href="{{ route('student.classes.index') }}" class="classroom-view-tab">{{ __('classroom.my_classes') }}</a>
+                    <a href="{{ route('student.assignments.index') }}" class="classroom-view-tab is-active" aria-current="page">Assignments</a>
+                </nav>
+            </x-slot:topNav>
+        </x-shell.sidebar-list>
 
         <!-- COLUMN 3: LEDGER PANE -->
         <main class="ledger-pane no-corkboard" id="main-content">
@@ -107,6 +114,11 @@
 
             <!-- MAIN LEDGER COLUMN -->
             <div class="binder-panel">
+                <nav class="classroom-view-tabs sm:hidden mb-4" aria-label="Classroom sections">
+                    <a href="{{ route('student.classes.index') }}" class="classroom-view-tab">{{ __('classroom.my_classes') }}</a>
+                    <a href="{{ route('student.assignments.index') }}" class="classroom-view-tab is-active" aria-current="page">Assignments</a>
+                </nav>
+
                 @if ($assignment)
                     @php
                         $attempts = $assignment->attempts;

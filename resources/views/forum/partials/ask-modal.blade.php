@@ -6,13 +6,21 @@
 
 @php
     $askModalHasErrors = $errors->storeThread->any();
+    $askPrefillOpen = !empty($askPrefill['open']);
+    $askInitialCategory = old('category', $activeCategory ?? '');
+    $askInitialTitle = old('title', $askPrefill['title'] ?? '');
+    $askInitialBody = old('body', $askPrefill['body'] ?? '');
 @endphp
 
 <x-ui.modal id="modal-ask-question" title="Ask a Question" maxWidth="xl">
-    <div @if ($askModalHasErrors)
+    <div @if ($askModalHasErrors || $askPrefillOpen)
         x-init="$nextTick(() => {
             $dispatch('open-modal', 'modal-ask-question');
-            $nextTick(() => document.querySelector('#modal-ask-question [aria-invalid=true]')?.focus());
+            @if ($askModalHasErrors)
+                $nextTick(() => document.querySelector('#modal-ask-question [aria-invalid=true]')?.focus());
+            @else
+                $nextTick(() => document.querySelector('#ask-modal-body')?.focus());
+            @endif
         })"
     @endif>
         <form method="POST" action="{{ route('forum.store') }}" class="community-form">
@@ -22,7 +30,7 @@
                 <label for="ask-modal-title" class="community-label">Question title</label>
                 <input id="ask-modal-title" type="text" name="title" maxlength="150" required autocomplete="off"
                     placeholder="e.g., How do I spot quadratic vertex traps without expanding?"
-                    value="{{ $askModalHasErrors ? old('title') : '' }}"
+                    value="{{ $askInitialTitle }}"
                     class="community-input"
                     aria-describedby="ask-modal-title-hint{{ $errors->storeThread->has('title') ? ' ask-modal-title-error' : '' }}"
                     @if ($errors->storeThread->has('title')) aria-invalid="true" @endif>
@@ -37,7 +45,7 @@
                 <select id="ask-modal-category" name="category" required class="community-select community-select--full"
                     @if ($errors->storeThread->has('category')) aria-invalid="true" aria-describedby="ask-modal-category-error" @endif>
                     @foreach ($categories as $category)
-                        <option value="{{ $category }}" @selected(($askModalHasErrors ? old('category', $activeCategory ?? '') : ($activeCategory ?? '')) === $category)>{{ $category }}</option>
+                        <option value="{{ $category }}" @selected($askInitialCategory === $category)>{{ $category }}</option>
                     @endforeach
                 </select>
                 @error('category', 'storeThread')
@@ -51,7 +59,7 @@
                     placeholder="Share what you tried so far and where you got stuck."
                     class="community-textarea"
                     aria-describedby="ask-modal-body-hint{{ $errors->storeThread->has('body') ? ' ask-modal-body-error' : '' }}"
-                    @if ($errors->storeThread->has('body')) aria-invalid="true" @endif>{{ $askModalHasErrors ? old('body') : '' }}</textarea>
+                    @if ($errors->storeThread->has('body')) aria-invalid="true" @endif>{{ $askInitialBody }}</textarea>
                 <p id="ask-modal-body-hint" class="community-hint">Supports Markdown and math like <code>$x^2 + 6x + 9$</code>.</p>
                 @error('body', 'storeThread')
                     <p id="ask-modal-body-error" class="community-error">{{ $message }}</p>

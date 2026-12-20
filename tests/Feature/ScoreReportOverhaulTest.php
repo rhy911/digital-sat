@@ -1178,5 +1178,180 @@ class ScoreReportOverhaulTest extends TestCase
         $this->assertStringStartsWith('%PDF-', $pdfResponse->getContent());
         $this->assertStringContainsString('PlusJakartaSans', $pdfResponse->getContent());
     }
+
+    public function test_student_note_choice_rationales_safe_forum_url_and_error_log(): void
+    {
+        $teacher = User::factory()->teacher()->create();
+        $student = User::factory()->student()->create();
+        $otherStudent = User::factory()->student()->create();
+
+        [$test, $attempt] = $this->createCompletedAttempt($student, 'Algebra Drill Mock');
+        $test->update(['created_by' => $teacher->id]);
+
+        $section = Section::create([
+            'test_id' => $test->id,
+            'name' => 'Math',
+            'type' => 'math',
+            'order' => 1,
+            'created_by' => $teacher->id,
+        ]);
+        $module = Module::create([
+            'section_id' => $section->id,
+            'module_number' => 1,
+            'difficulty_level' => 'standard',
+            'duration_minutes' => 35,
+            'total_questions' => 1,
+            'order' => 1,
+            'created_by' => $teacher->id,
+        ]);
+        $module->sections()->syncWithoutDetaching([$section->id]);
+
+        $secretStem = 'Confidential paid math stem XYZ 9981';
+        $question = Question::create([
+            'stem' => $secretStem,
+            'question_type' => 'multiple_choice',
+            'difficulty' => 'hard',
+            'section_type' => 'math',
+            'skill_domain' => 'algebra',
+            'is_complete' => true,
+            'created_by' => $teacher->id,
+        ]);
+        \App\Models\QuestionExplanation::create([
+            'question_id' => $question->id,
+            'explanation' => 'Solve directly.',
+            'rationale_a' => 'A isolates x correctly.',
+            'rationale_b' => 'B drops the negative sign.',
+        ]);
+        AnswerChoice::create(['question_id' => $question->id, 'label' => 'A', 'content' => '5', 'is_correct' => true, 'order' => 1]);
+        AnswerChoice::create(['question_id' => $question->id, 'label' => 'B', 'content' => '-5', 'is_correct' => false, 'order' => 2]);
+        $module->questions()->attach($question->id, ['position' => 1]);
+
+        $answer = UserTestAnswer::create([
+            'user_test_id' => $attempt->id,
+            'module_id' => $module->id,
+            'question_id' => $question->id,
+            'selected_answer' => 'B',
+            'is_correct' => false,
+            'time_spent' => 50,
+        ]);
+
+        $reportData = app(ScoreReportService::class)->buildReportData($attempt->fresh([
+            'test', 'user', 'userAnswers.module', 'userAnswers.question.answerChoices', 'userAnswers.question.explanation', 'userAnswers.review',
+        ]));
+        $row = $reportData['questionDataMap'][$answer->id] ?? null;
+        $this->assertNotNull($row);
+        $this->assertStringContainsString('A isolates x correctly.', $row['choice_rationales']['A'] ?? '');
+        $this->assertStringContainsString('B drops the negative sign.', $row['choice_rationales']['B'] ?? '');
+        $this->assertStringContainsString('new=1', $row['forum_discuss_url']);
+        $this->assertStringContainsString('category=Math', $row['forum_discuss_url']);
+        $this->assertStringNotContainsString($secretStem, urldecode($row['forum_discuss_url']));
+
+        $reviewUrl = route('student.scores.answers.review', [$attempt, $answer]);
+        $this->actingAs($student)->patchJson($reviewUrl, [
+            'student_note' => 'Double-check negative sign when distributing.',
+        ])->assertOk()->assertJsonPath('student_note', 'Double-check negative sign when distributing.');
+
+        $this->actingAs($student)->patchJson($reviewUrl, [
+            'error_type' => 'careless',
+        ])->assertOk()
+            ->assertJsonPath('student_error_type', 'careless')
+            ->assertJsonPath('effective_error_type', 'careless')
+            ->assertJsonPath('student_note', 'Double-check negative sign when distributing.');
+
+        $admin = User::factory()->create(['role' => 'admin', 'email_verified_at' => now()]);
+        $this->actingAs($admin)->patchJson($reviewUrl, [
+            'error_type' => 'time_pressure',
+            'student_note' => 'Reviewer overwrite attempt',
+        ])->assertOk()
+            ->assertJsonPath('teacher_error_type', 'time_pressure')
+            ->assertJsonPath('effective_error_type', 'time_pressure')
+            ->assertJsonPath('student_note', 'Double-check negative sign when distributing.');
+
+        $this->actingAs($admin)->patchJson($reviewUrl, [
+            'student_note' => 'Reviewer omit error_type should not clear override',
+        ])->assertOk()
+            ->assertJsonPath('teacher_error_type', 'time_pressure')
+            ->assertJsonPath('student_note', 'Double-check negative sign when distributing.');
+
+        $snapshotQuestion = Question::create([
+            'stem' => 'Original geometry stem.',
+            'question_type' => 'multiple_choice',
+            'difficulty' => 'medium',
+            'section_type' => 'math',
+            'skill_domain' => 'geometry_and_trigonometry',
+            'is_complete' => true,
+            'created_by' => $teacher->id,
+        ]);
+        $module->questions()->attach($snapshotQuestion->id, ['position' => 2]);
+        UserTestAnswer::create([
+            'user_test_id' => $attempt->id,
+            'module_id' => $module->id,
+            'question_id' => $snapshotQuestion->id,
+            'selected_answer' => null,
+            'is_correct' => false,
+            'time_spent' => 0,
+            'question_snapshot' => [
+                'section_type' => 'math',
+                'skill_domain' => 'geometry_and_trigonometry',
+                'module_position' => 2,
+                'difficulty' => 'medium',
+            ],
+        ]);
+        $snapshotQuestion->update(['skill_domain' => 'problem_solving_and_data_analysis']);
+
+        $nullDomainQuestion = Question::create([
+            'stem' => 'Fallback domain stem.',
+            'question_type' => 'multiple_choice',
+            'difficulty' => 'easy',
+            'section_type' => 'math',
+            'skill_domain' => 'algebra',
+            'is_complete' => true,
+            'created_by' => $teacher->id,
+        ]);
+        $module->questions()->attach($nullDomainQuestion->id, ['position' => 3]);
+        UserTestAnswer::create([
+            'user_test_id' => $attempt->id,
+            'module_id' => $module->id,
+            'question_id' => $nullDomainQuestion->id,
+            'selected_answer' => 'B',
+            'is_correct' => false,
+            'time_spent' => 10,
+            'question_snapshot' => [
+                'section_type' => null,
+                'skill_domain' => null,
+            ],
+        ]);
+
+        $this->actingAs($student)->get(route('student.error-log', [
+            'section' => 'math',
+            'error_type' => 'time_pressure',
+            'q' => 'negative sign',
+        ]))->assertOk()
+            ->assertSee('Algebra Drill Mock')
+            ->assertSee('Question 1')
+            ->assertDontSee('>Null<', false)
+            ->assertSee('Double-check negative sign when distributing.');
+
+        $this->actingAs($student)->get(route('student.error-log', [
+            'error_type' => 'omitted',
+            'domain' => 'geometry_and_trigonometry',
+        ]))->assertOk()
+            ->assertSee('Question 2')
+            ->assertSee('Omitted');
+
+        $this->actingAs($student)->get(route('student.error-log', [
+            'error_type' => 'unclassified',
+        ]))->assertOk()
+            ->assertDontSee('Question 2');
+
+        $this->actingAs($student)->get(route('student.error-log', [
+            'domain' => 'problem_solving_and_data_analysis',
+        ]))->assertOk()
+            ->assertDontSee('Question 2');
+
+        $this->actingAs($otherStudent)->get(route('student.error-log'))
+            ->assertOk()
+            ->assertDontSee('Algebra Drill Mock');
+    }
 }
 

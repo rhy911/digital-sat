@@ -72,6 +72,11 @@ class ForumController extends Controller
             'sort' => $sort,
             'categoryCounts' => $categoryCounts,
             'totalThreadsCount' => $totalThreadsCount,
+            'askPrefill' => [
+                'open' => $request->boolean('new'),
+                'title' => \Illuminate\Support\Str::limit(trim((string) $request->query('title', '')), 150, ''),
+                'body' => \Illuminate\Support\Str::limit(trim((string) $request->query('body', '')), 1000, ''),
+            ],
         ]);
     }
 

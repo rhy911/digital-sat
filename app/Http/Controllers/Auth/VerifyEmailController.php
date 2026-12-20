@@ -53,12 +53,14 @@ class VerifyEmailController extends Controller
                 return view('auth.email-verified', [
                     'continueUrl' => $user->role === 'teacher' && ! $user->isApprovedTeacher()
                         ? route('dashboard')
-                        : route('student.scores.show', ['userTest' => $trialUlid]),
+                        : $request->session()->pull('url.intended', route('student.scores.show', ['userTest' => $trialUlid])),
                 ]);
             }
 
             return view('auth.email-verified', [
-                'continueUrl' => route('dashboard'),
+                'continueUrl' => $user->role === 'teacher' && ! $user->isApprovedTeacher()
+                    ? route('dashboard')
+                    : $request->session()->pull('url.intended', route('dashboard')),
             ]);
         } catch (\Exception $e) {
             Log::error('Email verification error (Web)', [

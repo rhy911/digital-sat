@@ -263,7 +263,7 @@ class TestManagementService
 
         if ($destination) {
             $destTest = $destination->test;
-            if ($destTest && $destTest->version_number !== null) {
+            if ($destTest && $destTest->hasImmutableContent()) {
                 throw ValidationException::withMessages(['destination_test_id' => 'Published versions are immutable.']);
             }
 
@@ -344,7 +344,7 @@ class TestManagementService
 
     public function copySection(Section $source, Test $destination, ?int $userId = null): Section
     {
-        if ($destination->version_number !== null) {
+        if ($destination->hasImmutableContent()) {
             throw ValidationException::withMessages(['destination_test_id' => 'Published versions are immutable.']);
         }
 
@@ -406,13 +406,19 @@ class TestManagementService
     }
 
     /**
-     * @param  Module|\Illuminate\Support\Collection<int, Test>  $target
+     * @param  Module|Question|\Illuminate\Support\Collection<int, Test>  $target
      */
-    public function hasPublishedSnapshotTest(Module|\Illuminate\Support\Collection $target): bool
+    public function hasImmutableContent(Module|Question|\Illuminate\Support\Collection $target): bool
     {
+        if ($target instanceof Question) {
+            $target->loadMissing('modules.section.test', 'modules.sections.test');
+
+            return $target->is_snapshot || $target->modules->contains(fn (Module $module): bool => $this->hasImmutableContent($module));
+        }
+
         $tests = $target instanceof Module ? $this->attachedTestsForModule($target) : $target;
 
-        return $tests->contains(fn (Test $test): bool => $test->version_number !== null);
+        return $tests->contains(fn (Test $test): bool => $test->hasImmutableContent());
     }
 
     /**
@@ -1149,6 +1155,9 @@ class TestManagementService
         $section = Section::with(['test', 'modules.questions'])->findOrFail($id);
         $test = $section->test;
 
+        if ($test?->hasImmutableContent()) {
+            throw ValidationException::withMessages(['section' => 'Published or commercial test content cannot be deleted.']);
+        }
         if ($test && DB::table('user_tests')->where('test_id', $test->id)->exists()) {
             throw ValidationException::withMessages(['section' => 'Cannot delete section of a test with existing student attempts.']);
         }
@@ -1187,6 +1196,9 @@ class TestManagementService
         $attachedTests = $this->attachedTestsForModule($module);
         $testIds = $attachedTests->pluck('id')->all();
 
+        if ($this->hasImmutableContent($attachedTests)) {
+            throw ValidationException::withMessages(['module' => 'Published or commercial test content cannot be deleted.']);
+        }
         if ($testIds !== [] && DB::table('user_tests')->whereIn('test_id', $testIds)->exists()) {
             throw ValidationException::withMessages(['module' => 'Cannot delete module of a test with existing student attempts.']);
         }

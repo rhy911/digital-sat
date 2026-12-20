@@ -568,7 +568,7 @@ class AttemptEngine
     // Answer Grading & Persistence
     // ==========================================
 
-    protected function checkAnswer(Question $question, mixed $userAnswer): bool
+    public function checkAnswer(Question $question, mixed $userAnswer): bool
     {
         $type = (string) $question->question_type;
         if ($type === 'multiple_choice') {

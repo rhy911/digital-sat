@@ -717,6 +717,12 @@ class RecycleBinService
         $skippedReasons = [];
 
         foreach ($candidates as $test) {
+            if (\App\Models\CommerceOffer::protects($test)) {
+                $skipped++;
+                $skippedReasons[] = ['test_id' => $test->id, 'title' => $test->title, 'version' => $test->version_number, 'reason' => 'Retained for commerce access.'];
+
+                continue;
+            }
             if (in_array($test->ulid, $protectedTrialUlids, true)) {
                 $skipped++;
                 $skippedReasons[] = [
@@ -797,6 +803,11 @@ class RecycleBinService
                 DB::transaction(function () use ($test, &$deleted, &$skipped, $protectedTrialUlids) {
                     $lockedTest = Test::where('id', $test->id)->lockForUpdate()->first();
                     if (! $lockedTest || ! $lockedTest->superseded_at) {
+                        return;
+                    }
+                    if (\App\Models\CommerceOffer::protects($lockedTest)) {
+                        $skipped++;
+
                         return;
                     }
 

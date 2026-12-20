@@ -17,8 +17,29 @@ use App\Http\Controllers\Engine\SubmissionController;
 use App\Http\Controllers\Admin\MediaController;
 use Illuminate\Support\Facades\Route;
 
+Route::get('/store', [\App\Http\Controllers\CommerceController::class, 'index'])->name('commerce.store');
+Route::get('/checkout', [\App\Http\Controllers\CommerceController::class, 'checkout'])
+    ->middleware([\App\Http\Middleware\HandleGuestAuthAccess::class, 'auth', 'verified'])->name('commerce.checkout');
+Route::middleware(['auth', 'verified'])->group(function (): void {
+    Route::get('/wallet', [\App\Http\Controllers\CommerceController::class, 'wallet'])->name('commerce.wallet');
+    Route::post('/checkout', [\App\Http\Controllers\CommerceController::class, 'purchase'])->middleware('throttle:20,1,commerce-checkout')->name('commerce.purchase');
+    Route::get('/orders/{order:ulid}', [\App\Http\Controllers\CommerceController::class, 'order'])->name('commerce.orders.show');
+    Route::post('/orders/{order:ulid}/check', [\App\Http\Controllers\CommerceController::class, 'checkOrder'])->middleware('throttle:6,1,commerce-check')->name('commerce.orders.check');
+    Route::post('/tutor-requests', [\App\Http\Controllers\CommerceController::class, 'tutor'])->middleware('throttle:3,10,tutor-request')->name('commerce.tutor');
+});
+Route::middleware(['auth', 'verified', 'role:admin'])->prefix('admin/commerce')->group(function (): void {
+    Route::get('/', [\App\Http\Controllers\CommerceController::class, 'admin'])->name('commerce.admin');
+    Route::post('/offers', [\App\Http\Controllers\CommerceController::class, 'saveOffer'])->name('commerce.offers.save');
+    Route::put('/plans/{plan}', [\App\Http\Controllers\CommerceController::class, 'savePlan'])->name('commerce.plans.save');
+    Route::post('/releases', [\App\Http\Controllers\CommerceController::class, 'saveRelease'])->name('commerce.releases.save');
+    Route::post('/adjustments', [\App\Http\Controllers\CommerceController::class, 'adjust'])->name('commerce.adjust');
+    Route::post('/orders/{order:ulid}/resolve', [\App\Http\Controllers\CommerceController::class, 'resolve'])->name('commerce.orders.resolve');
+    Route::patch('/tutors/{id}', [\App\Http\Controllers\CommerceController::class, 'updateTutor'])->name('commerce.tutors.update');
+});
+
 // Public routes
 Route::get('/', LandingController::class)->name('landing');
+Route::view('/classes', 'public.classes')->name('public.classes');
 Route::get('/try', [PublicTrialController::class, 'index'])->name('public-trial.index');
 Route::get('/try/expired', [PublicTrialController::class, 'expired'])->name('public-trial.expired');
 Route::get('/try/screen-size', [PublicTrialController::class, 'screenSize'])->name('public-trial.screen-size');
@@ -125,11 +146,18 @@ Route::middleware(['auth', 'verified'])->prefix('student')->group(function () {
     Route::patch('/home/guide', \App\Http\Controllers\Student\HomeGuideController::class)->middleware('role:student')->name('student.home.guide');
 
     Route::get('/practice', [\App\Http\Controllers\Student\PracticeController::class, 'index'])->name('home.practice');
+    Route::get('/drills', [\App\Http\Controllers\Student\DrillController::class, 'index'])->name('student.drills.index');
+    Route::post('/drills', [\App\Http\Controllers\Student\DrillController::class, 'store'])->middleware('throttle:30,1')->name('student.drills.store');
+    Route::get('/drills/{practiceDrill:ulid}', [\App\Http\Controllers\Student\DrillController::class, 'show'])->name('student.drills.show');
+    Route::post('/drills/{practiceDrill:ulid}/answer', [\App\Http\Controllers\Student\DrillController::class, 'answer'])->middleware('throttle:60,1')->name('student.drills.answer');
+    Route::post('/drills/{practiceDrill:ulid}/complete', [\App\Http\Controllers\Student\DrillController::class, 'complete'])->name('student.drills.complete');
+    Route::delete('/drills/{practiceDrill:ulid}', [\App\Http\Controllers\Student\DrillController::class, 'destroy'])->name('student.drills.destroy');
     Route::get('/practice/preview', [\App\Http\Controllers\Student\PracticeController::class, 'preview'])->name('test.preview');
     Route::get('/practice/{userTest:ulid}', [\App\Http\Controllers\Student\PracticeController::class, 'show'])->name('my-practice');
     Route::post('/practice/{userTest:ulid}/resume', [\App\Http\Controllers\Student\PracticeController::class, 'resume'])->name('my-practice.resume');
     Route::delete('/practice/{userTest:ulid}', [\App\Http\Controllers\Student\PracticeController::class, 'destroy'])->name('my-practice.destroy');
     Route::get('/scores', [\App\Http\Controllers\Student\ScoreController::class, 'index'])->name('student.scores.index');
+    Route::get('/error-log', [\App\Http\Controllers\Student\ScoreController::class, 'errorLog'])->name('student.error-log');
     Route::get('/scores/{userTest:ulid}', [\App\Http\Controllers\Student\ScoreController::class, 'show'])->middleware(\App\Http\Middleware\RecordHomeOpening::class)->name('student.scores.show');
     Route::get('/scores/{userTest:ulid}/export-pdf', [\App\Http\Controllers\Student\ScoreController::class, 'exportPdf'])->name('student.scores.export-pdf');
     Route::patch('/scores/{userTest:ulid}/answers/{answer}/review', [\App\Http\Controllers\Student\UserTestAnswerReviewController::class, 'update'])->name('student.scores.answers.review');

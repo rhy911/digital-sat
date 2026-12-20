@@ -32,19 +32,26 @@ class AttemptController extends Controller
     public function attemptOptions(int|string $testId): JsonResponse
     {
         $user = Auth::user();
-        $visibleTest = Test::visibleTo($user)->where('id', $testId)->where('status', 'active')->first();
+        $visibleTest = Test::discoverableTo($user)->where('id', $testId)->where('status', 'active')->first();
         $test = $visibleTest ?? (! $user->is_guest ? Test::where('id', $testId)->where('status', 'active')->firstOrFail() : null);
         if (! $test) {
             abort(404);
         }
-        if ($test->superseded_at !== null) {
+        $activeAttempts = $this->findInProgressSelfStudyAttempts($user, $test);
+        if ($test->superseded_at !== null && $activeAttempts->isEmpty()) {
             abort(403, 'This version of the practice test has been superseded.');
         }
         if ($test->family && ! $test->family->is_published) {
             abort(403, 'This practice test is currently unpublished and not available for new starts.');
         }
         if ($user->is_guest) {
-            abort_unless(in_array($test->ulid, array_filter(config('public_trial.tests')), true), 403);
+            $trialOffer = config('commerce.enabled') ? \App\Models\CommerceOffer::forTest($test) : null;
+            abort_unless(
+                config('commerce.enabled')
+                    ? ($trialOffer && $trialOffer->isFreeLive() && (int) $trialOffer->liveTest()?->id === (int) $test->id)
+                    : in_array($test->ulid, array_filter(config('public_trial.tests')), true),
+                403
+            );
             try {
                 $this->structures->validatePublicTrial($test);
             } catch (\Throwable) {
@@ -53,7 +60,6 @@ class AttemptController extends Controller
         }
 
         $test->loadMissing('sections.modules');
-        $activeAttempts = $this->findInProgressSelfStudyAttempts($user, $test);
         $latestInProgress = $activeAttempts->first();
 
         if (! $visibleTest && ! $latestInProgress) {
@@ -67,6 +73,13 @@ class AttemptController extends Controller
             : $this->engine->serializeMergeState((int) $user->id, $test);
 
         $scopes = $this->buildScopeOptions($user, $test, $activeAttempts, $mergeState, $firstModuleUlid);
+        $commercialOffer = \App\Models\CommerceOffer::forTest($test);
+        $commerceState = $commercialOffer && ! $user->is_guest
+            ? app(\App\Services\CommerceService::class)->accessState($user, $commercialOffer)
+            : null;
+        if ($commerceState && ! $commerceState['unlimited']) {
+            $scopes = array_filter($scopes, fn ($scope, $key) => $key === 'full' || ! empty($scope['in_progress']), ARRAY_FILTER_USE_BOTH);
+        }
         $recommendedScope = $this->resolveRecommendedScope($latestInProgress, $mergeState);
 
         return response()->json([
@@ -75,11 +88,12 @@ class AttemptController extends Controller
             'latest_in_progress_current_module_ulid' => $latestInProgress?->currentModule->ulid ?? $firstModuleUlid,
             'first_module_ulid' => $firstModuleUlid,
             'can_continue' => $activeAttempts->isNotEmpty(),
-            'can_start_fresh' => (bool) $visibleTest,
+            'can_start_fresh' => (bool) $visibleTest && $test->superseded_at === null && (! $commerceState || $commerceState['unlimited'] || $commerceState['has_pass']),
             'supports_section_practice' => (bool) $mergeState['supports_section_practice'],
             'recommended_scope' => $recommendedScope,
             'scopes' => $scopes,
             'merge_state' => $mergeState,
+            'commerce' => $commerceState,
         ]);
     }
 
@@ -94,7 +108,7 @@ class AttemptController extends Controller
         $mode = $data['mode'] ?? 'fresh';
         $sectionType = $data['section_type'] ?? null;
 
-        $visibleTest = Test::visibleTo($user)->where('id', $testId)->where('status', 'active')->first();
+        $visibleTest = Test::discoverableTo($user)->where('id', $testId)->where('status', 'active')->first();
         $test = $visibleTest;
 
         if (! $test && ! $user->is_guest && $mode === 'continue') {
@@ -118,7 +132,13 @@ class AttemptController extends Controller
         $isPublicTrial = (bool) ($user->is_guest ?? false);
         if ($isPublicTrial) {
             abort_if($sectionType !== null, 403, 'Section practice is not available for guest trials.');
-            abort_unless(in_array($test->ulid, array_filter(config('public_trial.tests')), true), 403);
+            $trialOffer = config('commerce.enabled') ? \App\Models\CommerceOffer::forTest($test) : null;
+            abort_unless(
+                config('commerce.enabled')
+                    ? ($trialOffer && $trialOffer->isFreeLive() && (int) $trialOffer->liveTest()?->id === (int) $test->id)
+                    : in_array($test->ulid, array_filter(config('public_trial.tests')), true),
+                403
+            );
             try {
                 $this->structures->validatePublicTrial($test);
             } catch (\Throwable) {
@@ -320,6 +340,7 @@ class AttemptController extends Controller
                 if (! $owner) {
                     $owner = $this->guests->provisionGuest('Guest');
                 }
+                $commercePass = app(\App\Services\CommerceService::class)->authorizeNewAttempt($owner, $test, $sectionType);
                 if ($conflicts->isNotEmpty()) {
                     UserTest::whereIn('id', $conflicts->pluck('id')->all())->update(['status' => 'abandoned']);
                 }
@@ -334,6 +355,8 @@ class AttemptController extends Controller
                     'guest_trial_absolute_expires_at' => $absolute,
                     'guest_trial_expires_at' => $isPublicTrial ? min($now->copy()->addMinutes((int) config('public_trial.retention.idle_minutes', 30)), $absolute) : null,
                 ] + $attemptAttributes);
+
+                app(\App\Services\CommerceService::class)->consumePass($commercePass, $userTest);
 
                 $this->engine->issueInitialModule($userTest, $test);
 

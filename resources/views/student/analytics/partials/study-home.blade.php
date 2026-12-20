@@ -121,7 +121,13 @@
 
         <aside class="study-home__support" aria-label="Your study tools">
             @include('student.analytics.partials.home-goal')
-            <section class="study-panel" aria-labelledby="weekly-title"><h2 id="weekly-title">This week</h2>
+            <section class="study-panel" aria-labelledby="weekly-title">
+                <div class="study-panel__heading">
+                    <h2 id="weekly-title">This week</h2>
+                    @if(($studyHabits['streakDays'] ?? 0) > 0)
+                        <span class="study-state">{{ $studyHabits['streakDays'] }}-day streak</span>
+                    @endif
+                </div>
                 <ol class="study-week">
                     @foreach($weeklyActivity['days'] as $day)
                         <li @class(['study-week__day', 'is-today' => $day['today'], 'is-completed' => $day['completed']]) aria-label="{{ $day['label'] }}, {{ $day['date'] }}{{ $day['today'] ? ', today' : '' }}, {{ $day['completed'] ? 'practice completed' : 'no completed practice' }}"><span aria-hidden="true">{{ $day['completed'] ? '✓' : ($day['today'] ? '•' : '') }}</span><small aria-hidden="true">{{ $day['label'] }}</small></li>
@@ -129,6 +135,27 @@
                 </ol>
                 <p><strong>{{ $weeklyActivity['practiceCount'] }}</strong> {{ \Illuminate\Support\Str::plural('test', $weeklyActivity['practiceCount']) }} completed · <strong>{{ $weeklyActivity['questionsCount'] }}</strong> questions answered</p>
                 <p class="study-caption">Monday–Sunday, Vietnam time. A little practice is a good place to start.</p>
+                <div class="home-heatmap-block">
+                    <div class="home-heatmap-head">
+                        <span>Last 30 days &middot; {{ $studyHabits['activeDays30'] ?? 0 }} active {{ \Illuminate\Support\Str::plural('day', $studyHabits['activeDays30'] ?? 0) }}</span>
+                        <span class="home-heatmap-legend" aria-hidden="true">
+                            Less
+                            <i data-level="0"></i><i data-level="1"></i><i data-level="2"></i><i data-level="3"></i>
+                            More
+                        </span>
+                    </div>
+                    <div class="home-heatmap" role="list" aria-label="30-day practice activity">
+                        @foreach(($studyHabits['heatmap'] ?? []) as $day)
+                            <span
+                                role="listitem"
+                                class="home-heatmap__cell @if($day['today']) is-today @endif"
+                                data-level="{{ $day['level'] }}"
+                                title="{{ $day['label'] }}: {{ $day['count'] }} {{ \Illuminate\Support\Str::plural('test', $day['count']) }}"
+                                aria-label="{{ $day['label'] }}: {{ $day['count'] }} {{ \Illuminate\Support\Str::plural('test', $day['count']) }}"
+                            ></span>
+                        @endforeach
+                    </div>
+                </div>
             </section>
             <div class="study-help">
                 <details><summary>What is Test Preview?</summary><p>Try sample questions and tools, including Desmos and the reference sheet. It’s untimed and does not record a score.</p><a class="study-link" href="{{ route('test.preview') }}">Open Test Preview →</a></details>

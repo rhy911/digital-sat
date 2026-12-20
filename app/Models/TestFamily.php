@@ -21,6 +21,16 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  */
 class TestFamily extends Model
 {
+    protected static function booted(): void
+    {
+        static::updating(function (TestFamily $family): void {
+            if ($family->isDirty('is_published') && ! $family->is_published
+                && ($test = $family->currentPublishedTest) && CommerceOffer::protects($test)) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['test' => 'Unlist the commercial offer instead; existing buyers keep access.']);
+            }
+        });
+    }
+
     protected $fillable = [
         'draft_test_id',
         'current_published_test_id',

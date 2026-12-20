@@ -2,7 +2,11 @@
      QUESTION REVIEW ACCESSIBLE DIALOG
      Rendered at body root as sibling of .app-shell for true inert containment
 ══════════════════════════════════════════════ --}}
-<div id="reviewModal" class="sd-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalQuestionTitle" data-is-teacher="{{ !empty($isTeacherView) ? 'true' : 'false' }}">
+@php
+    $isAttemptOwner = isset($userTest) && auth()->id() !== null && (int) auth()->id() === (int) $userTest->user_id;
+    $isReviewerMode = ! $isAttemptOwner && ! empty($isTeacherView);
+@endphp
+<div id="reviewModal" class="sd-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalQuestionTitle" data-is-teacher="{{ $isReviewerMode ? 'true' : 'false' }}">
     <div class="sd-modal" tabindex="-1">
         <div class="sd-modal-header">
             <div style="display: flex; align-items: center; gap: 0.6rem;">
@@ -54,6 +58,12 @@
             <div class="sd-modal-section-label" style="margin-top: 1.25rem;">Explanation</div>
             <div class="sd-modal-expl-box" id="modalExplanation"></div>
 
+            {{-- Choice-by-choice Rationales (when available) --}}
+            <div id="modalChoiceRationales" hidden style="margin-top: 1rem;">
+                <div class="sd-modal-section-label">Why each choice</div>
+                <div class="sd-modal-rationales" id="modalChoiceRationalesList"></div>
+            </div>
+
             {{-- Error Reflection / Mistake Classification --}}
             <div id="modalErrorReviewPanel" hidden style="margin-top:1.25rem; background: var(--ds-surface-soft, #f8fafc); border: 1px solid var(--ds-border-default, #e2e8f0); border-radius: 8px; padding: 1rem;">
                 <label for="modalErrorType" class="sd-modal-section-label" style="display:block; margin-bottom: 0.25rem;">
@@ -63,19 +73,11 @@
                     Why was this missed? Pacing labels are heuristics, while mistake causes are self-reported.
                 </p>
                 <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
-                    <select id="modalErrorType" style="flex: 1; min-width: 200px; border:1px solid var(--ds-border-strong, #cbd5e1);border-radius:8px;padding:.55rem .7rem;color:var(--ds-text-primary, #0f172a);background:var(--ds-surface, #ffffff); font-size: 0.85rem;">
+                    <select id="modalErrorType" style="flex: 1; min-width: 200px; border:1px solid var(--ds-border-strong, #cbd5e1);border-radius:8px;padding:.55rem .7rem;color:var(--ds-text-primary, #0f172a);background:var(--ds-surface, #ffffff); font-size: 1rem;">
                         <option value="">Not classified</option>
-                        <option value="conceptual_gap">Conceptual / knowledge gap</option>
-                        <option value="misread_question">Misread question</option>
-                        <option value="misread_text_or_data">Misread passage, text, or data</option>
-                        <option value="wrong_strategy">Wrong strategy</option>
-                        <option value="calculation">Calculation error</option>
-                        <option value="grammar_rule">Grammar rule error</option>
-                        <option value="elimination">Elimination error</option>
-                        <option value="careless">Careless error</option>
-                        <option value="time_pressure">Time pressure</option>
-                        <option value="guess">Guess</option>
-                        <option value="omitted">Omitted</option>
+                        @foreach(\App\Models\UserTestAnswerReview::ERROR_LABELS as $key => $label)
+                            <option value="{{ $key }}">{{ $label }}</option>
+                        @endforeach
                     </select>
                     <button type="button" id="modalRetrySaveBtn" style="display: none; padding: 0.55rem 0.9rem; font-size: 0.8rem; font-weight: 700; border-radius: 8px; background: var(--ds-danger, #dc2626); color: #fff; border: none; cursor: pointer;">
                         Retry Save
@@ -83,6 +85,18 @@
                 </div>
                 <div id="modalTeacherOverride" hidden style="margin-top: 0.5rem; padding: 0.4rem 0.65rem; border-radius: 6px; background: var(--ds-surface-muted, #f1f5f9); border: 1px solid var(--ds-border-default, #e2e8f0); font-size: 0.775rem; color: var(--ds-text-secondary, #475569);">
                     <span id="modalTeacherOverrideLabel" style="font-weight: 700; color: var(--ds-text-primary, #0f172a);">Teacher override:</span> <span id="modalTeacherOverrideVal"></span>
+                </div>
+                <div id="modalStudentNoteGroup" style="margin-top: 0.75rem;">
+                    @if($isAttemptOwner)
+                        <label for="modalStudentNote" class="sd-modal-section-label" style="display:block; margin-bottom: 0.25rem;">Personal note</label>
+                        <div id="modalStudentNoteEditor" style="display: flex; gap: 0.5rem; align-items: flex-end; flex-wrap: wrap;">
+                            <textarea id="modalStudentNote" rows="2" maxlength="1000" placeholder="Add a short takeaway so you don't repeat this mistake..." style="flex: 1; min-width: 220px; border:1px solid var(--ds-border-strong, #cbd5e1);border-radius:8px;padding:.5rem .7rem;color:var(--ds-text-primary, #0f172a);background:var(--ds-surface, #ffffff); font-size: 1rem;"></textarea>
+                            <button type="button" id="modalSaveNoteBtn" class="sd-page-btn">Save note</button>
+                        </div>
+                    @else
+                        <div class="sd-modal-section-label" style="margin-bottom: 0.25rem;">Personal note</div>
+                        <p id="modalStudentNoteReadonly" style="margin: 0; font-size: 1rem; color: var(--ds-text-secondary, #475569); background: var(--ds-surface, #ffffff); border: 1px solid var(--ds-border-default, #e2e8f0); border-radius: 8px; padding: 0.5rem 0.7rem;"></p>
+                    @endif
                 </div>
                 <p id="modalErrorReviewStatus" style="font-size:.775rem;color:var(--ds-text-secondary, #475569);margin:.45rem 0 0;" aria-live="polite"></p>
             </div>
@@ -98,7 +112,12 @@
                     Next &rarr;
                 </button>
             </div>
-            <button class="sd-modal-btn-close" id="reviewModalCloseBtn2" type="button">Close</button>
+            <div style="display: flex; gap: 0.5rem; align-items: center;">
+                @unless(auth()->user()?->is_guest)
+                    <a id="modalDiscussForumLink" class="sd-page-btn" hidden>Discuss in Forum</a>
+                @endunless
+                <button class="sd-modal-btn-close" id="reviewModalCloseBtn2" type="button">Close</button>
+            </div>
         </div>
     </div>
 </div>
