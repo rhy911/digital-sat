@@ -1,9 +1,14 @@
 @php
     $rwScore = $latestCompleted?->score_reading_writing;
     $mathScore = $latestCompleted?->score_math;
-    $targetScore = ($student ?? $user)?->target_score;
+    $targetStudent = $student ?? $user;
+    $targetScore = $targetStudent?->target_score !== null ? (int) $targetStudent->target_score : null;
+    $targetExamDate = $targetStudent?->target_exam_date;
     $isStudentView = !isset($student);
     $goalProgressPct = ($targetScore && $latestScore) ? min(100, (int) round(($latestScore / $targetScore) * 100)) : null;
+    $countdown = \App\Support\SatExamSchedule::countdownSummary($targetExamDate, $targetScore, $latestScore !== null ? (int) $latestScore : null);
+    $upcomingSatAll = $isStudentView ? \App\Support\SatExamSchedule::upcomingDates(null, 12) : [];
+    $upcomingSatDates = array_slice($upcomingSatAll, 0, 4);
 @endphp
 
 <article class="p-card p-card--hero" aria-labelledby="latest-score-title">
@@ -62,60 +67,66 @@
     </div>
 
     <!-- Goal Tracker Component -->
-    <div class="p-card--hero__goal" x-data="{
-        target: '{{ $targetScore ?? '' }}',
-        saving: false,
-        saved: false,
-        error: '',
-        saveGoal() {
-            const val = parseInt(this.target, 10);
-            if (isNaN(val) || val < 400 || val > 1600) {
-                this.error = 'Score must be 400–1600';
-                return;
-            }
-            this.error = '';
-            this.saving = true;
-            fetch('{{ route('student.progress.goal') }}', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-CSRF-TOKEN': '{{ csrf_token() }}',
-                    'Accept': 'application/json'
-                },
-                body: JSON.stringify({ target_score: val })
-            })
-            .then(res => res.json())
-            .then(data => {
-                this.saving = false;
-                this.saved = true;
-                if (window.ProgressCharts && window.PROGRESS_CHARTS_CONFIG) {
-                    window.PROGRESS_CHARTS_CONFIG.trend.targetScore = data.target_score;
-                    window.ProgressCharts.init(window.PROGRESS_CHARTS_CONFIG);
-                }
-                setTimeout(() => { this.saved = false; }, 2500);
-            })
-            .catch(() => {
-                this.saving = false;
-                this.error = 'Failed to save';
-            });
-        }
-    }">
+    <div class="p-card--hero__goal"
+        @if($isStudentView)
+            x-data="progressGoal(@js([
+                'endpoint' => route('student.progress.goal'),
+                'csrf' => csrf_token(),
+                'targetScore' => $targetScore,
+                'latestScore' => $latestScore !== null ? (int) $latestScore : null,
+                'examDate' => $targetExamDate?->toDateString() ?? '',
+                'countdown' => $countdown,
+            ]))"
+        @endif>
         <div class="p-goal-box">
             <div>
-                <div class="flex items-center justify-between mb-2">
+                <div class="flex items-center justify-between gap-2 mb-2 flex-wrap">
                     <span class="text-sm font-bold uppercase tracking-wider text-slate-500">Target SAT Goal</span>
-                    @if($targetScore && $latestScore)
-                        <span class="text-sm font-semibold {{ $latestScore >= $targetScore ? 'text-emerald-600' : 'text-slate-600' }}">
-                            @if($latestScore >= $targetScore)
-                                Goal reached! 🎉
-                            @else
-                                {{ $targetScore - $latestScore }} pts to go
+                    @if($isStudentView && $latestScore !== null)
+                        <span class="text-sm font-semibold"
+                            x-show="savedTarget !== null"
+                            :class="goalReached ? 'text-emerald-600' : 'text-slate-600'"
+                            x-text="goalGapText"
+                            @if($targetScore === null) x-cloak @endif>
+                            @if($targetScore !== null)
+                                {{ $latestScore >= $targetScore ? 'Goal reached' : ($targetScore - $latestScore).' pts to go' }}
                             @endif
+                        </span>
+                    @elseif($targetScore && $latestScore)
+                        <span class="text-sm font-semibold {{ $latestScore >= $targetScore ? 'text-emerald-600' : 'text-slate-600' }}">
+                            {{ $latestScore >= $targetScore ? 'Goal reached' : ($targetScore - $latestScore).' pts to go' }}
                         </span>
                     @endif
                 </div>
 
-                @if($targetScore && $latestScore)
+                @if($isStudentView)
+                    <p class="exam-chip mb-3"
+                        x-show="countdown !== null"
+                        :class="countdown?.state === 'past' ? 'exam-chip--past' : ''"
+                        x-text="countdownLabel"
+                        @if(! $countdown) x-cloak @endif>
+                        @if($countdown)
+                            {{ $countdown['state'] === 'past' ? $countdown['text'].' · Update exam date' : $countdown['text'] }}
+                        @endif
+                    </p>
+                @elseif($countdown)
+                    <p class="exam-chip mb-3 {{ $countdown['state'] === 'past' ? 'exam-chip--past' : '' }}">
+                        {{ $countdown['text'] }}
+                    </p>
+                @endif
+
+                @if($isStudentView && $latestScore !== null)
+                    <div class="p-mini-bar mb-3" role="progressbar"
+                        x-show="savedTarget !== null"
+                        :aria-valuenow="goalProgressPct"
+                        aria-valuemin="0" aria-valuemax="100"
+                        @if($targetScore === null) x-cloak @endif>
+                        <div class="p-mini-bar__fill"
+                            :class="goalReached ? 'bg-emerald-600' : 'bg-brand'"
+                            :style="`transform: scaleX(${goalProgressPct / 100});`"
+                            style="transform: scaleX({{ ($goalProgressPct ?? 0) / 100 }});"></div>
+                    </div>
+                @elseif($targetScore && $latestScore)
                     <div class="p-mini-bar mb-3" role="progressbar" aria-valuenow="{{ $goalProgressPct }}" aria-valuemin="0" aria-valuemax="100">
                         <div class="p-mini-bar__fill {{ $latestScore >= $targetScore ? 'bg-emerald-600' : 'bg-brand' }}" style="transform: scaleX({{ ($goalProgressPct ?? 0) / 100 }});"></div>
                     </div>
@@ -123,33 +134,82 @@
             </div>
 
             @if($isStudentView)
-                <div class="mt-auto">
-                    <label for="input-target-score" class="sr-only">Target SAT Score</label>
-                    <div class="flex items-center gap-2">
-                        <input id="input-target-score"
-                               type="number"
-                               step="10"
-                               min="400"
-                               max="1600"
-                               x-model="target"
-                               placeholder="e.g. 1450"
-                               class="p-input text-sm font-bold w-32"
-                               @keydown.enter="saveGoal" />
-                        <x-ui.button variant="primary" size="sm" type="button" @click="saveGoal" ::disabled="saving">
-                            <span x-show="!saving && !saved">Set Goal</span>
-                            <span x-show="saving" x-cloak>Saving...</span>
-                            <span x-show="saved" x-cloak class="text-white font-bold">Saved ✓</span>
-                        </x-ui.button>
+                <div class="mt-auto space-y-3">
+                    <div>
+                        <label for="input-target-score" class="sr-only">Target SAT Score</label>
+                        <div class="flex items-center gap-2">
+                            <input id="input-target-score"
+                                   type="number"
+                                   step="10"
+                                   min="400"
+                                   max="1600"
+                                   x-model="target"
+                                   placeholder="e.g. 1450"
+                                   :aria-invalid="scoreInvalid ? 'true' : 'false'"
+                                   aria-describedby="progress-goal-hint progress-goal-error"
+                                   class="p-input text-base font-bold w-32"
+                                   @keydown.enter.prevent="saveScore" />
+                            <x-ui.button variant="primary" size="sm" type="button" @click="saveScore" ::disabled="saving">
+                                <span x-show="!saving && !saved">Set Goal</span>
+                                <span x-show="saving" x-cloak>Saving…</span>
+                                <span x-show="saved" x-cloak class="font-bold">Saved</span>
+                            </x-ui.button>
+                        </div>
+                        <span id="progress-goal-hint" class="text-sm text-slate-500 mt-1.5 block">Target line is charted against your score trajectory.</span>
                     </div>
-                    <p x-show="error" x-text="error" class="text-sm text-rose-600 font-medium mt-1" x-cloak></p>
-                    <span class="text-sm text-slate-500 mt-1.5 block">Target line is charted against your score trajectory.</span>
+
+                    <div class="grid gap-2 pt-3 border-t border-[var(--ds-border-default)]">
+                        <div class="flex items-center justify-between gap-2">
+                            <label for="input-target-exam-date" class="text-sm font-semibold text-slate-700">Target SAT exam date</label>
+                            <button type="button"
+                                aria-label="Clear target SAT exam date"
+                                class="text-sm font-semibold text-slate-500 underline-offset-2 hover:underline"
+                                x-show="savedExamDate !== ''"
+                                :disabled="saving"
+                                @click="saveExamDate(null)"
+                                @if(! $targetExamDate) x-cloak @endif>
+                                Clear
+                            </button>
+                        </div>
+
+                        <div class="flex flex-wrap gap-1.5" role="group" aria-label="Upcoming SAT dates">
+                            @foreach($upcomingSatDates as $satDate)
+                                <button type="button"
+                                    class="p-date-chip"
+                                    :aria-pressed="savedExamDate === '{{ $satDate['date'] }}' ? 'true' : 'false'"
+                                    :disabled="saving"
+                                    @click="saveExamDate('{{ $satDate['date'] }}')">
+                                    {{ $satDate['short'] }}
+                                </button>
+                            @endforeach
+                        </div>
+
+                        <x-ui.date-picker
+                            id="input-target-exam-date"
+                            :value="$targetExamDate?->toDateString() ?? ''"
+                            :min="now(\App\Support\SatExamSchedule::TIMEZONE)->toDateString()"
+                            :max="now(\App\Support\SatExamSchedule::TIMEZONE)->addYears(2)->toDateString()"
+                            placeholder="Choose custom exam date…"
+                            :highlight-dates="array_column($upcomingSatAll, 'date')"
+                            model="examDate"
+                            on-select="saveExamDate($event.detail.value)"
+                            disabled-expr="saving"
+                            invalid-expr="dateInvalid"
+                            described-by="progress-goal-error"
+                            align="end" />
+                    </div>
+
+                    <p id="progress-goal-error" x-text="error" role="alert" class="text-sm text-rose-600 font-medium empty:hidden"></p>
+                    <p x-text="status" role="status" aria-live="polite" class="text-sm text-emerald-700 font-medium empty:hidden"></p>
                 </div>
             @else
                 <div class="mt-auto">
                     <div class="text-2xl font-extrabold text-slate-800 tabular-nums">
                         {{ $targetScore ? $targetScore . ' pts' : 'Not set by student' }}
                     </div>
-                    <span class="text-sm text-slate-500 mt-1 block">Student target score reference.</span>
+                    <span class="text-sm text-slate-500 mt-1 block">
+                        {{ $targetExamDate ? 'Target SAT date: '.$targetExamDate->format('M j, Y') : 'Student target score reference.' }}
+                    </span>
                 </div>
             @endif
         </div>

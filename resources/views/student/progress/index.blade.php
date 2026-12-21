@@ -22,8 +22,8 @@
 
     <div class="app-shell app-shell--no-list">
         <!-- COLUMN 1: ICON RAIL -->
-        <x-shell.icon-rail :logo-href="route('home')" :avatar-label="$user->initials"
-            :items="\App\Support\NavRail::student('progress')" />
+        <x-shell.icon-rail :logo-href="\App\Support\NavRail::logoHrefForUser($user)" :avatar-label="$user->initials"
+            :items="\App\Support\NavRail::forUser($user, 'progress')" />
 
         <!-- MAIN WORKSPACE -->
         <div class="shell-content progress-page-shell">

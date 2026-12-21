@@ -40,7 +40,7 @@
                                 </label>
                                 <label class="drill-seg-option">
                                     <input type="radio" name="source" value="missed" @checked($prefill['source'] === 'missed')>
-                                    <span>My missed questions</span>
+                                    <span>My missed questions (unresolved)</span>
                                 </label>
                             </div>
                         </fieldset>
@@ -92,6 +92,11 @@
                         <p class="drill-empty-hint" data-empty-pool-hint hidden>
                             No questions match these filters right now. Try switching back to All sections or <a href="{{ route('home.practice') }}">explore Test Library</a>.
                         </p>
+                        @if(! empty($hasClearedMistakes))
+                            <p class="drill-empty-hint" data-inbox-zero-hint hidden>
+                                All logged mistakes are cleared. Switch to Available practice bank or review your <a href="{{ route('student.error-log', ['status' => 'cleared']) }}">cleared Error Log</a>.
+                            </p>
+                        @endif
 
                         <div class="drill-form__foot">
                             <x-ui.button type="submit" data-start-drill>Start drill</x-ui.button>
@@ -158,6 +163,7 @@
                 const pool = @js($poolSummary);
                 const badge = document.querySelector('[data-matching-badge]');
                 const emptyHint = form.querySelector('[data-empty-pool-hint]');
+                const inboxZeroHint = form.querySelector('[data-inbox-zero-hint]');
                 const submitBtn = form.querySelector('[data-start-drill]');
 
                 function updateCount() {
@@ -167,18 +173,23 @@
                     const difficulty = form.querySelector('select[name="difficulty"]')?.value || '';
 
                     const buckets = Array.isArray(pool[source]) ? pool[source] : [];
+                    const unfilteredTotal = buckets.reduce((sum, item) => sum + Number(item.count || 0), 0);
                     const total = buckets.reduce((sum, item) => {
                         if (section && item.section !== section) return sum;
                         if (domain && item.domain !== domain) return sum;
                         if (difficulty && item.difficulty !== difficulty) return sum;
                         return sum + Number(item.count || 0);
                     }, 0);
+                    const isInboxZero = source === 'missed' && unfilteredTotal === 0 && inboxZeroHint !== null;
 
                     if (badge) {
                         badge.textContent = `Matching questions: ${total}`;
                     }
+                    if (inboxZeroHint) {
+                        inboxZeroHint.hidden = !isInboxZero;
+                    }
                     if (emptyHint) {
-                        emptyHint.hidden = total > 0;
+                        emptyHint.hidden = total > 0 || isInboxZero;
                     }
                     if (submitBtn) {
                         submitBtn.disabled = total === 0;

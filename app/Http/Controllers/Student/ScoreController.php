@@ -50,21 +50,26 @@ class ScoreController extends Controller
         $errorLabels = UserTestAnswerReview::ERROR_LABELS;
 
         $totalMistakes = (clone $baseQuery)->count();
-        $classifiedCount = 0;
-        $topCause = null;
-        if ($totalMistakes > 0) {
-            $causeCounts = (clone $baseQuery)
-                ->join('user_test_answer_reviews as r', 'r.user_test_answer_id', '=', 'user_test_answers.id')
-                ->selectRaw('COALESCE(r.teacher_error_type, r.student_error_type) AS cause, COUNT(*) AS cnt')
-                ->whereRaw('COALESCE(r.teacher_error_type, r.student_error_type) IS NOT NULL')
-                ->groupBy('cause')
-                ->orderByDesc('cnt')
-                ->pluck('cnt', 'cause');
-            $classifiedCount = (int) $causeCounts->sum();
-            $topKey = $causeCounts->keys()->first();
-            $topCause = $topKey ? ($errorLabels[$topKey] ?? ucwords(str_replace('_', ' ', (string) $topKey))) : null;
-        }
+        $missedQuestionIds = $totalMistakes > 0
+            ? (clone $baseQuery)->distinct()->pluck('user_test_answers.question_id')->map(fn ($id) => (int) $id)->values()->all()
+            : [];
+        $clearedQuestionIds = UserTestAnswer::clearedQuestionIds($user, $missedQuestionIds);
+        $clearedLookup = array_flip($clearedQuestionIds);
+        $clearedCount = $clearedQuestionIds === []
+            ? 0
+            : (clone $baseQuery)->whereIn('user_test_answers.question_id', $clearedQuestionIds)->count();
+        $unresolvedCount = max(0, $totalMistakes - $clearedCount);
 
+        $classifiedCount = $totalMistakes > 0
+            ? (clone $baseQuery)
+                ->join('user_test_answer_reviews as r', 'r.user_test_answer_id', '=', 'user_test_answers.id')
+                ->whereRaw('COALESCE(r.teacher_error_type, r.student_error_type) IS NOT NULL')
+                ->count()
+            : 0;
+
+        $status = in_array((string) $request->query('status', 'unresolved'), ['unresolved', 'cleared', 'all'], true)
+            ? (string) $request->query('status', 'unresolved')
+            : 'unresolved';
         $section = in_array((string) $request->query('section'), ['reading_writing', 'math'], true)
             ? (string) $request->query('section')
             : '';
@@ -94,6 +99,11 @@ class ScoreController extends Controller
         $filteredQuery = (clone $baseQuery)
             ->select('user_test_answers.*')
             ->leftJoin('questions as q', 'q.id', '=', 'user_test_answers.question_id');
+        if ($status === 'unresolved') {
+            $filteredQuery->whereNotIn('user_test_answers.question_id', $clearedQuestionIds);
+        } elseif ($status === 'cleared') {
+            $filteredQuery->whereIn('user_test_answers.question_id', $clearedQuestionIds);
+        }
         if ($section !== '') {
             $filteredQuery
                 ->leftJoin('modules as m', 'm.id', '=', 'user_test_answers.module_id')
@@ -142,7 +152,7 @@ class ScoreController extends Controller
 
         $positions = $this->reportService->questionPositionsFor($answers->getCollection());
 
-        $entries = $answers->through(function (UserTestAnswer $answer) use ($errorLabels, $positions): array {
+        $entries = $answers->through(function (UserTestAnswer $answer) use ($errorLabels, $positions, $clearedLookup): array {
             $question = $answer->question;
             $module = $answer->module;
             $section = $module?->section;
@@ -161,6 +171,7 @@ class ScoreController extends Controller
             $testTitle = ($test !== null ? $test->title : null) ?? 'Practice test';
 
             return [
+                'isCleared' => isset($clearedLookup[(int) $answer->question_id]),
                 'testTitle' => $testTitle,
                 'sectionLabel' => $sectionKey === 'math' ? 'Math' : 'Reading & Writing',
                 'moduleNumber' => $module?->module_number,
@@ -190,10 +201,12 @@ class ScoreController extends Controller
             'hasReviews' => true,
             'summary' => [
                 'total' => $totalMistakes,
+                'unresolved' => $unresolvedCount,
+                'cleared' => $clearedCount,
                 'classified' => $classifiedCount,
-                'topCause' => $topCause,
             ],
             'filters' => [
+                'status' => $status,
                 'section' => $section,
                 'domain' => $domain,
                 'error_type' => $errorType,

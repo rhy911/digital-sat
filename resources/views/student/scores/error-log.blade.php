@@ -1,5 +1,11 @@
 @php
     $hasFilters = $filters['section'] !== '' || $filters['domain'] !== '' || $filters['error_type'] !== '' || $filters['q'] !== '';
+    $statusTabs = [
+        'unresolved' => ['label' => 'Unresolved', 'count' => $summary['unresolved']],
+        'cleared' => ['label' => 'Cleared', 'count' => $summary['cleared']],
+        'all' => ['label' => 'All', 'count' => $summary['total']],
+    ];
+    $resetRoute = route('student.error-log', $filters['status'] !== 'unresolved' ? ['status' => $filters['status']] : []);
 @endphp
 <x-layouts.student :user="$user" title="Error Log" header-type="none" ui="product" body-class="antialiased">
     @push('styles')
@@ -27,20 +33,32 @@
 
                 <section class="error-log-summary" aria-label="Error log summary">
                     <div class="error-log-stat">
-                        <span>Logged mistakes</span>
-                        <strong>{{ number_format($summary['total']) }}</strong>
+                        <span>Unresolved</span>
+                        <strong>{{ number_format($summary['unresolved']) }}</strong>
+                    </div>
+                    <div class="error-log-stat">
+                        <span>Cleared</span>
+                        <strong>{{ number_format($summary['cleared']) }}</strong>
                     </div>
                     <div class="error-log-stat">
                         <span>Classified</span>
                         <strong>{{ number_format($summary['classified']) }} / {{ number_format($summary['total']) }}</strong>
                     </div>
-                    <div class="error-log-stat">
-                        <span>Most common cause</span>
-                        <strong>{{ $summary['topCause'] ?? 'Not tagged yet' }}</strong>
-                    </div>
                 </section>
 
+                <nav class="filter-tabs" aria-label="Mastery status">
+                    @foreach($statusTabs as $tabKey => $tab)
+                        <a href="{{ route('student.error-log', array_filter(['status' => $tabKey] + $filters, fn ($value) => $value !== '')) }}"
+                            class="filter-tab {{ $filters['status'] === $tabKey ? 'is-active' : '' }}"
+                            @if($filters['status'] === $tabKey) aria-current="page" @endif>
+                            <span>{{ $tab['label'] }}</span>
+                            <span class="filter-tab__count">{{ number_format($tab['count']) }}</span>
+                        </a>
+                    @endforeach
+                </nav>
+
                 <form method="GET" action="{{ route('student.error-log') }}" class="error-log-filters" role="search" aria-label="Filter missed questions">
+                    <input type="hidden" name="status" value="{{ $filters['status'] }}">
                     <label>
                         <span>Section</span>
                         <select name="section">
@@ -75,7 +93,7 @@
                     <div class="error-log-filter-actions">
                         <x-ui.button type="submit" size="sm">Apply</x-ui.button>
                         @if($hasFilters)
-                            <a href="{{ route('student.error-log') }}" class="error-log-clear">Reset</a>
+                            <a href="{{ $resetRoute }}" class="error-log-clear">Reset</a>
                         @endif
                     </div>
                 </form>
@@ -87,6 +105,7 @@
                                 <div class="error-log-card__head">
                                     <div class="error-log-card__meta">
                                         <div class="error-log-card__badges">
+                                            <span class="error-log-pill {{ $entry['isCleared'] ? 'error-log-pill--cleared' : 'error-log-pill--unresolved' }}">{{ $entry['isCleared'] ? 'Cleared' : 'Unresolved' }}</span>
                                             <span class="error-log-pill error-log-pill--section">{{ $entry['sectionLabel'] }}</span>
                                             <span class="error-log-pill">{{ $entry['domainLabel'] }}</span>
                                             <span class="error-log-pill">{{ $entry['difficulty'] }}</span>
@@ -141,11 +160,26 @@
                         @if($hasFilters)
                             <h2>No matching mistakes</h2>
                             <p>Try widening your section, domain, or cause filter.</p>
-                            <x-ui.button :href="route('student.error-log')" variant="secondary" size="sm">Reset filters</x-ui.button>
-                        @else
+                            <x-ui.button :href="$resetRoute" variant="secondary" size="sm">Reset filters</x-ui.button>
+                        @elseif($summary['total'] === 0)
                             <h2>No missed questions logged yet</h2>
                             <p>Complete a practice test and any missed or omitted questions will appear here for structured review.</p>
                             <x-ui.button :href="route('home.practice')" size="sm">Browse Test Library</x-ui.button>
+                        @elseif($filters['status'] === 'unresolved' && $summary['unresolved'] === 0)
+                            <h2>All caught up — zero unresolved mistakes</h2>
+                            <p>You have cleared all {{ number_format($summary['cleared']) }} logged {{ \Illuminate\Support\Str::plural('mistake', $summary['cleared']) }} across your completed practice.</p>
+                            <div class="flex flex-wrap justify-center gap-2.5">
+                                <x-ui.button :href="route('student.error-log', ['status' => 'cleared'])" variant="secondary" size="sm">View cleared mistakes</x-ui.button>
+                                <x-ui.button :href="route('home.practice')" size="sm">Browse Test Library</x-ui.button>
+                            </div>
+                        @elseif($filters['status'] === 'cleared' && $summary['cleared'] === 0)
+                            <h2>No cleared mistakes yet</h2>
+                            <p>Answer your unresolved questions correctly in a completed drill or practice test to clear them automatically.</p>
+                            <x-ui.button :href="route('student.drills.index', ['source' => 'missed'])" size="sm">Practice missed questions</x-ui.button>
+                        @else
+                            <h2>No mistakes on this page</h2>
+                            <p>Return to the first page to browse your logged questions.</p>
+                            <x-ui.button :href="$resetRoute" variant="secondary" size="sm">Back to page 1</x-ui.button>
                         @endif
                     </div>
                 @endif

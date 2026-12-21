@@ -1246,6 +1246,30 @@ class ScoreReportOverhaulTest extends TestCase
         $this->assertStringContainsString('category=Math', $row['forum_discuss_url']);
         $this->assertStringNotContainsString($secretStem, urldecode($row['forum_discuss_url']));
 
+        $snapAnswer = new UserTestAnswer([
+            'selected_answer' => 'B',
+            'is_correct' => false,
+            'question_snapshot' => [
+                'question_type' => 'multiple_choice',
+                'stem' => 'Sample stem',
+                'choices' => [
+                    ['label' => 'A', 'content' => '5', 'is_correct' => true, 'order' => 1],
+                    ['label' => 'B', 'content' => '-5', 'is_correct' => false, 'order' => 2],
+                ],
+                'explanation' => [
+                    'explanation' => 'Solve directly.',
+                    'rationale_a' => 'A isolates x.',
+                    'rationale_b' => 'B drops the sign.',
+                    'rationale_c' => null,
+                    'rationale_d' => null,
+                ],
+            ],
+        ]);
+        $formatted = app(ScoreReportService::class)->formatSingleAnswer($snapAnswer);
+        $this->assertStringContainsString('A isolates x.', $formatted['choice_rationales']['A'] ?? '');
+        $this->assertStringContainsString('B drops the sign.', $formatted['choice_rationales']['B'] ?? '');
+        $this->assertArrayNotHasKey('C', $formatted['choice_rationales']);
+
         $reviewUrl = route('student.scores.answers.review', [$attempt, $answer]);
         $this->actingAs($student)->patchJson($reviewUrl, [
             'student_note' => 'Double-check negative sign when distributing.',

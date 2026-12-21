@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Carbon;
 
 /**
  * @property mixed $question_snapshot
@@ -37,17 +38,134 @@ class UserTestAnswer extends Model
      * @param  Builder<UserTestAnswer>  $query
      * @return Builder<UserTestAnswer>
      */
+    public function scopeForCompletedAnalyticsTests(Builder $query, User $user): Builder
+    {
+        return $query->whereHas('userTest', function ($userTestQuery) use ($user): void {
+            /** @var Builder<UserTest> $userTestQuery */
+            $userTestQuery->visibleInGuestAnalytics($user)
+                ->where('user_id', $user->id)
+                ->where('status', 'completed')
+                ->excludingAbsorbedSections()
+                ->whereHas('test', fn ($testQuery) => $testQuery->where('title', '!=', 'Test Preview'));
+        });
+    }
+
+    /**
+     * @param  Builder<UserTestAnswer>  $query
+     * @return Builder<UserTestAnswer>
+     */
     public function scopeMissedFor(Builder $query, User $user): Builder
     {
-        return $query->where('user_test_answers.is_correct', false)
-            ->whereHas('userTest', function ($userTestQuery) use ($user): void {
-                /** @var Builder<UserTest> $userTestQuery */
-                $userTestQuery->visibleInGuestAnalytics($user)
-                    ->where('user_id', $user->id)
-                    ->where('status', 'completed')
-                    ->excludingAbsorbedSections()
-                    ->whereHas('test', fn ($testQuery) => $testQuery->where('title', '!=', 'Test Preview'));
+        return $this->scopeForCompletedAnalyticsTests($query, $user)
+            ->where('user_test_answers.is_correct', false);
+    }
+
+    /**
+     * Questions whose latest completed correct answer (test or drill) occurred after their latest miss.
+     *
+     * @param  list<int>  $questionIds
+     * @return list<int>
+     */
+    public static function clearedQuestionIds(User $user, array $questionIds): array
+    {
+        $ids = array_values(array_unique(array_map('intval', $questionIds)));
+        if ($ids === []) {
+            return [];
+        }
+
+        /** @var array<int, int> $requestedCanonicalMap */
+        $requestedCanonicalMap = [];
+        Question::withTrashed()
+            ->whereIn('id', $ids)
+            ->get(['id', 'canonical_question_id'])
+            ->each(function (Question $q) use (&$requestedCanonicalMap): void {
+                $requestedCanonicalMap[(int) $q->id] = (int) ($q->canonical_question_id ?: $q->id);
             });
+        foreach ($ids as $id) {
+            $requestedCanonicalMap[$id] ??= $id;
+        }
+        $canonicalIds = array_values(array_unique(array_values($requestedCanonicalMap)));
+
+        /** @var array<int, int> $familyMap */
+        $familyMap = [];
+        foreach ($canonicalIds as $cid) {
+            $familyMap[$cid] = $cid;
+        }
+        Question::withTrashed()
+            ->whereIn('canonical_question_id', $canonicalIds)
+            ->orWhereIn('id', $canonicalIds)
+            ->get(['id', 'canonical_question_id'])
+            ->each(function (Question $q) use (&$familyMap): void {
+                $familyMap[(int) $q->id] = (int) ($q->canonical_question_id ?: $q->id);
+            });
+        $allFamilyIds = array_keys($familyMap);
+
+        /** @var array<int, int> $latestMiss */
+        $latestMiss = [];
+        /** @var array<int, int> $latestCorrect */
+        $latestCorrect = [];
+
+        $testRows = self::query()
+            ->forCompletedAnalyticsTests($user)
+            ->join('user_tests as ut', 'ut.id', '=', 'user_test_answers.user_test_id')
+            ->whereIn('user_test_answers.question_id', $allFamilyIds)
+            ->get([
+                'user_test_answers.question_id',
+                'user_test_answers.is_correct',
+                'ut.completed_at as test_completed_at',
+                'user_test_answers.updated_at',
+                'user_test_answers.created_at',
+            ]);
+
+        foreach ($testRows as $row) {
+            $canonicalId = $familyMap[(int) $row->question_id] ?? (int) $row->question_id;
+            $rawTs = $row->getAttribute('test_completed_at') ?? $row->updated_at ?? $row->created_at;
+            $ts = $rawTs !== null ? Carbon::parse((string) $rawTs)->getTimestamp() : 0;
+
+            if ($row->is_correct) {
+                $latestCorrect[$canonicalId] = max($latestCorrect[$canonicalId] ?? -1, $ts);
+            } else {
+                $latestMiss[$canonicalId] = max($latestMiss[$canonicalId] ?? -1, $ts);
+            }
+        }
+
+        $completedDrills = PracticeDrill::query()
+            ->where('user_id', $user->id)
+            ->where('status', 'completed')
+            ->get(['answers', 'completed_at', 'updated_at']);
+
+        foreach ($completedDrills as $drill) {
+            if (! is_array($drill->answers)) {
+                continue;
+            }
+            $fallbackTs = ($drill->completed_at ?? $drill->updated_at)?->getTimestamp() ?? 0;
+            foreach ($drill->answers as $questionKey => $entry) {
+                $canonicalId = $familyMap[(int) $questionKey] ?? null;
+                if ($canonicalId === null) {
+                    continue;
+                }
+                $checkedAt = $entry['checked_at'] ?? null;
+                $ts = is_string($checkedAt) && trim($checkedAt) !== ''
+                    ? Carbon::parse($checkedAt)->getTimestamp()
+                    : $fallbackTs;
+
+                if (! empty($entry['is_correct'])) {
+                    $latestCorrect[$canonicalId] = max($latestCorrect[$canonicalId] ?? -1, $ts);
+                } else {
+                    $latestMiss[$canonicalId] = max($latestMiss[$canonicalId] ?? -1, $ts);
+                }
+            }
+        }
+
+        return array_values(array_filter(
+            $ids,
+            static function (int $qId) use ($requestedCanonicalMap, $latestCorrect, $latestMiss): bool {
+                $canonicalId = $requestedCanonicalMap[$qId] ?? $qId;
+
+                return isset($latestCorrect[$canonicalId], $latestMiss[$canonicalId])
+                    && $latestCorrect[$canonicalId] > $latestMiss[$canonicalId];
+            }
+        ));
     }
 
     /** @return BelongsTo<UserTest, $this> */

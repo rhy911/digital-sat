@@ -8,6 +8,7 @@ use App\Services\ProgressChartService;
 use App\Services\ProgressDossierService;
 use App\Services\ProgressPdfChartService;
 use App\Support\PdfDocument;
+use App\Support\SatExamSchedule;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -55,23 +56,57 @@ class ProgressController extends Controller
 
     public function updateGoal(Request $request): JsonResponse
     {
+        $today = now(SatExamSchedule::TIMEZONE)->toDateString();
+        $maxDate = now(SatExamSchedule::TIMEZONE)->addYears(2)->toDateString();
+
         $validated = $request->validate([
             'target_score' => ['nullable', 'integer', 'min:400', 'max:1600'],
+            'target_exam_date' => ['nullable', 'date_format:Y-m-d', "after_or_equal:{$today}", "before_or_equal:{$maxDate}"],
         ]);
 
-        $target = ($validated['target_score'] ?? null) !== null ? (int) $validated['target_score'] : null;
-        if ($target !== null) {
-            // Round to nearest 10
-            $target = (int) (round($target / 10) * 10);
+        $user = $request->user();
+        $updates = [];
+
+        if ($request->has('target_score')) {
+            $target = ($validated['target_score'] ?? null) !== null ? (int) $validated['target_score'] : null;
+            if ($target !== null) {
+                // Round to nearest 10
+                $target = (int) (round($target / 10) * 10);
+            }
+            $updates['target_score'] = $target;
         }
 
-        $request->user()->update([
-            'target_score' => $target,
-        ]);
+        if ($request->has('target_exam_date')) {
+            $updates['target_exam_date'] = $validated['target_exam_date'] ?? null;
+        }
+
+        if ($updates !== []) {
+            $user->update($updates);
+        }
+
+        $latestScore = $user->userTests()
+            ->visibleInGuestAnalytics($user)
+            ->where('status', 'completed')
+            ->where('attempt_type', '!=', 'section')
+            ->whereNotNull('total_score')
+            ->whereNotNull('score_reading_writing')
+            ->whereNotNull('score_math')
+            ->whereHas('test', fn ($q) => $q->where('title', '!=', 'Test Preview'))
+            ->orderByDesc('completed_at')
+            ->orderByDesc('id')
+            ->value('total_score');
+
+        $targetScore = $user->target_score !== null ? (int) $user->target_score : null;
 
         return response()->json([
             'success' => true,
-            'target_score' => $target,
+            'target_score' => $targetScore,
+            'target_exam_date' => $user->target_exam_date?->toDateString(),
+            'countdown' => SatExamSchedule::countdownSummary(
+                $user->target_exam_date,
+                $targetScore,
+                $latestScore !== null ? (int) $latestScore : null,
+            ),
         ]);
     }
 

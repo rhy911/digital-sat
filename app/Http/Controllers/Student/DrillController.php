@@ -32,9 +32,12 @@ class DrillController extends Controller
         $user = $request->user();
         abort_if($user->is_guest, 403);
 
+        $allMissedIds = $this->allMissedQuestionIds($user);
+        $unresolvedMissedIds = $this->unresolvedMissedQuestionIds($user, $allMissedIds);
+
         $poolSummary = [
             'all' => $this->poolBuckets($this->entitledBankQuestionIds($user)),
-            'missed' => $this->poolBuckets($this->missedQuestionIds($user)),
+            'missed' => $this->poolBuckets($unresolvedMissedIds),
         ];
 
         $availableDomains = collect(array_merge($poolSummary['all'], $poolSummary['missed']))
@@ -59,6 +62,7 @@ class DrillController extends Controller
         return view('student.drills.index', [
             'user' => $user,
             'poolSummary' => $poolSummary,
+            'hasClearedMistakes' => count($allMissedIds) > count($unresolvedMissedIds),
             'availableDomains' => $availableDomains,
             'recentDrills' => $recentDrills,
             'prefill' => [
@@ -85,7 +89,7 @@ class DrillController extends Controller
         ]);
 
         $candidateIds = $validated['source'] === 'missed'
-            ? $this->missedQuestionIds($user)
+            ? $this->unresolvedMissedQuestionIds($user)
             : $this->entitledBankQuestionIds($user);
 
         $query = Question::query()
@@ -339,7 +343,7 @@ class DrillController extends Controller
     }
 
     /** @return list<int> */
-    private function missedQuestionIds(User $user): array
+    private function allMissedQuestionIds(User $user): array
     {
         return UserTestAnswer::missedFor($user)
             ->join('questions as q', 'q.id', '=', 'user_test_answers.question_id')
@@ -350,6 +354,17 @@ class DrillController extends Controller
             ->map(fn ($id) => (int) $id)
             ->values()
             ->all();
+    }
+
+    /**
+     * @param  list<int>|null  $allMissedIds
+     * @return list<int>
+     */
+    private function unresolvedMissedQuestionIds(User $user, ?array $allMissedIds = null): array
+    {
+        $missedIds = $allMissedIds ?? $this->allMissedQuestionIds($user);
+
+        return array_values(array_diff($missedIds, UserTestAnswer::clearedQuestionIds($user, $missedIds)));
     }
 
     /**

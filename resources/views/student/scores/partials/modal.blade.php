@@ -58,9 +58,9 @@
             <div class="sd-modal-section-label" style="margin-top: 1.25rem;">Explanation</div>
             <div class="sd-modal-expl-box" id="modalExplanation"></div>
 
-            {{-- Choice-by-choice Rationales (when available) --}}
+            {{-- Choice-by-choice Rationales (always shown for MCQ) --}}
             <div id="modalChoiceRationales" hidden style="margin-top: 1rem;">
-                <div class="sd-modal-section-label">Why each choice</div>
+                <div class="sd-modal-section-label">Choice Rationales</div>
                 <div class="sd-modal-rationales" id="modalChoiceRationalesList"></div>
             </div>
 
@@ -100,6 +100,10 @@
                 </div>
                 <p id="modalErrorReviewStatus" style="font-size:.775rem;color:var(--ds-text-secondary, #475569);margin:.45rem 0 0;" aria-live="polite"></p>
             </div>
+
+            @unless(auth()->user()?->is_guest)
+                <x-student.report-issue-panel id-prefix="modalReport" />
+            @endunless
         </div>
 
         <div class="sd-modal-footer" style="display: flex; justify-content: space-between; align-items: center; gap: 0.75rem;">
@@ -114,6 +118,7 @@
             </div>
             <div style="display: flex; gap: 0.5rem; align-items: center;">
                 @unless(auth()->user()?->is_guest)
+                    <button type="button" class="sd-page-btn" id="modalReportIssueBtn" aria-expanded="false" aria-controls="modalReportPanel">Report issue</button>
                     <a id="modalDiscussForumLink" class="sd-page-btn" hidden>Discuss in Forum</a>
                 @endunless
                 <button class="sd-modal-btn-close" id="reviewModalCloseBtn2" type="button">Close</button>

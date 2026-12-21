@@ -201,6 +201,10 @@ class ScoreReportService
             ? QuestionContentRenderer::markdown((string) $rawExplanation)
             : null;
 
+        $choiceRationales = $type === 'multiple_choice'
+            ? $this->renderChoiceRationales($snapshot['explanation'] ?? null)
+            : [];
+
         $isOmitted = $answer->selected_answer === null || (string) $answer->selected_answer === '';
         $selectedAnswer = $isOmitted ? null : (string) $answer->selected_answer;
 
@@ -214,6 +218,7 @@ class ScoreReportService
             'is_correct' => (bool) $answer->is_correct,
             'is_omitted' => $isOmitted,
             'explanation' => $explanationHtml,
+            'choice_rationales' => $choiceRationales,
             'skill_domain' => $snapshot['skill_domain'] ?? null,
             'domain_label' => $this->domainLabel($snapshot['skill_domain'] ?? 'other'),
             'section_type' => $snapshot['section_type'] ?? null,
@@ -397,6 +402,8 @@ class ScoreReportService
 
             $questionData = [
                 'id'                   => $answer->id,
+                'question_id'          => (int) $answer->question_id,
+                'user_test_id'         => (int) $userTest->id,
                 'idx'                  => $idx,
                 'review_url'           => route('student.scores.answers.review', [$userTest, $answer]),
                 'reviewable'           => $this->hasReviewStorage() && ! $answer->is_correct,
@@ -747,18 +754,24 @@ class ScoreReportService
     /** @return array<string, string> */
     public function choiceRationalesFor(\App\Models\Question $question): array
     {
-        if ($question->question_type !== \App\Models\Question::TYPE_MCQ) {
-            return [];
-        }
+        return $question->question_type === \App\Models\Question::TYPE_MCQ
+            ? $this->renderChoiceRationales($question->explanation)
+            : [];
+    }
 
-        $explanation = $question->explanation;
+    /**
+     * @param  array<string, mixed>|\App\Models\QuestionExplanation|null  $explanation
+     * @return array<string, string>
+     */
+    private function renderChoiceRationales(array|\App\Models\QuestionExplanation|null $explanation): array
+    {
         if ($explanation === null) {
             return [];
         }
 
         $choiceRationales = [];
         foreach (['A' => 'rationale_a', 'B' => 'rationale_b', 'C' => 'rationale_c', 'D' => 'rationale_d'] as $label => $col) {
-            $rawRationale = trim((string) ($explanation->{$col} ?? ''));
+            $rawRationale = trim((string) (is_array($explanation) ? ($explanation[$col] ?? '') : ($explanation->{$col} ?? '')));
             if ($rawRationale !== '') {
                 $choiceRationales[$label] = QuestionContentRenderer::markdown($rawRationale);
             }

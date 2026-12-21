@@ -1831,6 +1831,14 @@ table.sd-table td {
     font-size: 0.875rem;
     line-height: 1.55;
 }
+.sd-rationale-item.is-correct {
+    background: var(--ds-progress-soft, #f0fdf4);
+    border-color: var(--ds-progress-line, #bbf7d0);
+}
+.sd-rationale-item.is-wrong-choice {
+    background: var(--ds-danger-soft, #fef2f2);
+    border-color: color-mix(in oklab, var(--ds-danger, #dc2626) 30%, transparent);
+}
 .sd-rationale-item strong {
     display: inline-flex;
     align-items: center;
@@ -1842,8 +1850,24 @@ table.sd-table td {
     color: var(--ds-ink, #10234a);
     font-size: 0.78rem;
 }
+.sd-rationale-item.is-correct strong {
+    background: var(--ds-progress-strong, #15803d);
+    color: var(--ds-text-inverse, #ffffff);
+}
+.sd-rationale-item.is-wrong-choice strong {
+    background: var(--ds-danger, #b91c1c);
+    color: var(--ds-text-inverse, #ffffff);
+}
+.sd-rationale-item__meta {
+    margin-bottom: 0.25rem;
+}
 .sd-rationale-item__body > :last-child {
     margin-bottom: 0;
+}
+.sd-rationale-item__empty {
+    margin: 0;
+    color: var(--ds-text-tertiary, #64748b);
+    font-style: italic;
 }
 
 /* ---------- Cross-Test Error Log ---------- */
@@ -1988,6 +2012,14 @@ table.sd-table td {
 .error-log-pill--section {
     background: var(--ds-primary-soft, #eaf0ff);
     color: var(--ds-primary, #2f5bea);
+}
+.error-log-pill--cleared {
+    background: var(--ds-progress-soft, #ecfdf5);
+    color: var(--ds-progress-strong, #065f46);
+}
+.error-log-pill--unresolved {
+    background: var(--ds-warning-soft, #fef3c7);
+    color: var(--ds-warning-strong, #92400e);
 }
 .error-log-card__meta h2 {
     margin: 0;

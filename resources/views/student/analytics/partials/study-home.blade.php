@@ -1,4 +1,11 @@
-<div class="study-home" x-data="studentHome(@js(['endpoint' => route('student.progress.goal'), 'guideEndpoint' => route('student.home.guide'), 'csrf' => csrf_token(), 'goal' => $user->target_score, 'latestScore' => $latestComparableAttempt ? (int) $latestComparableAttempt->total_score : null, 'scores' => array_column($homeScoreTrend['attempts'], 'score'), 'guideExpanded' => $canUseTeacherWorkspace ? true : $homeGuide['expanded']]))">
+@php
+    $examCountdown = \App\Support\SatExamSchedule::countdownSummary(
+        $user->target_exam_date,
+        $user->target_score !== null ? (int) $user->target_score : null,
+        $latestComparableAttempt?->total_score !== null ? (int) $latestComparableAttempt->total_score : null,
+    );
+@endphp
+<div class="study-home" x-data="studentHome(@js(['endpoint' => route('student.progress.goal'), 'guideEndpoint' => route('student.home.guide'), 'csrf' => csrf_token(), 'goal' => $user->target_score, 'latestScore' => $latestComparableAttempt ? (int) $latestComparableAttempt->total_score : null, 'scores' => array_column($homeScoreTrend['attempts'], 'score'), 'guideExpanded' => $canUseTeacherWorkspace ? true : $homeGuide['expanded'], 'countdown' => $examCountdown]))">
     <header class="study-home__welcome">
         <div>
             <p class="study-home__eyebrow">{{ $primaryClassroom?->name ?? $todayLabel }}</p>

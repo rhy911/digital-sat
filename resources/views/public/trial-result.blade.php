@@ -66,6 +66,29 @@
                             <div class="prose prose-slate max-w-none leading-relaxed">{!! $sampleReview['explanation'] !!}</div>
                         </div>
                     @endif
+                    @if (($sampleReview['question_type'] ?? '') === 'multiple_choice' && ! empty($sampleReview['choices']))
+                        <div class="mt-4 space-y-2">
+                            <p class="text-sm font-bold text-slate-900">Choice Rationales</p>
+                            @foreach ($sampleReview['choices'] as $choice)
+                                @php
+                                    $isCorrectChoice = ! empty($choice['is_correct']);
+                                    $rationaleHtml = $sampleReview['choice_rationales'][$choice['label']] ?? null;
+                                @endphp
+                                <div class="flex items-start gap-2.5 rounded-lg border p-3 text-sm {{ $isCorrectChoice ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950' : 'border-slate-200 bg-slate-50/60 text-slate-800' }}">
+                                    <span class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-bold text-xs {{ $isCorrectChoice ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-700' }}">{{ $choice['label'] }}</span>
+                                    <div class="flex-1 min-w-0">
+                                        @if ($rationaleHtml)
+                                            <div class="prose prose-slate max-w-none leading-relaxed">{!! $rationaleHtml !!}</div>
+                                        @elseif ($isCorrectChoice && ! empty($sampleReview['explanation']))
+                                            <p class="m-0 italic text-slate-500">Correct answer — see the explanation above.</p>
+                                        @else
+                                            <p class="m-0 italic text-slate-500">No rationale has been added for choice {{ $choice['label'] }} yet.</p>
+                                        @endif
+                                    </div>
+                                </div>
+                            @endforeach
+                        </div>
+                    @endif
                 </article>
             @else
                 <p class="mt-6 rounded-xl border border-slate-200 bg-white p-5 text-slate-600">A sample question review is not available for this attempt. Create an account to open the full report when the saved answer data is available.</p>
@@ -74,8 +97,19 @@
             <section class="mt-6 rounded-2xl border border-blue-200 bg-blue-50 p-6 sm:p-8">
                 <h2 class="text-2xl font-bold text-[#10234A]">Keep your result and unlock the full review.</h2>
                 <p class="mt-3 leading-7 text-slate-700">Create an account to save this test, review every answer, and see your skill analysis and mistake patterns.</p>
-                <div class="mt-5 flex flex-col gap-3 sm:flex-row">
+                <div class="mt-5 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
                     <form method="POST" action="{{ route('public-trial.account', [$userTest, 'signup']) }}" data-trial-transfer>@csrf<x-ui.button type="submit">Create a free account</x-ui.button></form>
+                    @if (\App\Http\Controllers\Auth\GoogleAuthController::isConfigured())
+                        <form method="POST" action="{{ route('public-trial.account', [$userTest, 'google']) }}" data-trial-transfer>
+                            @csrf
+                            <x-ui.button type="submit" variant="secondary">
+                                <x-slot:icon>
+                                    <x-auth.google-icon />
+                                </x-slot:icon>
+                                Continue with Google
+                            </x-ui.button>
+                        </form>
+                    @endif
                     <form method="POST" action="{{ route('public-trial.account', [$userTest, 'signin']) }}" data-trial-transfer>@csrf<x-ui.button type="submit" variant="secondary">Sign in to save this result</x-ui.button></form>
                 </div>
             </section>

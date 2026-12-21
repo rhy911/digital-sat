@@ -78,10 +78,13 @@
                         </section>
                     </div>
 
+                    <x-student.report-issue-panel id-prefix="drillReport" />
+
                     <footer class="drill-stage__foot">
                         <div class="drill-stage__nav">
                             <x-ui.button type="button" variant="secondary" size="sm" data-prev-btn>&larr; Previous</x-ui.button>
                             <x-ui.button type="button" variant="secondary" size="sm" data-next-btn>Next &rarr;</x-ui.button>
+                            <x-ui.button type="button" variant="secondary" size="sm" data-drill-report-btn aria-expanded="false" aria-controls="drillReportPanel">Report issue</x-ui.button>
                         </div>
                         @if($drill->status !== 'completed')
                             <x-ui.button type="button" data-check-btn>Check answer</x-ui.button>
@@ -99,6 +102,7 @@
                 if (!root) return;
 
                 const questions = @js($questions);
+                const drillId = @js((int) $drill->id);
                 const isCompleted = @js($drill->status === 'completed');
                 const answerUrl = @js(route('student.drills.answer', $drill));
                 const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
@@ -129,6 +133,20 @@
                 const prevBtn = root.querySelector('[data-prev-btn]');
                 const nextBtn = root.querySelector('[data-next-btn]');
                 const checkBtn = root.querySelector('[data-check-btn]');
+                let drillReport = { reset() {} };
+                const initDrillReport = () => {
+                    if (typeof window.bindQuestionReportPanel === 'function') {
+                        drillReport = window.bindQuestionReportPanel('drillReport', root.querySelector('[data-drill-report-btn]'), () => {
+                            const q = questions[currentIdx];
+                            return q ? { question_id: q.id, practice_drill_id: drillId } : null;
+                        });
+                    }
+                };
+                if (document.readyState === 'loading') {
+                    document.addEventListener('DOMContentLoaded', initDrillReport, { once: true });
+                } else {
+                    initDrillReport();
+                }
 
                 let selectedDraft = '';
 
@@ -176,17 +194,33 @@
                         explanationEl.hidden = true;
                     }
 
-                    const rationales = Object.entries(q.result.choice_rationales ?? {});
-                    if (rationales.length > 0) {
+                    const rationaleMap = q.result.choice_rationales ?? {};
+                    const isMcqWithChoices = q.question_type === 'multiple_choice' && Array.isArray(q.choices) && q.choices.length > 0;
+                    const rationaleEntries = isMcqWithChoices
+                        ? q.choices.map((c) => [c.label, rationaleMap[c.label] || ''])
+                        : Object.entries(rationaleMap);
+
+                    if (rationaleEntries.length > 0) {
                         const heading = document.createElement('h3');
-                        heading.textContent = 'Why each choice';
-                        rationalesEl.replaceChildren(heading, ...rationales.map(([label, html]) => {
+                        heading.textContent = 'Choice Rationales';
+                        rationalesEl.replaceChildren(heading, ...rationaleEntries.map(([label, html]) => {
                             const row = document.createElement('div');
                             row.className = 'drill-rationale-item';
                             const badge = document.createElement('strong');
                             badge.textContent = label;
                             const body = document.createElement('div');
-                            body.innerHTML = html;
+                            if (html) {
+                                body.innerHTML = html;
+                            } else {
+                                const empty = document.createElement('p');
+                                empty.style.margin = '0';
+                                empty.style.fontStyle = 'italic';
+                                empty.style.color = 'var(--ds-text-tertiary, #64748b)';
+                                empty.textContent = q.result.correct_answer === label && q.result.explanation_html
+                                    ? 'Correct answer — see the explanation above.'
+                                    : `No rationale has been added for choice ${label} yet.`;
+                                body.appendChild(empty);
+                            }
                             row.append(badge, body);
                             return row;
                         }));
@@ -206,6 +240,7 @@
                     if (!q) return;
 
                     renderJumper();
+                    drillReport.reset();
                     errorEl.hidden = true;
                     selectedDraft = q.saved_answer || '';
 

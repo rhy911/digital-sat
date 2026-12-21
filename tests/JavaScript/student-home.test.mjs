@@ -1,6 +1,6 @@
 import { test, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { studentHome } from '../../resources/js/student/home.js';
+import { progressGoal, studentHome } from '../../resources/js/student/home.js';
 
 afterEach(() => mock.restoreAll());
 
@@ -121,4 +121,89 @@ test('guide errors retain visibility and give an actionable recovery', async () 
         assert.match(state.guideError, /try again|retry/i);
         stub.mock.restore();
     }
+});
+
+test('studentHome syncs countdown chip when server returns updated countdown', async () => {
+    const state = editor();
+    state.countdown = { state: 'upcoming', days: 42, text: '42 days to Mar SAT · +100 pts to 1400', date: '2027-03-13' };
+    state.target = '1500';
+    mock.method(globalThis, 'fetch', async () => ({
+        ok: true,
+        json: async () => ({
+            success: true,
+            target_score: 1500,
+            countdown: { state: 'upcoming', days: 42, text: '42 days to Mar SAT · +200 pts to 1500', date: '2027-03-13' },
+        }),
+    }));
+    await state.saveGoal();
+    assert.equal(state.countdown.text, '42 days to Mar SAT · +200 pts to 1500');
+});
+
+test('progressGoal saves score, picks and clears exam date, updates reactive metrics, and guards errors', async () => {
+    const state = progressGoal({ endpoint: '/goal', csrf: 'tok', targetScore: 1400, latestScore: 1300, examDate: '', countdown: null });
+
+    assert.equal(state.goalGapText, '100 pts to go');
+    assert.equal(state.goalProgressPct, 93);
+
+    // Invalid score never posts
+    const invalidFetch = mock.method(globalThis, 'fetch');
+    state.target = '350';
+    await state.saveScore();
+    assert.equal(invalidFetch.mock.callCount(), 0);
+    assert.equal(state.scoreInvalid, true);
+    assert.match(state.error, /400 to 1600/);
+    invalidFetch.mock.restore();
+
+    // Saving a score <= latestScore updates reactive gap and reached state
+    const scoreFetch = mock.method(globalThis, 'fetch', async () => ({
+        ok: true,
+        json: async () => ({ success: true, target_score: 1300, countdown: null }),
+    }));
+    state.target = '1300';
+    await state.saveScore();
+    assert.equal(state.savedTarget, 1300);
+    assert.equal(state.scoreInvalid, false);
+    assert.equal(state.goalReached, true);
+    assert.equal(state.goalGapText, 'Goal reached');
+    assert.equal(state.goalProgressPct, 100);
+    scoreFetch.mock.restore();
+
+    // Saving exam date chip posts target_exam_date and updates countdownLabel
+    const pickFetch = mock.method(globalThis, 'fetch', async () => ({
+        ok: true,
+        json: async () => ({
+            success: true,
+            target_score: 1300,
+            target_exam_date: '2027-03-13',
+            countdown: { state: 'upcoming', days: 82, text: '82 days to Mar SAT · Target 1300 reached' },
+        }),
+    }));
+    await state.saveExamDate('2027-03-13');
+    assert.deepEqual(JSON.parse(pickFetch.mock.calls[0].arguments[1].body), { target_exam_date: '2027-03-13' });
+    assert.equal(state.savedExamDate, '2027-03-13');
+    assert.equal(state.countdownLabel, '82 days to Mar SAT · Target 1300 reached');
+    pickFetch.mock.restore();
+
+    // 422 on invalid past date restores previous savedExamDate, sets dateInvalid, and surfaces server error
+    const errFetch = mock.method(globalThis, 'fetch', async () => ({
+        ok: false,
+        status: 422,
+        json: async () => ({ errors: { target_exam_date: ['The target exam date must be a date after or equal to today.'] } }),
+    }));
+    await state.saveExamDate('2020-01-01');
+    assert.equal(state.examDate, '2027-03-13');
+    assert.equal(state.dateInvalid, true);
+    assert.match(state.error, /after or equal to today/);
+    errFetch.mock.restore();
+
+    // Clearing sends explicit null
+    const clearFetch = mock.method(globalThis, 'fetch', async () => ({
+        ok: true,
+        json: async () => ({ success: true, target_score: 1300, target_exam_date: null, countdown: null }),
+    }));
+    await state.saveExamDate(null);
+    assert.deepEqual(JSON.parse(clearFetch.mock.calls[0].arguments[1].body), { target_exam_date: null });
+    assert.equal(state.savedExamDate, '');
+    assert.equal(state.countdown, null);
+    assert.equal(state.countdownLabel, '');
 });

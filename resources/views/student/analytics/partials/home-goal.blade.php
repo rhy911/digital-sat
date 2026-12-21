@@ -4,6 +4,15 @@
             <span class="home-goal__value home-num" x-text="savedGoal === null ? 'Not set' : savedGoal">{{ $user->target_score ?? 'Not set' }}</span>
         </div>
         <p class="home-goal__description" x-text="goalMessage">Set a target to track your score gap. You can set it later.</p>
+        @if(! empty($examCountdown))
+            <a href="{{ route('student.progress') }}#section-scores"
+                class="exam-chip {{ $examCountdown['state'] === 'past' ? 'exam-chip--past' : '' }}"
+                @if($examCountdown['state'] !== 'past') x-text="countdown?.text" @endif>
+                {{ $examCountdown['state'] === 'past' ? $examCountdown['text'].' · Update exam date' : $examCountdown['text'] }}
+            </a>
+        @else
+            <a href="{{ route('student.progress') }}#section-scores" class="study-link">Set SAT exam date →</a>
+        @endif
         <button type="button" class="home-link" x-ref="goalEdit" x-show="!editingGoal" @click="editGoal" x-cloak x-text="savedGoal === null ? 'Set target goal' : 'Edit target goal'">Edit target goal</button>
         <form class="home-goal__form" x-show="editingGoal" :aria-busy="saving" @submit.prevent="saveGoal()" novalidate x-cloak>
             <div class="home-goal__presets" role="group" aria-label="Target score presets">
