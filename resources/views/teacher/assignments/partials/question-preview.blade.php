@@ -230,13 +230,59 @@
             @endif
         </div>
 
-        <!-- Explanation (for completed tests) -->
-        @if (!$isInProgress && $userAnswer->question?->explanation?->explanation)
-            <div class="mt-4 p-4 bg-indigo-50/50 border border-indigo-100 rounded-lg">
-                <span class="text-sm font-bold text-indigo-800 uppercase tracking-wider block mb-2">Explanation</span>
-                <div class="text-sm text-indigo-900 leading-relaxed prose prose-sm max-w-none">
-                    {!! \App\Support\QuestionContentRenderer::markdown($userAnswer->question->explanation->explanation) !!}
+        {{-- Explanation & Choice Rationales (for completed tests) --}}
+        @if (!$isInProgress)
+            @php
+                $hasExplText = filled($userAnswer->question?->explanation?->explanation);
+                $isMcqPreview = $userAnswer->question?->question_type === \App\Models\Question::TYPE_MCQ
+                    && $userAnswer->question->answerChoices->isNotEmpty();
+                $previewRationales = $isMcqPreview
+                    ? app(\App\Services\ScoreReportService::class)->choiceRationalesFor($userAnswer->question)
+                    : [];
+            @endphp
+            <div class="mt-4 p-4 bg-indigo-50/50 border border-indigo-100 rounded-lg space-y-3">
+                <div>
+                    <span class="text-sm font-bold text-indigo-800 uppercase tracking-wider block mb-2">Explanation</span>
+                    @if ($hasExplText)
+                        <div class="text-sm text-indigo-900 leading-relaxed prose prose-sm max-w-none">
+                            {!! \App\Support\QuestionContentRenderer::markdown($userAnswer->question->explanation->explanation) !!}
+                        </div>
+                    @else
+                        <p class="text-sm italic text-slate-500 m-0">No explanation is available for this question.</p>
+                    @endif
                 </div>
+
+                @if ($isMcqPreview)
+                    <div class="pt-3 border-t border-indigo-200/70 space-y-2">
+                        <span class="text-sm font-bold text-indigo-800 uppercase tracking-wider block">Choice Rationales</span>
+                        <div class="space-y-2">
+                            @foreach ($userAnswer->question->answerChoices->sortBy('order') as $choice)
+                                @php
+                                    $isCorrectChoice = (bool) $choice->is_correct;
+                                    $isStudentChoice = $choice->label === $userAnswer->selected_answer;
+                                    $rationaleHtml = $previewRationales[$choice->label] ?? null;
+                                @endphp
+                                <div class="flex items-start gap-2.5 p-2.5 rounded-lg border text-sm {{ $isCorrectChoice ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950' : ($isStudentChoice ? 'bg-rose-50/70 border-rose-200 text-rose-950' : 'bg-white border-slate-200 text-slate-800') }}">
+                                    <span class="w-6 h-6 rounded-full flex items-center justify-center font-bold text-sm shrink-0 {{ $isCorrectChoice ? 'bg-emerald-700 text-white' : ($isStudentChoice ? 'bg-rose-700 text-white' : 'bg-slate-100 text-slate-700 border border-slate-300') }}">{{ $choice->label }}</span>
+                                    <div class="flex-1 min-w-0">
+                                        @if ($isCorrectChoice)
+                                            <span class="inline-block text-sm font-bold uppercase tracking-wider text-emerald-800 mb-0.5">Correct answer</span>
+                                        @elseif ($isStudentChoice)
+                                            <span class="inline-block text-sm font-bold uppercase tracking-wider text-rose-800 mb-0.5">Student choice</span>
+                                        @endif
+                                        @if ($rationaleHtml)
+                                            <div class="leading-relaxed prose prose-sm max-w-none">{!! $rationaleHtml !!}</div>
+                                        @elseif ($isCorrectChoice && $hasExplText)
+                                            <p class="m-0 italic text-slate-500">Correct answer — see the explanation above.</p>
+                                        @else
+                                            <p class="m-0 italic text-slate-500">No rationale has been added for choice {{ $choice->label }} yet.</p>
+                                        @endif
+                                    </div>
+                                </div>
+                            @endforeach
+                        </div>
+                    </div>
+                @endif
             </div>
         @endif
     </div>

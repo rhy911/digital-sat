@@ -1,5 +1,5 @@
 :root {
-    /* Manila portfolio palette (light, warm) */
+    /* Shared workspace palette */
     --app-bg: #f1f2f5;
     --panel: #ffffff;
     --border: rgba(26, 32, 44, 0.08);
@@ -26,14 +26,9 @@
     --rail-item-active-fg: var(--ds-rail-item-active-fg, #ffffff);
     --rail-item-active-icon: var(--ds-rail-item-active-icon, #60a5fa);
     --class-col-bg: #ffffff;
-    --manila: #f1e5c9;
-    --manila-ink: #1a202c;
-    --manila-soft: #5c523d;
-    --binder-bg: #fcf9f2;
-    --binder-border: #e2d0a7;
 
     /* Classroom variables — prefer design-tokens.css --ds-* (single source of truth),
-                   fall back to the local Manila palette above when unavailable. Same --cw-* -> --ds-*
+                   fall back to the local palette above when unavailable. Same --cw-* -> --ds-*
                    mapping as classroom.css so the two stylesheets stop fighting over :root. */
     --cw-ink: var(--ds-ink, var(--ink));
     --cw-ink-strong: var(--ds-ink-strong, var(--ink));
@@ -101,11 +96,6 @@ body {
     font-family: "IBM Plex Mono", monospace;
 }
 
-.handwriting {
-    font-family: var(--font-hand), "Lora", Georgia, serif;
-    font-style: italic;
-}
-
 button {
     font-family: inherit;
     cursor: pointer;
@@ -118,20 +108,6 @@ textarea {
 }
 
 /* ============ APP SHELL & ICON RAIL: see resources/css/shell.css ============ */
-
-.index-card.is-unread {
-    background: var(--accent-soft);
-}
-
-.notif-dot {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--accent);
-    margin-right: 4px;
-    vertical-align: middle;
-}
 
 /* ============ ANNOUNCEMENTS FEED ============ */
 /* ============ ANNOUNCEMENTS FEED ============ */
@@ -743,7 +719,6 @@ textarea {
 .class-item {
     background: #ffffff;
     border: 1px solid #e2e8f0;
-    border-left: 3px solid #cbd5e1;
     border-radius: 9px;
     padding: 11px 13px;
     cursor: pointer;
@@ -767,8 +742,7 @@ textarea {
 .sidebar-item.selected,
 .class-item.selected {
     background: #f0f7ff !important;
-    border-color: #bfdbfe !important;
-    border-left-color: var(--accent, #2a4d8f) !important;
+    border-color: var(--ds-brand-line, #9db5ff) !important;
     box-shadow: 0 2px 6px rgba(42, 77, 143, 0.08);
     color: var(--ink) !important;
 }
@@ -943,31 +917,19 @@ textarea {
     background: rgba(26, 32, 44, 0.12);
 }
 
-/* ============ LEDGER PANE (main workspace + corkboard) ============ */
+/* ============ LEDGER PANE (single-column workspace) ============ */
 .ledger-pane {
     overflow-y: auto;
     scrollbar-gutter: stable;
     height: 100vh;
     background: var(--app-bg);
     padding: 20px 40px;
-    display: grid;
-    grid-template-columns: 1fr 320px;
-    gap: 36px;
-    align-items: start;
-}
-
-.ledger-pane.no-corkboard {
     display: block;
-    grid-template-columns: 1fr !important;
 }
 
 .ledger-pane.no-corkboard .binder-panel {
     max-width: 1200px;
     margin: 0 auto;
-}
-
-.ledger-pane.no-corkboard > .ledger-corkboard {
-    display: none !important;
 }
 
 .pinned-note-card {
@@ -1431,7 +1393,7 @@ td.num {
 }
 
 .cw-pagination__btn:hover:not(:disabled) {
-    background: var(--binder-bg, #fcf9f2);
+    background: var(--ds-brand-soft, #eaf0ff);
     border-color: var(--accent, #2a4d8f);
     color: var(--accent, #2a4d8f);
 }
@@ -1554,62 +1516,25 @@ td.num {
     background: #8a4b12;
 }
 
-/* ============ LEGACY NOTIFICATION NOTE STYLES ============ */
+/* ============ FORM NOTE HELPERS ============ */
 
-.cork-header {
-    font-size: 11px;
-    font-weight: 800;
-    letter-spacing: 1.5px;
-    text-transform: uppercase;
-    color: #4a2e13;
-    border-bottom: 2px solid rgba(74, 46, 19, 0.2);
-    padding-bottom: 6px;
-    margin-bottom: 4px;
-}
-
-.cork-note {
-    background: var(--manila);
-    color: var(--manila-ink);
-    border-radius: 4px;
-    padding: 16px;
-    position: relative;
-    box-shadow: 3px 5px 12px rgba(0, 0, 0, 0.3);
-}
-
-.cork-note::before {
-    content: "";
-    position: absolute;
-    top: -7px;
-    left: 18px;
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    background: radial-gradient(circle at 35% 30%, #ef4444, #7f1d1d);
-    box-shadow: 0 3px 5px rgba(0, 0, 0, 0.3);
-}
-
-.cork-note h3,
 .form-note h3 {
     font-size: 13px;
     font-weight: 700;
     margin-bottom: 12px;
-    color: var(--manila-ink);
+    color: var(--ds-text-primary, #10234a);
     padding-top: 4px;
 }
 
-.cork-note label,
 .form-note label {
     font-size: 11px;
     font-weight: 700;
-    color: var(--manila-soft);
+    color: var(--ds-text-secondary, #566175);
     margin-bottom: 4px;
     text-transform: uppercase;
     letter-spacing: 0.3px;
 }
 
-.cork-note input,
-.cork-note select,
-.cork-note textarea,
 .form-note input,
 .form-note select,
 .form-note textarea {
@@ -1618,13 +1543,10 @@ td.num {
     border-radius: 6px;
     padding: 7px 9px;
     font-size: 12px;
-    background: #fbf6e9;
-    color: var(--manila-ink);
+    background: var(--ds-surface, #ffffff);
+    color: var(--ds-text-primary, #10234a);
 }
 
-.cork-note input:focus,
-.cork-note select:focus,
-.cork-note textarea:focus,
 .form-note input:focus,
 .form-note select:focus,
 .form-note textarea:focus {
@@ -1632,37 +1554,18 @@ td.num {
     border-color: var(--accent);
 }
 
-.cork-note .field,
 .form-note .field {
     margin-bottom: 10px;
 }
 
-.cork-note .field:last-of-type,
 .form-note .field:last-of-type {
     margin-bottom: 0;
 }
 
-.cork-empty {
-    font-size: 12px;
-    color: var(--manila-soft);
-    padding: 4px 2px;
-}
-
 .digest-line {
     font-size: 12px;
-    color: var(--manila-ink);
+    color: var(--ds-text-primary, #10234a);
     line-height: 1.5;
-}
-
-@media (max-width: 1180px) {
-    .ledger-pane {
-        grid-template-columns: 1fr;
-    }
-
-    .corkboard-pane {
-        position: static;
-        max-height: none;
-    }
 }
 
 @media (max-width: 1024px) {
@@ -1738,15 +1641,6 @@ td.num {
         width: 100%;
         max-width: 100%;
         box-sizing: border-box;
-    }
-
-    .corkboard-pane,
-    .ledger-corkboard {
-        min-width: 0;
-        width: 100%;
-        max-width: 100%;
-        box-sizing: border-box;
-        margin-top: 24px;
     }
 
     .ledger-header {
@@ -1856,23 +1750,6 @@ td.num {
     }
 }
 
-/* ============ PHONE: MOBILE SPATIAL BUDGET ============
-   docs/styling-system.md §4 — decoration that carries no information gives up
-   its space to content on phones. Lived in student/analytics.css before, which
-   no classroom view loads, so the rule never actually applied. */
-@media (max-width: 640px) {
-    .cork-note__pin,
-    .ds-tape-strip,
-    .ds-decorative-stamp {
-        display: none !important;
-    }
-
-    .cork-note {
-        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1) !important;
-        transform: none !important;
-    }
-}
-
 :focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
@@ -1960,11 +1837,6 @@ td.num {
     cursor: pointer;
 }
 
-.status-quote {
-    color: var(--accent);
-    font-size: 16px;
-}
-
 .score-value {
     font-size: 11px;
     font-weight: 700;
@@ -2013,6 +1885,13 @@ td.num {
     color: var(--ink);
 }
 
+.settings-input[readonly] {
+    background: var(--ds-surface-soft, #f8fafc);
+    color: var(--ink-soft);
+    border-color: var(--border);
+    cursor: default;
+}
+
 .btn-sm-ghost.danger {
     color: var(--red);
     border-color: var(--red);
@@ -2021,36 +1900,6 @@ td.num {
 .btn-sm-primary.btn-full {
     width: 100%;
     padding: 8px;
-}
-
-.btn-sm-primary.btn-pin {
-    display: inline-flex;
-    width: auto;
-    padding: 0.5rem 1.25rem;
-    margin-top: 12px;
-}
-
-.digest-stack {
-    display: flex;
-    flex-direction: column;
-    gap: 9px;
-}
-
-.digest-stack.tight {
-    gap: 6px;
-}
-
-.digest-line strong {
-    font-weight: 700;
-}
-
-.digest-line.row {
-    display: flex;
-    justify-content: space-between;
-}
-
-.digest-meta {
-    color: var(--manila-soft);
 }
 
 .pending-block {
@@ -2135,10 +1984,10 @@ td.num {
     left: 0;
     right: 0;
     top: 100%;
-    background: #fbf6e9;
+    background: var(--ds-surface, #ffffff);
     border: 1px solid rgba(22, 40, 63, 0.2);
     border-radius: 6px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
     max-height: 200px;
     overflow-y: auto;
     z-index: 100;
@@ -2153,7 +2002,7 @@ td.num {
     cursor: pointer;
     font-size: 12.5px;
     border-bottom: 1px solid rgba(22, 40, 63, 0.1);
-    color: var(--manila-ink);
+    color: var(--ds-text-primary, #10234a);
 }
 
 .teacher-search-item:hover {
@@ -2162,7 +2011,7 @@ td.num {
 
 .teacher-search-item-email {
     font-size: 11px;
-    color: var(--manila-soft);
+    color: var(--ds-text-secondary, #566175);
 }
 
 .radio-inline {
@@ -2297,7 +2146,7 @@ td.num {
     display: flex;
     align-items: center;
     justify-content: center;
-    font-family: var(--font-hand), "Lora", Georgia, serif;
+    font-family: var(--font-body);
     font-size: 1.5rem;
     font-weight: 900;
     color: var(--accent);
@@ -2378,33 +2227,67 @@ td.num {
 }
 .analysis-toolbar {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
+    flex-direction: column;
+    gap: 10px;
     margin-bottom: 16px;
     padding: 12px 14px;
     border-radius: 10px;
     background: var(--ds-surface);
     border: 1px solid var(--border-strong);
 }
+.analysis-toolbar__filters {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+}
+.analysis-toolbar__footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+}
 .analysis-toolbar__input {
     font-size: 0.875rem;
-    min-height: 36px;
-    padding: 7px 10px 7px 32px;
+    height: 38px;
+    min-height: 38px;
+    padding: 7px 10px 7px 34px;
     border-radius: 8px;
     border: 1px solid var(--border-strong);
-    background: #fff;
+    background-color: #fff;
     color: var(--ink);
 }
-.analysis-toolbar__select {
+.analysis-toolbar__select,
+.product-ui .analysis-toolbar__select {
     font-size: 0.875rem;
-    min-height: 36px;
-    padding: 7px 12px;
+    height: 38px;
+    min-height: 38px;
+    width: 100%;
+    min-width: 0;
+    padding: 6px 34px 6px 12px;
     border-radius: 8px;
     border: 1px solid var(--border-strong);
-    background: #fff;
+    background-color: #fff;
+    text-overflow: ellipsis;
     color: var(--ink);
+}
+@media (min-width: 640px) {
+    .analysis-toolbar__filters {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .analysis-toolbar__search {
+        grid-column: 1 / -1;
+    }
+}
+@media (min-width: 1400px) {
+    .analysis-toolbar__filters {
+        grid-template-columns: minmax(210px, 1.4fr) repeat(3, minmax(0, 1fr));
+    }
+    .analysis-toolbar__search {
+        grid-column: auto;
+    }
 }
 
 /* ============ LMS CLASS CATALOG GRID ============ */

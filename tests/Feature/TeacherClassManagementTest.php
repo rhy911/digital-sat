@@ -66,12 +66,24 @@ class TeacherClassManagementTest extends TestCase
     {
         $teacher = $this->teacher();
 
-        $this->actingAs($teacher)
+        $response = $this->actingAs($teacher)
             ->get(route('home'))
             ->assertOk()
-            ->assertSeeInOrder(['Home', 'Classes', 'Reports', 'Test Library', 'Test Builder'], false)
-            ->assertSee('target="_blank"', false)
-            ->assertSee('href="'.route('home-dashboard.index').'"', false);
+            ->assertDontSee('icon-rail--student')
+            ->assertDontSee('<div class="rail-group__title">Home</div>', false)
+            ->assertSeeInOrder([
+                'Home',
+                'Teaching', 'Classes', 'Reports', 'Exam Sessions',
+                'Tests', 'Test Library', 'Test Builder', 'My Scores',
+                'Community', 'Blog', 'Forum',
+            ], false)
+            ->assertSee('href="'.route('home-dashboard.index').'"', false)
+            ->assertDontSee('(opens in new tab)', false);
+
+        $this->assertDoesNotMatchRegularExpression(
+            '/<a\b[^>]*href="'.preg_quote(route('home-dashboard.index'), '/').'"[^>]*target="_blank"/i',
+            $response->getContent()
+        );
     }
 
     public function test_admin_management_pages_share_workspace_navigation(): void
@@ -574,9 +586,12 @@ class TeacherClassManagementTest extends TestCase
             ->assertOk()
             ->assertSee('Schedule &amp; Availability', false)
             ->assertSee('Asia/Ho_Chi_Minh')
+            ->assertSee('id="settings_created_at"', false)
+            ->assertSee($assignment->created_at->timezone(config('app.timezone'))->format('M j, Y · H:i'))
+            ->assertSee('readonly aria-readonly="true"', false)
             ->assertSee('id="settings_available_at"', false)
             ->assertSee('id="settings_due_at"', false)
-            ->assertSee('data-allow-past="true"', false);
+            ->assertSee('dsDatePicker', false);
 
         // Update schedule window
         $newAvailable = now()->subHours(2)->format('Y-m-d\TH:i');
@@ -1119,5 +1134,348 @@ class TeacherClassManagementTest extends TestCase
             ->assertHeader('Content-Type', 'application/pdf');
         $this->assertStringStartsWith('%PDF-', $response->getContent());
         $this->assertStringContainsString('PlusJakartaSans', $response->getContent());
+    }
+
+    public function test_unlimited_attempt_limit_zero_create_update_start_and_reporting(): void
+    {
+        $teacher = $this->teacher();
+        $student = $this->student();
+        $classroom = $this->classroom($teacher);
+        ClassroomMembership::create([
+            'classroom_id' => $classroom->id,
+            'student_id' => $student->id,
+            'status' => 'active',
+        ]);
+
+        $test = $this->testFor($teacher);
+        $this->complete($test);
+
+        // Create assignment with attempt_limit = 0 (unlimited)
+        $this->actingAs($teacher)->post(route('teacher.assignments.store', $classroom), [
+            'test_id' => $test->id,
+            'title' => 'Unlimited Practice Set',
+            'attempt_limit' => 0,
+            'target_audience' => 'all',
+        ])->assertRedirect();
+
+        $assignment = \App\Models\Assignment::where('title', 'Unlimited Practice Set')->firstOrFail();
+        $this->assertSame(0, $assignment->attempt_limit);
+        $this->assertTrue($assignment->hasUnlimitedAttempts());
+
+        $this->actingAs($teacher)->post(route('teacher.assignments.publish', $assignment))->assertRedirect();
+
+        // Student can start 3 consecutive attempts even with attempt_limit = 0
+        $service = app(\App\Services\AssignmentService::class);
+        for ($i = 1; $i <= 3; $i++) {
+            $attempt = $service->startOrResume($assignment, $student);
+            $this->assertSame($i, (int) $attempt->attempt_number);
+            $attempt->update(['status' => 'completed', 'completed_at' => now()]);
+        }
+
+        // Updating an existing assignment with 3 used attempts to 0 (unlimited) is allowed
+        $this->actingAs($teacher)->put(route('teacher.assignments.update', $assignment), [
+            'test_id' => $test->id,
+            'title' => 'Unlimited Practice Set',
+            'attempt_limit' => 0,
+        ])->assertRedirect();
+
+        // Student, classroom card, CSV export, and teacher report all render Unlimited
+        $this->actingAs($student)->get(route('student.assignments.show', $assignment))
+            ->assertOk()
+            ->assertSee('Unlimited');
+
+        $this->actingAs($teacher)->get(route('teacher.assignments.show', $assignment))
+            ->assertOk()
+            ->assertSee('3 / Unlimited');
+
+        $csv = $this->actingAs($teacher)->get(route('teacher.assignments.export.csv', $assignment))
+            ->assertOk()
+            ->streamedContent();
+        $this->assertStringContainsString('3 / Unlimited', $csv);
+
+        // High attempt limits (> 10 and > 255) succeed on create and update
+        $this->actingAs($teacher)->post(route('teacher.assignments.store', $classroom), [
+            'test_id' => $test->id,
+            'title' => 'High Limit Set',
+            'attempt_limit' => 500,
+            'target_audience' => 'all',
+        ])->assertRedirect();
+
+        $highLimit = Assignment::where('title', 'High Limit Set')->firstOrFail();
+        $this->assertSame(500, $highLimit->attempt_limit);
+
+        $this->actingAs($teacher)->put(route('teacher.assignments.update', $highLimit), [
+            'test_id' => $test->id,
+            'title' => 'High Limit Set',
+            'attempt_limit' => 25,
+        ])->assertRedirect();
+        $this->assertSame(25, $highLimit->fresh()->attempt_limit);
+    }
+
+    public function test_question_inspection_and_preview_show_choice_rationales_for_completed_attempts_only(): void
+    {
+        $teacher = $this->teacher();
+        $student = $this->student();
+        $classroom = $this->classroom($teacher);
+        ClassroomMembership::create([
+            'classroom_id' => $classroom->id,
+            'student_id' => $student->id,
+            'status' => 'active',
+        ]);
+
+        $test = $this->testFor($teacher);
+        $section = Section::create(['test_id' => $test->id, 'name' => 'Math', 'type' => 'math', 'order' => 1, 'created_by' => $teacher->id]);
+        $module = Module::create(['section_id' => $section->id, 'module_number' => 1, 'difficulty_level' => 'standard', 'duration_minutes' => 35, 'total_questions' => 1, 'order' => 1, 'created_by' => $teacher->id]);
+        $module->sections()->syncWithoutDetaching([$section->id]);
+
+        $question = Question::create([
+            'stem' => 'Solve 2x = 6.',
+            'question_type' => Question::TYPE_MCQ,
+            'difficulty' => 'easy',
+            'section_type' => 'math',
+            'skill_domain' => 'algebra',
+            'is_complete' => true,
+            'created_by' => $teacher->id,
+        ]);
+        \App\Models\AnswerChoice::create(['question_id' => $question->id, 'label' => 'A', 'content' => '2', 'is_correct' => false, 'order' => 1]);
+        \App\Models\AnswerChoice::create(['question_id' => $question->id, 'label' => 'B', 'content' => '3', 'is_correct' => true, 'order' => 2]);
+        \App\Models\QuestionExplanation::create([
+            'question_id' => $question->id,
+            'explanation' => 'Divide both sides by 2.',
+            'rationale_a' => 'A forgets to divide 6 by 2.',
+        ]);
+        $module->questions()->attach($question->id, ['position' => 1]);
+
+        $assignment = $this->assignment($classroom, $test, ['status' => 'published', 'attempt_limit' => 2]);
+        AssignmentRecipient::create(['assignment_id' => $assignment->id, 'student_id' => $student->id, 'status' => 'active', 'assigned_at' => now()]);
+
+        $attempt = UserTest::create([
+            'user_id' => $student->id,
+            'test_id' => $test->id,
+            'assignment_id' => $assignment->id,
+            'attempt_number' => 1,
+            'attempt_type' => 'full',
+            'status' => 'in_progress',
+            'current_module_id' => $module->id,
+        ]);
+        $answer = UserTestAnswer::create([
+            'user_test_id' => $attempt->id,
+            'module_id' => $module->id,
+            'question_id' => $question->id,
+            'selected_answer' => 'A',
+            'is_correct' => false,
+            'time_spent' => 20,
+        ]);
+
+        // In-progress preview must NOT leak explanation or choice rationales
+        $this->actingAs($teacher)->get(route('teacher.assignments.attempt-question-preview', [$assignment, $answer]))
+            ->assertOk()
+            ->assertDontSee('Choice Rationales')
+            ->assertDontSee('Divide both sides by 2.');
+
+        $attempt->update(['status' => 'completed', 'completed_at' => now()]);
+
+        // Question inspection JSON includes choice_rationales map
+        $this->actingAs($teacher)->getJson(route('teacher.assignments.question-inspection', [$assignment, $question]))
+            ->assertOk()
+            ->assertJsonPath('explanation.text', fn ($v) => str_contains((string) $v, 'Divide both sides by 2.'))
+            ->assertJsonPath('explanation.choice_rationales.A', fn ($v) => str_contains((string) $v, 'A forgets to divide 6 by 2.'));
+
+        // Completed preview shows entered rationale A AND honest fallback for B
+        $this->actingAs($teacher)->get(route('teacher.assignments.attempt-question-preview', [$assignment, $answer]))
+            ->assertOk()
+            ->assertSee('Choice Rationales')
+            ->assertSee('A forgets to divide 6 by 2.')
+            ->assertSee('Correct answer — see the explanation above.');
+    }
+
+    public function test_question_analysis_includes_submitted_modules_of_in_progress_attempts_only(): void
+    {
+        $teacher = $this->teacher();
+        $student = $this->student();
+        $classroom = $this->classroom($teacher);
+        ClassroomMembership::create([
+            'classroom_id' => $classroom->id,
+            'student_id' => $student->id,
+            'status' => 'active',
+        ]);
+
+        $test = $this->testFor($teacher);
+        $section = Section::create(['test_id' => $test->id, 'name' => 'Math', 'type' => 'math', 'order' => 1, 'created_by' => $teacher->id]);
+        $module1 = Module::create(['section_id' => $section->id, 'module_number' => 1, 'difficulty_level' => 'standard', 'duration_minutes' => 35, 'total_questions' => 1, 'order' => 1, 'created_by' => $teacher->id]);
+        $module2 = Module::create(['section_id' => $section->id, 'module_number' => 2, 'difficulty_level' => 'standard', 'duration_minutes' => 35, 'total_questions' => 1, 'order' => 2, 'created_by' => $teacher->id]);
+        $module1->sections()->syncWithoutDetaching([$section->id]);
+        $module2->sections()->syncWithoutDetaching([$section->id]);
+
+        $q1 = Question::create(['stem' => 'M1 Q1', 'question_type' => Question::TYPE_MCQ, 'difficulty' => 'easy', 'section_type' => 'math', 'skill_domain' => 'algebra', 'is_complete' => true, 'created_by' => $teacher->id]);
+        \App\Models\AnswerChoice::create(['question_id' => $q1->id, 'label' => 'A', 'content' => '1', 'is_correct' => false, 'order' => 1]);
+        \App\Models\AnswerChoice::create(['question_id' => $q1->id, 'label' => 'B', 'content' => '2', 'is_correct' => true, 'order' => 2]);
+        $module1->questions()->attach($q1->id, ['position' => 1]);
+
+        $q2 = Question::create(['stem' => 'M2 Q2', 'question_type' => Question::TYPE_MCQ, 'difficulty' => 'easy', 'section_type' => 'math', 'skill_domain' => 'algebra', 'is_complete' => true, 'created_by' => $teacher->id]);
+        \App\Models\AnswerChoice::create(['question_id' => $q2->id, 'label' => 'A', 'content' => '3', 'is_correct' => true, 'order' => 1]);
+        \App\Models\AnswerChoice::create(['question_id' => $q2->id, 'label' => 'B', 'content' => '4', 'is_correct' => false, 'order' => 2]);
+        $module2->questions()->attach($q2->id, ['position' => 1]);
+
+        $assignment = $this->assignment($classroom, $test, ['status' => 'published', 'attempt_limit' => 1]);
+        AssignmentRecipient::create(['assignment_id' => $assignment->id, 'student_id' => $student->id, 'status' => 'active', 'assigned_at' => now()]);
+
+        $attempt = UserTest::create([
+            'user_id' => $student->id,
+            'test_id' => $test->id,
+            'assignment_id' => $assignment->id,
+            'attempt_number' => 1,
+            'attempt_type' => 'full',
+            'status' => 'in_progress',
+            'current_module_id' => $module2->id,
+        ]);
+
+        // Module 1 submitted (incorrect), Module 2 only autosaved (not submitted yet)
+        UserTestAnswer::create([
+            'user_test_id' => $attempt->id,
+            'module_id' => $module1->id,
+            'question_id' => $q1->id,
+            'selected_answer' => 'A',
+            'is_correct' => false,
+            'time_spent' => 15,
+        ]);
+        \App\Models\UserTestModuleSubmission::create([
+            'user_test_id' => $attempt->id,
+            'module_id' => $module1->id,
+            'issued_next_module_id' => $module2->id,
+            'result' => [],
+            'submitted_at' => now(),
+        ]);
+        UserTestAnswer::create([
+            'user_test_id' => $attempt->id,
+            'module_id' => $module2->id,
+            'question_id' => $q2->id,
+            'selected_answer' => 'A',
+            'is_correct' => true,
+            'time_spent' => 10,
+        ]);
+
+        $analysisRes = $this->actingAs($teacher)->getJson(route('teacher.assignments.analysis', $assignment))->assertOk();
+        $this->assertCount(1, $analysisRes->json('questions'));
+        $this->assertSame($q1->id, $analysisRes->json('questions.0.id'));
+        $this->assertSame(1, $analysisRes->json('questions.0.total_presented'));
+        $this->assertSame(1, $analysisRes->json('questions.0.incorrect_count'));
+        $this->assertSame(100, $analysisRes->json('questions.0.incorrect_rate'));
+
+        $this->actingAs($teacher)->getJson(route('teacher.assignments.question-inspection', [$assignment, $q1]))
+            ->assertOk()
+            ->assertJsonCount(1, 'students')
+            ->assertJsonPath('students.0.status', 'incorrect')
+            ->assertJsonPath('students.0.attempt_id', $attempt->id)
+            ->assertJsonPath('students.0.attempt_in_progress', true);
+
+        $this->actingAs($teacher)->getJson(route('teacher.assignments.question-inspection', [$assignment, $q2]))
+            ->assertOk()
+            ->assertJsonCount(0, 'students');
+
+        $report = app(\App\Services\AssignmentReportService::class)->build($assignment, perPage: null, includeAnalysis: true);
+        $this->assertSame(0, $report['metrics']['completed']);
+        $this->assertSame(1, $report['metrics']['in_progress']);
+        $this->assertCount(1, $report['questionAnalysis']);
+        $this->assertSame($q1->id, $report['questionAnalysis'][0]['question']->id);
+
+        // Once Module 2 is submitted, Q2 appears immediately even while attempt is still in_progress
+        \App\Models\UserTestModuleSubmission::create([
+            'user_test_id' => $attempt->id,
+            'module_id' => $module2->id,
+            'issued_next_module_id' => null,
+            'result' => [],
+            'submitted_at' => now(),
+        ]);
+
+        $afterSubmit = $this->actingAs($teacher)->getJson(route('teacher.assignments.analysis', $assignment))->assertOk();
+        $this->assertCount(2, $afterSubmit->json('questions'));
+        $this->assertSame([$q1->id, $q2->id], array_column($afterSubmit->json('questions'), 'id'));
+    }
+
+    public function test_teacher_can_export_missed_questions_analysis_as_raw_json(): void
+    {
+        $teacher = $this->teacher();
+        $otherTeacher = $this->teacher();
+        $student1 = $this->student();
+        $student2 = $this->student();
+        $classroom = $this->classroom($teacher);
+        ClassroomMembership::create(['classroom_id' => $classroom->id, 'student_id' => $student1->id, 'status' => 'active']);
+        ClassroomMembership::create(['classroom_id' => $classroom->id, 'student_id' => $student2->id, 'status' => 'active']);
+
+        $test = $this->testFor($teacher);
+        $section = Section::create(['test_id' => $test->id, 'name' => 'Math', 'type' => 'math', 'order' => 1, 'created_by' => $teacher->id]);
+        $module1 = Module::create(['section_id' => $section->id, 'module_number' => 1, 'difficulty_level' => 'standard', 'duration_minutes' => 35, 'total_questions' => 2, 'order' => 1, 'created_by' => $teacher->id]);
+        $module2 = Module::create(['section_id' => $section->id, 'module_number' => 2, 'difficulty_level' => 'standard', 'duration_minutes' => 35, 'total_questions' => 1, 'order' => 2, 'created_by' => $teacher->id]);
+        $module1->sections()->syncWithoutDetaching([$section->id]);
+        $module2->sections()->syncWithoutDetaching([$section->id]);
+
+        $q1 = Question::create(['stem' => 'Raw stem $$x + 1 = 2$$', 'question_type' => Question::TYPE_MCQ, 'difficulty' => 'easy', 'section_type' => 'math', 'skill_domain' => 'algebra', 'is_complete' => true, 'created_by' => $teacher->id]);
+        \App\Models\AnswerChoice::create(['question_id' => $q1->id, 'label' => 'A', 'content' => '0', 'is_correct' => false, 'order' => 1]);
+        \App\Models\AnswerChoice::create(['question_id' => $q1->id, 'label' => 'B', 'content' => '1', 'is_correct' => true, 'order' => 2]);
+        \App\Models\QuestionExplanation::create([
+            'question_id' => $q1->id,
+            'explanation' => 'Subtract 1 from both sides.',
+            'rationale_a' => 'Forgot to keep positive sign.',
+        ]);
+        $module1->questions()->attach($q1->id, ['position' => 1]);
+
+        $q2 = Question::create(['stem' => 'Everyone got right', 'question_type' => Question::TYPE_MCQ, 'difficulty' => 'easy', 'section_type' => 'math', 'skill_domain' => 'algebra', 'is_complete' => true, 'created_by' => $teacher->id]);
+        \App\Models\AnswerChoice::create(['question_id' => $q2->id, 'label' => 'A', 'content' => '4', 'is_correct' => true, 'order' => 1]);
+        \App\Models\AnswerChoice::create(['question_id' => $q2->id, 'label' => 'B', 'content' => '5', 'is_correct' => false, 'order' => 2]);
+        $module1->questions()->attach($q2->id, ['position' => 2]);
+
+        $q3 = Question::create(['stem' => 'Unsubmitted M2 wrong', 'question_type' => Question::TYPE_MCQ, 'difficulty' => 'hard', 'section_type' => 'math', 'skill_domain' => 'algebra', 'is_complete' => true, 'created_by' => $teacher->id]);
+        \App\Models\AnswerChoice::create(['question_id' => $q3->id, 'label' => 'A', 'content' => '9', 'is_correct' => true, 'order' => 1]);
+        \App\Models\AnswerChoice::create(['question_id' => $q3->id, 'label' => 'B', 'content' => '8', 'is_correct' => false, 'order' => 2]);
+        $module2->questions()->attach($q3->id, ['position' => 1]);
+
+        $assignment = $this->assignment($classroom, $test, ['title' => 'Raw Export Quiz', 'status' => 'published', 'attempt_limit' => 1]);
+        AssignmentRecipient::create(['assignment_id' => $assignment->id, 'student_id' => $student1->id, 'status' => 'active', 'assigned_at' => now()]);
+        AssignmentRecipient::create(['assignment_id' => $assignment->id, 'student_id' => $student2->id, 'status' => 'active', 'assigned_at' => now()]);
+
+        $attempt1 = UserTest::create(['user_id' => $student1->id, 'test_id' => $test->id, 'assignment_id' => $assignment->id, 'attempt_number' => 1, 'attempt_type' => 'full', 'status' => 'in_progress', 'current_module_id' => $module2->id]);
+        UserTestAnswer::create(['user_test_id' => $attempt1->id, 'module_id' => $module1->id, 'question_id' => $q1->id, 'selected_answer' => 'A', 'is_correct' => false, 'time_spent' => 42]);
+        UserTestAnswer::create(['user_test_id' => $attempt1->id, 'module_id' => $module1->id, 'question_id' => $q2->id, 'selected_answer' => 'A', 'is_correct' => true, 'time_spent' => 10]);
+        UserTestAnswer::create(['user_test_id' => $attempt1->id, 'module_id' => $module2->id, 'question_id' => $q3->id, 'selected_answer' => 'B', 'is_correct' => false, 'time_spent' => 18]);
+        \App\Models\UserTestModuleSubmission::create(['user_test_id' => $attempt1->id, 'module_id' => $module1->id, 'issued_next_module_id' => $module2->id, 'result' => [], 'submitted_at' => now()]);
+
+        $attempt2 = UserTest::create(['user_id' => $student2->id, 'test_id' => $test->id, 'assignment_id' => $assignment->id, 'attempt_number' => 1, 'attempt_type' => 'full', 'status' => 'completed', 'completed_at' => now()]);
+        UserTestAnswer::create(['user_test_id' => $attempt2->id, 'module_id' => $module1->id, 'question_id' => $q1->id, 'selected_answer' => null, 'is_correct' => false, 'time_spent' => 12]);
+        UserTestAnswer::create(['user_test_id' => $attempt2->id, 'module_id' => $module1->id, 'question_id' => $q2->id, 'selected_answer' => 'A', 'is_correct' => true, 'time_spent' => 9]);
+
+        // Unauthorized teacher blocked
+        $this->actingAs($otherTeacher)->get(route('teacher.assignments.analysis.export.json', $assignment))->assertForbidden();
+
+        // Owner downloads raw JSON containing only Q1 (Q2 all right, Q3 unsubmitted)
+        $res = $this->actingAs($teacher)->get(route('teacher.assignments.analysis.export.json', $assignment));
+        $res->assertOk();
+        $this->assertStringContainsString('application/json', (string) $res->headers->get('Content-Type'));
+        $this->assertStringContainsString('question-analysis-missed-raw-export-quiz.json', (string) $res->headers->get('Content-Disposition'));
+
+        $payload = json_decode((string) $res->getContent(), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame(2, $payload['summary']['questions_analyzed']);
+        $this->assertSame(1, $payload['summary']['questions_with_misses']);
+        $this->assertSame(2, $payload['summary']['total_missed_responses']);
+        $this->assertCount(1, $payload['questions']);
+
+        $exportedQ = $payload['questions'][0];
+        $this->assertSame($q1->id, $exportedQ['question_id']);
+        $this->assertSame('Raw stem $$x + 1 = 2$$', $exportedQ['stem']);
+        $this->assertSame('Subtract 1 from both sides.', $exportedQ['explanation']['text']);
+        $this->assertSame('Forgot to keep positive sign.', $exportedQ['explanation']['choice_rationales']['A']);
+        $this->assertNull($exportedQ['explanation']['choice_rationales']['B']);
+        $this->assertSame(2, $exportedQ['stats']['missed_count']);
+        $this->assertSame(1, $exportedQ['stats']['incorrect_count']);
+        $this->assertSame(1, $exportedQ['stats']['omitted_count']);
+        $this->assertSame(100, $exportedQ['stats']['incorrect_rate']);
+        $this->assertCount(2, $exportedQ['missed_students']);
+        $this->assertSame('incorrect', $exportedQ['missed_students'][0]['status']);
+        $this->assertSame('A', $exportedQ['missed_students'][0]['selected_answer']);
+        $this->assertSame(42, $exportedQ['missed_students'][0]['time_spent']);
+        $this->assertSame('in_progress', $exportedQ['missed_students'][0]['attempt_status']);
+        $this->assertSame('omitted', $exportedQ['missed_students'][1]['status']);
+        $this->assertNull($exportedQ['missed_students'][1]['selected_answer']);
+        $this->assertSame(12, $exportedQ['missed_students'][1]['time_spent']);
     }
 }

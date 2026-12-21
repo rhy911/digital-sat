@@ -11,7 +11,41 @@ use Illuminate\Support\Str;
 
 class AssignmentReportService
 {
-    public function __construct(private AttemptEngine $engine) {}
+    public function __construct(
+        private AttemptEngine $engine,
+        private ScoreReportService $scoreReports,
+    ) {
+    }
+
+    /**
+     * @param  array<int, string>  $relations
+     * @return \Illuminate\Database\Eloquent\Collection<int, \App\Models\Section>
+     */
+    private function assignedSections(Assignment $assignment, array $relations): \Illuminate\Database\Eloquent\Collection
+    {
+        $query = $assignment->test->sections();
+        if ($assignment->assign_type === 'section') {
+            $query->where('type', $assignment->section_type === 'reading_writing' ? 'reading_writing' : 'math');
+        }
+
+        return $query->with($relations)->get();
+    }
+
+    /**
+     * @param  array<string, mixed>  $item
+     * @return array{int, int, int, int}
+     */
+    private function questionSortKey(array $item): array
+    {
+        $secWeight = $item['section_type'] === \App\Models\Section::TYPE_MATH ? 2 : 1;
+        $diffWeight = match ($item['difficulty_level']) {
+            'standard' => 1,
+            'easy' => 2,
+            default => 3,
+        };
+
+        return [$secWeight, (int) $item['module_number'], $diffWeight, (int) $item['position']];
+    }
 
     /**
      * @return array<string, mixed>
@@ -115,6 +149,9 @@ class AssignmentReportService
             ->groupBy('user_id');
 
         $attemptLimit = (int) ($assignment->attempt_limit ?? 1);
+        $limitReachedSql = $attemptLimit === 0
+            ? '1 = 0'
+            : "COALESCE(attempt_agg.total_count, 0) >= ({$attemptLimit} + COALESCE(assignment_recipients.extra_attempts, 0))";
         $retryOrCompleted = $assignment->acceptsNewStarts() ? 'Retry available' : 'Completed';
         $assignmentClosed = $assignment->status === 'closed';
         $isOverdue = ($assignment->due_at && now()->gte($assignment->due_at));
@@ -123,7 +160,7 @@ class AssignmentReportService
         $statusCaseSql = "CASE
             WHEN assignment_recipients.status = 'withdrawn' THEN 'Withdrawn'
             WHEN COALESCE(attempt_agg.in_progress_count, 0) > 0 THEN 'In progress'
-            WHEN COALESCE(attempt_agg.total_count, 0) >= ({$attemptLimit} + COALESCE(assignment_recipients.extra_attempts, 0)) THEN 'Completed'
+            WHEN {$limitReachedSql} THEN 'Completed'
             WHEN COALESCE(attempt_agg.completed_count, 0) > 0 THEN '{$retryOrCompleted}'
             WHEN " . ($assignmentClosed ? "1 = 1" : "1 = 0") . " THEN 'Closed'
             WHEN " . ($isOverdue ? "1 = 1" : "1 = 0") . " THEN 'Overdue'
@@ -258,16 +295,12 @@ class AssignmentReportService
 
         if ($includeAnalysis) {
             // 1. Gather all questions present in the assigned test / section
-            $sectionQuery = $assignment->test->sections();
-            if ($assignment->assign_type === 'section') {
-                $sectionQuery->where('type', $assignment->section_type === 'reading_writing' ? 'reading_writing' : 'math');
-            }
-            $sections = $sectionQuery->with([
+            $sections = $this->assignedSections($assignment, [
                 'modules.questions.answerChoices',
                 'modules.questions.sprCorrectAnswers',
                 'modules.questions.explanation',
                 'modules.questions.passage',
-            ])->get();
+            ]);
 
             $questionsMap = [];
             foreach ($sections as $sec) {
@@ -299,44 +332,46 @@ class AssignmentReportService
                 }
             }
 
-            // 2. Fetch all completed attempts for this assignment to compute stats
-            $allCompletedAttempts = \App\Models\UserTest::where('assignment_id', $assignment->id)
-                ->where('status', 'completed')
-                ->with(['user', 'userAnswers'])
+            // 2. Include completed attempts and already-submitted modules of in-progress attempts
+            $analysisAnswers = $this->submittedAnalysisAnswersQuery($assignment)
+                ->with('userTest.user')
                 ->get();
 
-            foreach ($allCompletedAttempts as $attempt) {
-                $student = $attempt->user;
-                foreach ($attempt->userAnswers as $answer) {
-                    $qId = $answer->question_id;
-                    if (!isset($questionsMap[$qId])) continue;
+            foreach ($analysisAnswers as $answer) {
+                $qId = $answer->question_id;
+                if (! isset($questionsMap[$qId])) {
+                    continue;
+                }
+                $student = $answer->userTest?->user;
+                if (! $student) {
+                    continue;
+                }
 
-                    $questionsMap[$qId]['total_presented']++;
+                $questionsMap[$qId]['total_presented']++;
 
-                    if ($answer->selected_answer === null || $answer->selected_answer === '') {
-                        $record = [
-                            'student' => $student,
-                            'status' => 'omitted',
-                            'selected' => 'Omitted',
-                        ];
-                        $questionsMap[$qId]['incorrect_students'][] = $record;
-                        $questionsMap[$qId]['students'][] = $record;
-                    } elseif ($answer->is_correct) {
-                        $questionsMap[$qId]['correct_count']++;
-                        $questionsMap[$qId]['students'][] = [
-                            'student' => $student,
-                            'status' => 'correct',
-                            'selected' => $answer->selected_answer,
-                        ];
-                    } else {
-                        $record = [
-                            'student' => $student,
-                            'status' => 'incorrect',
-                            'selected' => $answer->selected_answer,
-                        ];
-                        $questionsMap[$qId]['incorrect_students'][] = $record;
-                        $questionsMap[$qId]['students'][] = $record;
-                    }
+                if ($answer->selected_answer === null || $answer->selected_answer === '') {
+                    $record = [
+                        'student' => $student,
+                        'status' => 'omitted',
+                        'selected' => 'Omitted',
+                    ];
+                    $questionsMap[$qId]['incorrect_students'][] = $record;
+                    $questionsMap[$qId]['students'][] = $record;
+                } elseif ($answer->is_correct) {
+                    $questionsMap[$qId]['correct_count']++;
+                    $questionsMap[$qId]['students'][] = [
+                        'student' => $student,
+                        'status' => 'correct',
+                        'selected' => $answer->selected_answer,
+                    ];
+                } else {
+                    $record = [
+                        'student' => $student,
+                        'status' => 'incorrect',
+                        'selected' => $answer->selected_answer,
+                    ];
+                    $questionsMap[$qId]['incorrect_students'][] = $record;
+                    $questionsMap[$qId]['students'][] = $record;
                 }
             }
 
@@ -350,16 +385,7 @@ class AssignmentReportService
 
                     return $item;
                 })
-                ->sortBy(function ($item) {
-                    $secWeight = $item['section_type'] === \App\Models\Section::TYPE_MATH ? 2 : 1;
-                    $diffWeight = match ($item['difficulty_level']) {
-                        'standard' => 1,
-                        'easy' => 2,
-                        default => 3,
-                    };
-
-                    return [$secWeight, $item['module_number'], $diffWeight, $item['position']];
-                })
+                ->sortBy(fn (array $item): array => $this->questionSortKey($item))
                 ->values()
                 ->all();
         }
@@ -404,14 +430,10 @@ class AssignmentReportService
     {
         $assignment->loadMissing(['classroom', 'test']);
 
-        $sectionQuery = $assignment->test->sections();
-        if ($assignment->assign_type === 'section') {
-            $sectionQuery->where('type', $assignment->section_type === 'reading_writing' ? 'reading_writing' : 'math');
-        }
-        $sections = $sectionQuery->with([
+        $sections = $this->assignedSections($assignment, [
             'modules.questions.answerChoices',
             'modules.questions.sprCorrectAnswers',
-        ])->get();
+        ]);
 
         $questionsMap = [];
         foreach ($sections as $sec) {
@@ -446,7 +468,7 @@ class AssignmentReportService
                         'students' => [],
                         'choices' => [],
                         'spr_answers' => [],
-                        'explanation' => ['text' => null, 'strategy_tip' => null],
+                        'explanation' => ['text' => null, 'strategy_tip' => null, 'choice_rationales' => []],
                         'passage_body' => null,
                         'passage_title' => null,
                         'details_loaded' => false,
@@ -457,22 +479,19 @@ class AssignmentReportService
             }
         }
 
-        $allCompletedAttempts = \App\Models\UserTest::where('assignment_id', $assignment->id)
-            ->where('status', 'completed')
-            ->with(['userAnswers:id,user_test_id,question_id,selected_answer,is_correct'])
-            ->get();
+        $analysisAnswers = $this->submittedAnalysisAnswersQuery($assignment)->get();
 
-        foreach ($allCompletedAttempts as $attempt) {
-            foreach ($attempt->userAnswers as $answer) {
-                $qId = $answer->question_id;
-                if (!isset($questionsMap[$qId])) continue;
+        foreach ($analysisAnswers as $answer) {
+            $qId = $answer->question_id;
+            if (! isset($questionsMap[$qId])) {
+                continue;
+            }
 
-                $questionsMap[$qId]['total_presented']++;
-                if ($answer->is_correct) {
-                    $questionsMap[$qId]['correct_count']++;
-                } else {
-                    $questionsMap[$qId]['incorrect_count']++;
-                }
+            $questionsMap[$qId]['total_presented']++;
+            if ($answer->is_correct) {
+                $questionsMap[$qId]['correct_count']++;
+            } else {
+                $questionsMap[$qId]['incorrect_count']++;
             }
         }
 
@@ -484,16 +503,7 @@ class AssignmentReportService
 
                 return $item;
             })
-            ->sortBy(function ($item) {
-                $secWeight = $item['section_type'] === \App\Models\Section::TYPE_MATH ? 2 : 1;
-                $diffWeight = match ($item['difficulty_level']) {
-                    'standard' => 1,
-                    'easy' => 2,
-                    default => 3,
-                };
-
-                return [$secWeight, $item['module_number'], $diffWeight, $item['position']];
-            })
+            ->sortBy(fn (array $item): array => $this->questionSortKey($item))
             ->values();
 
         $uniqueModules = $questionList->map(fn($q) => $q['section_label'] . ' — ' . $q['module_label'])->unique()->values();
@@ -554,16 +564,17 @@ class AssignmentReportService
             ? $question->sprCorrectAnswers->pluck('answer')->all()
             : [];
 
-        $allCompletedAttempts = \App\Models\UserTest::where('assignment_id', $assignment->id)
-            ->where('status', 'completed')
-            ->with(['user', 'userAnswers' => fn($q) => $q->where('question_id', $question->id)])
+        $analysisAnswers = $this->submittedAnalysisAnswersQuery($assignment, $question->id)
+            ->with('userTest.user')
+            ->orderBy('user_test_answers.id')
             ->get();
 
         $students = [];
-        foreach ($allCompletedAttempts as $attempt) {
-            $student = $attempt->user;
-            $answer = $attempt->userAnswers->first();
-            if (!$answer) continue;
+        foreach ($analysisAnswers as $answer) {
+            $student = $answer->userTest?->user;
+            if (! $student) {
+                continue;
+            }
 
             $status = ($answer->selected_answer === null || $answer->selected_answer === '')
                 ? 'omitted'
@@ -571,6 +582,8 @@ class AssignmentReportService
 
             $students[] = [
                 'id' => $student->id,
+                'attempt_id' => (int) $answer->user_test_id,
+                'attempt_in_progress' => $answer->getAttribute('attempt_status') === 'in_progress',
                 'name' => $student->name,
                 'email' => $student->email,
                 'initials' => $student->initials ?? strtoupper(substr($student->name, 0, 1)),
@@ -592,9 +605,225 @@ class AssignmentReportService
             'explanation' => [
                 'text' => $question->explanation?->explanation ? \App\Support\QuestionContentRenderer::markdown($question->explanation->explanation) : null,
                 'strategy_tip' => $question->explanation?->strategy_tip ? \App\Support\QuestionContentRenderer::markdown($question->explanation->strategy_tip) : null,
+                'choice_rationales' => $this->scoreReports->choiceRationalesFor($question),
             ],
             'students' => $students,
         ];
+    }
+
+    /**
+     * Build a raw JSON payload of questions with at least one missed (incorrect or
+     * omitted) response from completed attempts or already-submitted modules.
+     *
+     * @return array<string, mixed>
+     */
+    public function buildMissedQuestionsExport(Assignment $assignment): array
+    {
+        $assignment->loadMissing(['classroom', 'test']);
+
+        $sections = $this->assignedSections($assignment, [
+            'modules.questions.answerChoices',
+            'modules.questions.sprCorrectAnswers',
+            'modules.questions.explanation',
+            'modules.questions.passage',
+        ]);
+
+        $questionsMap = [];
+        foreach ($sections as $sec) {
+            $isMath = in_array($sec->type ?? $sec->section_type, ['math', \App\Models\Section::TYPE_MATH], true);
+            $sectionType = $isMath ? \App\Models\Section::TYPE_MATH : 'reading_writing';
+            $sectionLabel = $isMath ? 'Math' : 'Reading & Writing';
+
+            foreach ($sec->modules as $mod) {
+                $moduleLabel = "Module {$mod->module_number}" . ($mod->difficulty_level === 'hard' ? ' (Hard)' : ($mod->difficulty_level === 'easy' ? ' (Easy)' : ''));
+
+                foreach ($mod->questions as $q) {
+                    $choices = $q->answerChoices->sortBy('order')->values()->map(fn ($c) => [
+                        'label' => $c->label,
+                        'content' => $c->content,
+                        'is_correct' => (bool) $c->is_correct,
+                    ])->all();
+
+                    $sprAnswers = $q->question_type === 'student_produced_response'
+                        ? $q->sprCorrectAnswers->pluck('answer')->values()->all()
+                        : [];
+
+                    if ($q->question_type === 'multiple_choice') {
+                        $correctChoice = $q->answerChoices->firstWhere('is_correct', true);
+                        $correctAnswer = $correctChoice ? $correctChoice->label : null;
+                    } else {
+                        $correctAnswer = $sprAnswers !== [] ? implode(', ', $sprAnswers) : null;
+                    }
+
+                    $expl = $q->explanation;
+                    $questionsMap[$q->id] = [
+                        'question_id' => $q->id,
+                        'external_id' => $q->external_id,
+                        'section_type' => $sectionType,
+                        'section_label' => $sectionLabel,
+                        'module_id' => $mod->id,
+                        'module_number' => $mod->module_number,
+                        'difficulty_level' => $mod->difficulty_level,
+                        'module_label' => $moduleLabel,
+                        'position' => $q->pivot->position,
+                        'question_type' => $q->question_type,
+                        'difficulty' => strtolower($q->difficulty ?? 'standard'),
+                        'skill_domain' => $q->skill_domain,
+                        'skill_subdomain' => $q->skill_subdomain,
+                        'is_pretest' => (bool) $q->is_pretest,
+                        'stem' => $q->stem,
+                        'passage' => $q->passage ? [
+                            'title' => $q->passage->source_title,
+                            'content' => $q->passage->content,
+                        ] : null,
+                        'choices' => $choices,
+                        'spr_answers' => $sprAnswers,
+                        'correct_answer' => $correctAnswer,
+                        'explanation' => [
+                            'text' => filled($expl?->explanation) ? $expl->explanation : null,
+                            'strategy_tip' => filled($expl?->strategy_tip) ? $expl->strategy_tip : null,
+                            'common_mistakes' => filled($expl?->common_mistakes) ? $expl->common_mistakes : null,
+                            'choice_rationales' => [
+                                'A' => filled($expl?->rationale_a) ? $expl->rationale_a : null,
+                                'B' => filled($expl?->rationale_b) ? $expl->rationale_b : null,
+                                'C' => filled($expl?->rationale_c) ? $expl->rationale_c : null,
+                                'D' => filled($expl?->rationale_d) ? $expl->rationale_d : null,
+                            ],
+                        ],
+                        'stats' => [
+                            'total_presented' => 0,
+                            'correct_count' => 0,
+                            'missed_count' => 0,
+                            'incorrect_count' => 0,
+                            'omitted_count' => 0,
+                            'incorrect_rate' => 0,
+                        ],
+                        'missed_students' => [],
+                    ];
+                }
+            }
+        }
+
+        $analysisAnswers = $this->submittedAnalysisAnswersQuery($assignment)
+            ->with('userTest.user')
+            ->orderBy('user_test_answers.id')
+            ->get();
+
+        foreach ($analysisAnswers as $answer) {
+            $qId = $answer->question_id;
+            if (! isset($questionsMap[$qId])) {
+                continue;
+            }
+
+            $questionsMap[$qId]['stats']['total_presented']++;
+
+            if ($answer->is_correct) {
+                $questionsMap[$qId]['stats']['correct_count']++;
+
+                continue;
+            }
+
+            $isOmitted = $answer->selected_answer === null || $answer->selected_answer === '';
+            $questionsMap[$qId]['stats']['missed_count']++;
+            if ($isOmitted) {
+                $questionsMap[$qId]['stats']['omitted_count']++;
+            } else {
+                $questionsMap[$qId]['stats']['incorrect_count']++;
+            }
+
+            $student = $answer->userTest?->user;
+            if ($student) {
+                $questionsMap[$qId]['missed_students'][] = [
+                    'student_id' => $student->id,
+                    'name' => $student->name,
+                    'email' => $student->email,
+                    'attempt_id' => (int) $answer->user_test_id,
+                    'attempt_number' => (int) ($answer->getAttribute('attempt_number') ?? 1),
+                    'attempt_status' => (string) ($answer->getAttribute('attempt_status') ?? ''),
+                    'status' => $isOmitted ? 'omitted' : 'incorrect',
+                    'selected_answer' => $isOmitted ? null : $answer->selected_answer,
+                    'time_spent' => (int) ($answer->time_spent ?? 0),
+                ];
+            }
+        }
+
+        /** @var array<int|string, array<string, mixed>> $questionsMap */
+        $allPresented = collect($questionsMap)->filter(fn ($item) => $item['stats']['total_presented'] > 0);
+        $missedQuestions = $allPresented
+            ->filter(fn ($item) => $item['stats']['missed_count'] > 0)
+            ->map(function ($item) {
+                $item['stats']['incorrect_rate'] = (int) round(
+                    ($item['stats']['missed_count'] / $item['stats']['total_presented']) * 100
+                );
+
+                return $item;
+            })
+            ->sortBy(fn (array $item): array => $this->questionSortKey($item))
+            ->values();
+
+        $tz = (string) config('app.timezone');
+
+        return [
+            'exported_at' => now()->timezone($tz)->toIso8601String(),
+            'timezone' => $tz,
+            'assignment' => [
+                'id' => $assignment->id,
+                'ulid' => $assignment->ulid,
+                'title' => $assignment->title,
+                'status' => $assignment->status,
+                'assign_type' => $assignment->assign_type,
+                'section_type' => $assignment->section_type,
+                'created_at' => $assignment->created_at?->timezone($tz)->toIso8601String(),
+                'available_at' => $assignment->available_at?->timezone($tz)->toIso8601String(),
+                'due_at' => $assignment->due_at?->timezone($tz)->toIso8601String(),
+                'classroom' => $assignment->classroom?->name,
+                'test' => $assignment->test?->title,
+            ],
+            'summary' => [
+                'questions_analyzed' => $allPresented->count(),
+                'questions_with_misses' => $missedQuestions->count(),
+                'total_missed_responses' => (int) $missedQuestions->sum(fn ($item) => $item['stats']['missed_count']),
+            ],
+            'questions' => $missedQuestions->all(),
+        ];
+    }
+
+    /**
+     * Answers belonging to completed assignment attempts OR already-submitted
+     * modules (recorded in user_test_module_submissions) of in-progress attempts.
+     *
+     * @return \Illuminate\Database\Eloquent\Builder<\App\Models\UserTestAnswer>
+     */
+    private function submittedAnalysisAnswersQuery(Assignment $assignment, ?int $questionId = null): \Illuminate\Database\Eloquent\Builder
+    {
+        return \App\Models\UserTestAnswer::query()
+            ->join('user_tests', 'user_tests.id', '=', 'user_test_answers.user_test_id')
+            ->where('user_tests.assignment_id', $assignment->id)
+            ->when($questionId !== null, fn ($query) => $query->where('user_test_answers.question_id', $questionId))
+            ->where(function ($query): void {
+                $query->where('user_tests.status', 'completed')
+                    ->orWhere(function ($inProgress): void {
+                        $inProgress->where('user_tests.status', 'in_progress')
+                            ->whereExists(function ($sub): void {
+                                $sub->select(DB::raw(1))
+                                    ->from('user_test_module_submissions as utms')
+                                    ->whereColumn('utms.user_test_id', 'user_test_answers.user_test_id')
+                                    ->whereColumn('utms.module_id', 'user_test_answers.module_id');
+                            });
+                    });
+            })
+            ->select([
+                'user_test_answers.id',
+                'user_test_answers.user_test_id',
+                'user_test_answers.module_id',
+                'user_test_answers.question_id',
+                'user_test_answers.selected_answer',
+                'user_test_answers.is_correct',
+                'user_test_answers.time_spent',
+                'user_tests.attempt_number',
+                'user_tests.status as attempt_status',
+                'user_tests.user_id as attempt_user_id',
+            ]);
     }
 
     /**

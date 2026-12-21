@@ -10,7 +10,7 @@ class AssignmentStatusResolver
 {
     /**
      * @param Collection<int, \App\Models\UserTest> $attempts
-     * @return array{state: string, variant: string, completed: Collection<int, \App\Models\UserTest>, inProgress: ?\App\Models\UserTest, used: int, canStart: bool, maxAllowed: int, hasBonus: bool, bonusAttempts: int}
+     * @return array{state: string, variant: string, completed: Collection<int, \App\Models\UserTest>, inProgress: ?\App\Models\UserTest, used: int, canStart: bool, maxAllowed: ?int, hasBonus: bool, bonusAttempts: int}
      */
     public static function resolve(Assignment $assignment, Collection $attempts, ?AssignmentRecipient $recipient = null): array
     {
@@ -22,7 +22,10 @@ class AssignmentStatusResolver
             $recipient->setRelation('assignment', $assignment);
         }
 
-        $maxAllowed = $recipient ? $recipient->maxAllowedAttempts() : (int) ($assignment->attempt_limit ?? 1);
+        $maxAllowed = $recipient
+            ? $recipient->maxAllowedAttempts()
+            : ($assignment->hasUnlimitedAttempts() ? null : (int) ($assignment->attempt_limit ?? 1));
+        $limitReached = $maxAllowed !== null && $used >= $maxAllowed;
         $bonusAttempts = (int) ($recipient->extra_attempts ?? 0);
         $hasBonus = $bonusAttempts > 0;
 
@@ -30,7 +33,7 @@ class AssignmentStatusResolver
             $state = 'Withdrawn';
         } elseif ($inProgress !== null) {
             $state = 'In progress';
-        } elseif ($used >= $maxAllowed) {
+        } elseif ($limitReached) {
             $state = 'Completed';
         } elseif ($completed->isNotEmpty()) {
             $state = $assignment->acceptsNewStarts() ? 'Retry available' : 'Completed';
@@ -53,7 +56,7 @@ class AssignmentStatusResolver
         };
 
         $canStart = $recipient?->status !== 'withdrawn' && (
-            $inProgress !== null || ($assignment->acceptsNewStarts() && $used < $maxAllowed)
+            $inProgress !== null || ($assignment->acceptsNewStarts() && ! $limitReached)
         );
 
         return [

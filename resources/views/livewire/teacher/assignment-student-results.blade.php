@@ -101,8 +101,8 @@
                             </td>
                             <td class="text-right tabular-nums">
                                 @php $maxAllowed = $row['recipient']->maxAllowedAttempts(); @endphp
-                                {{ $row['completed_count'] }} / {{ $maxAllowed }}
-                                @if ($row['recipient']->extra_attempts > 0)
+                                {{ $row['completed_count'] }} / {{ $maxAllowed ?? 'Unlimited' }}
+                                @if ($maxAllowed !== null && $row['recipient']->extra_attempts > 0)
                                     <span class="inline-flex items-center gap-1 text-sm font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">+{{ $row['recipient']->extra_attempts }} bonus</span>
                                 @endif
                             </td>

@@ -45,9 +45,11 @@ class AssignmentService
 
             $attemptNumber = (int) UserTest::where('assignment_id', $assignment->id)
                 ->where('user_id', $student->id)->max('attempt_number') + 1;
-            $maxAllowed = (int) ($assignment->attempt_limit + ($recipient->extra_attempts ?? 0));
-            if ($attemptNumber > $maxAllowed) {
-                throw ValidationException::withMessages(['assignment' => 'You have used every allowed attempt.']);
+            if (! $assignment->hasUnlimitedAttempts()) {
+                $maxAllowed = (int) ($assignment->attempt_limit + ($recipient->extra_attempts ?? 0));
+                if ($attemptNumber > $maxAllowed) {
+                    throw ValidationException::withMessages(['assignment' => 'You have used every allowed attempt.']);
+                }
             }
 
             $attempt = UserTest::create([

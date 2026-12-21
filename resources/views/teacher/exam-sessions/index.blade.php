@@ -19,8 +19,8 @@
     @endpush
 
     <div class="app-shell app-shell--no-list">
-        <x-shell.icon-rail :logo-href="route('teacher.progress')" :avatar-label="$user->initials"
-            :items="\App\Support\NavRail::teacher('exam-sessions')" />
+        <x-shell.icon-rail :logo-href="\App\Support\NavRail::logoHrefForUser($user)" :avatar-label="$user->initials"
+            :items="\App\Support\NavRail::forUser($user, 'exam-sessions')" />
 
         <main class="shell-content">
             <x-ui.flash />
@@ -172,8 +172,16 @@
 
                                     <div class="exam-field">
                                         <label class="exam-field__label" for="expires_at">Expires at</label>
-                                        <input id="expires_at" type="datetime-local" name="expires_at" class="exam-input"
-                                            value="{{ old('expires_at') }}">
+                                        <x-ui.date-picker
+                                            id="expires_at"
+                                            name="expires_at"
+                                            :enable-time="true"
+                                            :show-clear="true"
+                                            :value="old('expires_at', '')"
+                                            :min="now()->toDateString()"
+                                            default-time="23:55"
+                                            placeholder="No expiry (optional)"
+                                            align="end" />
                                         <span class="exam-field__hint">
                                             Optional. After this time nobody new can join.
                                         </span>

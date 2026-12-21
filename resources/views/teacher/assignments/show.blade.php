@@ -17,15 +17,12 @@
                 if (tab === 'analysis') {
                     this.analysisMounted = true;
                 }
-                if (tab === 'settings') {
-                    this.$nextTick(() => window.initDatePickers?.());
-                }
             });
         }
     }">
         <!-- COLUMN 1: ICON RAIL -->
-        <x-shell.icon-rail :logo-href="route('teacher.progress')" :avatar-label="$userInitials"
-            :items="\App\Support\NavRail::teacher('reports')" />
+        <x-shell.icon-rail :logo-href="\App\Support\NavRail::logoHrefForUser(auth()->user())" :avatar-label="$userInitials"
+            :items="\App\Support\NavRail::forUser(auth()->user(), 'reports')" />
 
         <!-- COLUMN 2: SIDEBAR LIST -->
         <x-shell.sidebar-list title="Assignments"
@@ -527,10 +524,10 @@
 
                         <!-- Filter & Search Toolbar -->
                         <div class="analysis-toolbar">
-                            <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[280px]">
-                                <div class="relative flex-1 min-w-[160px]">
+                            <div class="analysis-toolbar__filters">
+                                <div class="analysis-toolbar__search relative min-w-0">
                                     <input type="text" x-model="questionSearchQuery" placeholder="Search stem, question #, domain..." aria-label="Search stem, question #, or domain" class="analysis-toolbar__input w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/20 transition-all">
-                                    <svg class="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                                    <svg class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
                                 </div>
 
                                 <select x-model="selectedModule" aria-label="Filter by module" class="analysis-toolbar__select focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/20 transition-all">
@@ -555,8 +552,17 @@
                                 </select>
                             </div>
 
-                            <div class="text-sm text-muted font-medium" aria-live="polite" aria-atomic="true">
-                                Showing <strong class="text-main" x-text="filteredQuestions.length"></strong> of <span x-text="questions.length"></span> questions
+                            <div class="analysis-toolbar__footer">
+                                <div class="text-sm text-muted font-medium" aria-live="polite" aria-atomic="true">
+                                    Showing <strong class="text-main" x-text="filteredQuestions.length"></strong> of <span x-text="questions.length"></span> questions
+                                </div>
+                                <a href="{{ route('teacher.assignments.analysis.export.json', $assignment) }}"
+                                    class="btn-sm-ghost inline-flex items-center gap-1.5 whitespace-nowrap"
+                                    style="text-decoration: none;"
+                                    title="Export raw JSON of questions with missed answers and students who missed them">
+                                    <x-ui.icon name="download" class="w-3.5 h-3.5 shrink-0" />
+                                    <span>Export Missed JSON</span>
+                                </a>
                             </div>
                         </div>
 
@@ -858,31 +864,59 @@
                                                 </div>
                                             </template>
 
-                                            <!-- Explanation & Strategy Tips -->
-                                            <template x-if="activeQuestion.explanation && (activeQuestion.explanation.text || activeQuestion.explanation.strategy_tip)">
-                                                <div class="bg-indigo-50/50 border border-indigo-200/80 rounded-xl p-4 sm:p-5 text-slate-800 space-y-3">
-                                                    <div class="flex items-center gap-2">
-                                                        <svg class="w-4 h-4 text-indigo-700 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
-                                                        </svg>
-                                                        <span class="text-sm font-bold text-indigo-900 uppercase tracking-wider">Answer Explanation &amp; Rationale</span>
-                                                    </div>
-                                                    <template x-if="activeQuestion.explanation.text">
-                                                        <div class="text-sm leading-relaxed text-slate-800 prose prose-sm max-w-none math-content" x-html="activeQuestion.explanation.text"></div>
-                                                    </template>
-                                                    <template x-if="activeQuestion.explanation.strategy_tip">
-                                                        <div class="p-3.5 rounded-lg border border-amber-200 bg-amber-50/80 text-sm text-amber-950 space-y-1">
-                                                            <div class="font-bold text-sm uppercase tracking-wider text-amber-800 flex items-center gap-1.5">
-                                                                <svg class="w-3.5 h-3.5 text-amber-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                                                                </svg>
-                                                                <span>Test-Taking Strategy Tip</span>
-                                                            </div>
-                                                            <div class="leading-relaxed" x-html="activeQuestion.explanation.strategy_tip"></div>
-                                                        </div>
-                                                    </template>
+                                            <!-- Explanation & Choice Rationales -->
+                                            <div class="bg-indigo-50/50 border border-indigo-200/80 rounded-xl p-4 sm:p-5 text-slate-800 space-y-3">
+                                                <div class="flex items-center gap-2">
+                                                    <svg class="w-4 h-4 text-indigo-700 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
+                                                    </svg>
+                                                    <span class="text-sm font-bold text-indigo-900 uppercase tracking-wider">Answer Explanation &amp; Rationale</span>
                                                 </div>
-                                            </template>
+                                                <template x-if="activeQuestion.explanation && activeQuestion.explanation.text">
+                                                    <div class="text-sm leading-relaxed text-slate-800 prose prose-sm max-w-none math-content" x-html="activeQuestion.explanation.text"></div>
+                                                </template>
+                                                <template x-if="!activeQuestion.explanation || !activeQuestion.explanation.text">
+                                                    <p class="text-sm italic text-slate-500 m-0">No explanation is available for this question.</p>
+                                                </template>
+                                                <template x-if="activeQuestion.question_type === 'multiple_choice' && activeQuestion.choices && activeQuestion.choices.length > 0">
+                                                    <div class="pt-3 border-t border-indigo-200/70 space-y-2">
+                                                        <div class="text-sm font-bold text-indigo-900 uppercase tracking-wider">Choice Rationales</div>
+                                                        <div class="space-y-2">
+                                                            <template x-for="c in activeQuestion.choices" :key="'rat-' + c.label">
+                                                                <div class="flex items-start gap-2.5 p-2.5 rounded-lg border text-sm"
+                                                                     :class="c.is_correct ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950' : 'bg-white border-slate-200 text-slate-800'">
+                                                                    <span class="w-6 h-6 rounded-full flex items-center justify-center font-bold text-sm shrink-0"
+                                                                          :class="c.is_correct ? 'bg-emerald-700 text-white' : 'bg-slate-100 text-slate-700 border border-slate-300'"
+                                                                          x-text="c.label"></span>
+                                                                    <div class="flex-1 min-w-0">
+                                                                        <template x-if="c.is_correct">
+                                                                            <span class="inline-block text-sm font-bold uppercase tracking-wider text-emerald-800 mb-0.5">Correct answer</span>
+                                                                        </template>
+                                                                        <template x-if="activeQuestion.explanation && activeQuestion.explanation.choice_rationales && activeQuestion.explanation.choice_rationales[c.label]">
+                                                                            <div class="leading-relaxed math-content" x-html="activeQuestion.explanation.choice_rationales[c.label]"></div>
+                                                                        </template>
+                                                                        <template x-if="!(activeQuestion.explanation && activeQuestion.explanation.choice_rationales && activeQuestion.explanation.choice_rationales[c.label])">
+                                                                            <p class="m-0 italic text-slate-500"
+                                                                               x-text="c.is_correct && activeQuestion.explanation && activeQuestion.explanation.text ? 'Correct answer — see the explanation above.' : 'No rationale has been added for choice ' + c.label + ' yet.'"></p>
+                                                                        </template>
+                                                                    </div>
+                                                                </div>
+                                                            </template>
+                                                        </div>
+                                                    </div>
+                                                </template>
+                                                <template x-if="activeQuestion.explanation && activeQuestion.explanation.strategy_tip">
+                                                    <div class="p-3.5 rounded-lg border border-amber-200 bg-amber-50/80 text-sm text-amber-950 space-y-1">
+                                                        <div class="font-bold text-sm uppercase tracking-wider text-amber-800 flex items-center gap-1.5">
+                                                            <svg class="w-3.5 h-3.5 text-amber-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                                            </svg>
+                                                            <span>Test-Taking Strategy Tip</span>
+                                                        </div>
+                                                        <div class="leading-relaxed" x-html="activeQuestion.explanation.strategy_tip"></div>
+                                                    </div>
+                                                </template>
+                                            </div>
                                         </div>
 
                                         <!-- Right Column: Student Response Breakdown & Analytics -->
@@ -993,12 +1027,17 @@
 
                                                 <!-- Student List (Scrollable) -->
                                                 <div class="flex-1 overflow-y-auto max-h-[400px] space-y-2 pr-1">
-                                                    <template x-for="st in filteredInspectStudents" :key="st.id">
+                                                    <template x-for="st in filteredInspectStudents" :key="st.attempt_id ? (st.id + '-' + st.attempt_id) : st.id">
                                                         <div class="p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-white hover:border-slate-300 transition-colors flex items-center justify-between text-sm">
                                                             <div class="flex items-center gap-2.5 min-w-0">
                                                                 <div class="w-7 h-7 rounded-full text-white bg-blue-700 flex items-center justify-center font-bold text-sm shrink-0 shadow-2xs" x-text="st.initials"></div>
                                                                 <div class="min-w-0">
-                                                                    <div class="font-semibold text-slate-800 truncate" x-text="st.name"></div>
+                                                                    <div class="flex items-center gap-1.5 min-w-0">
+                                                                        <span class="font-semibold text-slate-800 truncate" x-text="st.name"></span>
+                                                                        <template x-if="st.attempt_in_progress">
+                                                                            <span class="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 shrink-0" title="Module submitted; student has not finished the full assignment yet">In progress</span>
+                                                                        </template>
+                                                                    </div>
                                                                     <div class="text-sm text-slate-500 truncate" x-text="st.email"></div>
                                                                 </div>
                                                             </div>
@@ -1057,87 +1096,94 @@
 
                     <!-- SETTINGS PANEL -->
                     <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" class="section-panel" :class="{ 'active': activeTab === 'settings' }">
+                        @php
+                            $createdAtLabel = $assignment->created_at?->timezone(config('app.timezone'))->format('M j, Y · H:i') ?? '—';
+                        @endphp
                         @if ($assignment->classroom->status === 'active')
                             <div class="settings-card" style="margin-bottom: 16px;">
                                 <h3 class="settings-title lg">Edit details</h3>
-                                <form method="POST" action="{{ route('teacher.assignments.update', $assignment) }}" class="flex flex-col gap-4 max-w-xl">
+                                <form method="POST" action="{{ route('teacher.assignments.update', $assignment) }}" class="flex flex-col gap-4 max-w-xl"
+                                    x-data="{
+                                        availableAt: @js($assignment->available_at?->format('Y-m-d\TH:i') ?? ''),
+                                        dueAt: @js($assignment->due_at?->format('Y-m-d\TH:i') ?? ''),
+                                        attemptLimit: @js((int) $assignment->attempt_limit),
+                                        get invalidSchedule() {
+                                            return Boolean(this.availableAt && this.dueAt && this.dueAt <= this.availableAt);
+                                        }
+                                    }">
                                     @csrf
                                     @method('PUT')
                                     <input type="hidden" name="test_id" value="{{ $assignment->test_id }}">
                                     <label class="form-field-label flex flex-col gap-1.5">Title
                                         <input name="title" value="{{ $assignment->title }}" required maxlength="180" class="settings-input w-full">
                                     </label>
-                                    <label class="form-field-label flex flex-col gap-1.5">Attempt limit
-                                        <input type="number" name="attempt_limit" value="{{ $assignment->attempt_limit }}" min="1" max="10" required class="settings-input w-full">
+                                    <label class="form-field-label flex flex-col gap-1.5">
+                                        <span class="flex items-center justify-between gap-2">
+                                            <span>Attempt limit</span>
+                                            <span class="text-sm font-medium text-slate-500" x-text="Number(attemptLimit) === 0 ? 'Unlimited attempts' : '0 = unlimited'">0 = unlimited</span>
+                                        </span>
+                                        <input type="number" name="attempt_limit" value="{{ $assignment->attempt_limit }}" x-model.number="attemptLimit" min="0" required class="settings-input w-full">
                                     </label>
                                     <label class="form-field-label flex flex-col gap-1.5">Instructions
                                         <textarea name="instructions" rows="3" class="settings-input w-full" style="resize:vertical;">{{ $assignment->instructions }}</textarea>
                                     </label>
                                     <div class="space-y-3 pt-3 border-t border-slate-200/70">
-                                        <div class="flex items-center justify-between">
+                                        <div class="flex items-center justify-between gap-2 flex-wrap">
                                             <div class="flex items-center gap-1.5 font-bold text-sm uppercase tracking-wider text-slate-700">
                                                 <x-ui.icon name="calendar" class="w-3.5 h-3.5 text-slate-500" />
                                                 <span>Schedule &amp; Availability</span>
                                             </div>
                                             <span class="inline-flex items-center gap-1 text-sm font-semibold text-slate-700 bg-slate-100 border border-slate-300 rounded-md px-1.5 py-0.5" title="All schedule dates and deadlines use this timezone">
                                                 <x-ui.icon name="clock" class="w-3 h-3 text-slate-500" />
-                                                <span>Asia/Ho_Chi_Minh</span>
+                                                <span>{{ config('app.timezone') }}</span>
                                             </span>
+                                        </div>
+
+                                        <div>
+                                            <label for="settings_created_at" class="flex items-center justify-between gap-2 font-semibold text-sm uppercase tracking-wider text-slate-700 mb-1.5">
+                                                <span>Created at</span>
+                                                <span class="text-sm font-medium text-slate-500 normal-case tracking-normal">Read-only</span>
+                                            </label>
+                                            <input id="settings_created_at" type="text" value="{{ $createdAtLabel }}" readonly aria-readonly="true" class="settings-input w-full">
                                         </div>
 
                                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                             <div>
-                                                <div class="flex items-center justify-between mb-1">
-                                                    <label id="label_settings_available_at" for="settings_available_at" class="font-semibold text-sm uppercase tracking-wider text-slate-700">{{ __('classroom.available_from') }}</label>
-                                                    <button type="button"
-                                                        onclick="window.clearDatePicker?.('settings_available_at')"
-                                                        aria-label="Clear available from date"
-                                                        class="min-h-[28px] min-w-[36px] inline-flex items-center justify-end px-1.5 py-0.5 rounded text-sm text-slate-600 hover:text-slate-900 font-medium transition cursor-pointer hover:bg-slate-100">
-                                                        Clear
-                                                    </button>
-                                                </div>
-                                                <div class="relative">
-                                                    <input id="settings_available_at" type="datetime-local" step="300"
-                                                        name="available_at"
-                                                        value="{{ $assignment->available_at?->format('Y-m-d\\TH:i') }}"
-                                                        class="datetime-picker w-full text-sm bg-white border border-slate-300 rounded-lg px-2.5 py-1.5"
-                                                        autocomplete="off"
-                                                        aria-labelledby="label_settings_available_at"
-                                                        aria-describedby="desc_settings_available_at"
-                                                        data-allow-past="true"
-                                                        data-window-role="start"
-                                                        data-window-pair="settings_due_at">
-                                                </div>
+                                                <label id="label_settings_available_at" for="settings_available_at" class="font-semibold text-sm uppercase tracking-wider text-slate-700 block mb-1.5">{{ __('classroom.available_from') }}</label>
+                                                <x-ui.date-picker
+                                                    id="settings_available_at"
+                                                    name="available_at"
+                                                    :value="$assignment->available_at?->format('Y-m-d\TH:i') ?? ''"
+                                                    :enable-time="true"
+                                                    :show-clear="true"
+                                                    default-time="08:00"
+                                                    placeholder="Open immediately"
+                                                    described-by="desc_settings_available_at"
+                                                    on-select="availableAt = $event.detail.value" />
                                                 <p id="desc_settings_available_at" class="text-sm text-slate-600 mt-1">Students can start after this time. Leave empty to open immediately.</p>
                                             </div>
 
                                             <div>
-                                                <div class="flex items-center justify-between mb-1">
-                                                    <label id="label_settings_due_at" for="settings_due_at" class="font-semibold text-sm uppercase tracking-wider text-slate-700">{{ __('classroom.due_at') }}</label>
-                                                    <button type="button"
-                                                        onclick="window.clearDatePicker?.('settings_due_at')"
-                                                        aria-label="Clear due at date"
-                                                        class="min-h-[28px] min-w-[36px] inline-flex items-center justify-end px-1.5 py-0.5 rounded text-sm text-slate-600 hover:text-slate-900 font-medium transition cursor-pointer hover:bg-slate-100">
-                                                        Clear
-                                                    </button>
-                                                </div>
-                                                <div class="relative">
-                                                    <input id="settings_due_at" type="datetime-local" step="300"
-                                                        name="due_at"
-                                                        value="{{ $assignment->due_at?->format('Y-m-d\\TH:i') }}"
-                                                        class="datetime-picker w-full text-sm bg-white border border-slate-300 rounded-lg px-2.5 py-1.5"
-                                                        autocomplete="off"
-                                                        aria-labelledby="label_settings_due_at"
-                                                        aria-describedby="desc_settings_due_at"
-                                                        data-allow-past="true"
-                                                        data-window-role="end"
-                                                        data-window-pair="settings_available_at">
-                                                </div>
+                                                <label id="label_settings_due_at" for="settings_due_at" class="font-semibold text-sm uppercase tracking-wider text-slate-700 block mb-1.5">{{ __('classroom.due_at') }}</label>
+                                                <x-ui.date-picker
+                                                    id="settings_due_at"
+                                                    name="due_at"
+                                                    :value="$assignment->due_at?->format('Y-m-d\TH:i') ?? ''"
+                                                    :enable-time="true"
+                                                    :show-clear="true"
+                                                    default-time="23:55"
+                                                    placeholder="No deadline"
+                                                    min-expr="availableAt ? availableAt.slice(0, 10) : ''"
+                                                    invalid-expr="invalidSchedule"
+                                                    described-by="desc_settings_due_at"
+                                                    align="end"
+                                                    on-select="dueAt = $event.detail.value" />
                                                 <p id="desc_settings_due_at" class="text-sm text-slate-600 mt-1">Submissions lock or mark late after this time. Leave empty for no deadline.</p>
                                             </div>
                                         </div>
+                                        <p x-show="invalidSchedule" x-cloak role="alert" class="m-0 text-sm font-medium text-[var(--ds-danger-text)]">Due time must be after availability time.</p>
                                     </div>
-                                    <button type="submit" class="btn-sm-primary btn-px-16 self-start flex-none w-auto mt-2">Save settings</button>
+                                    <button type="submit" class="btn-sm-primary btn-px-16 self-start flex-none w-auto mt-2" :disabled="invalidSchedule">Save settings</button>
                                 </form>
                             </div>
 
@@ -1154,6 +1200,7 @@
                         @else
                             <div class="settings-card">
                                 <p>Classroom is archived. Settings are locked.</p>
+                                <p class="text-sm text-slate-600 mt-1 mb-0">Created {{ $createdAtLabel }} ({{ config('app.timezone') }})</p>
                             </div>
                         @endif
                     </div>

@@ -22,7 +22,7 @@
     }">
 
         <!-- COLUMN 1: ICON RAIL -->
-        <x-shell.icon-rail :logo-href="route('teacher.progress')" :avatar-label="$userInitials" :items="\App\Support\NavRail::teacher('classes')" />
+        <x-shell.icon-rail :logo-href="\App\Support\NavRail::logoHrefForUser(auth()->user())" :avatar-label="$userInitials" :items="\App\Support\NavRail::forUser(auth()->user(), 'classes')" />
 
         <!-- COLUMN 2: FULL-WIDTH MAIN WORKSPACE -->
         <main class="ledger-pane no-corkboard">
@@ -754,11 +754,18 @@
             assignType: 'full',
             audience: 'all',
             assignmentTitle: '{{ old('title', '') }}',
+            availableAt: '',
+            dueAt: '',
+            attemptLimit: 1,
             tests: {{ Js::from($formattedTests) }},
             students: {{ Js::from($studentRoster) }},
             filteredStudents: [],
             selectedStudents: [],
             studentSearch: '',
+
+            get invalidSchedule() {
+                return Boolean(this.availableAt && this.dueAt && this.dueAt <= this.availableAt);
+            },
 
             init() {
                 this.filteredStudents = this.students;
@@ -800,14 +807,14 @@
                 this.selectedStudents = [];
             }
         }">
-            <x-ui.modal id="modal-create-assignment" title="{{ __('classroom.modal_create_assignment_title') }}" maxWidth="adaptive" dynamicMaxWidth="audience === 'specific' ? 'sm:max-w-[1128px]' : 'sm:max-w-[764px]'">
+            <x-ui.modal id="modal-create-assignment" title="{{ __('classroom.modal_create_assignment_title') }}" maxWidth="adaptive" dynamicMaxWidth="audience === 'specific' ? 'sm:max-w-[min(1120px,calc(100vw-2rem))]' : 'sm:max-w-[min(780px,calc(100vw-2rem))]'">
                 <div class="form-note">
-                    <form method="POST" action="{{ route('teacher.assignments.store', $classroom) }}" class="space-y-3.5">
+                    <form method="POST" action="{{ route('teacher.assignments.store', $classroom) }}" class="space-y-4">
                         @csrf
 
-                        <div class="flex flex-col lg:flex-row items-stretch min-h-[380px] overflow-hidden">
+                        <div class="grid grid-cols-1 gap-4 items-stretch" :class="audience === 'specific' ? 'lg:grid-cols-3' : 'lg:grid-cols-2'">
                             <!-- COLUMN 1: Test Selection & Assignment Details -->
-                            <div class="w-full lg:w-[350px] shrink-0 flex flex-col justify-between p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/90 space-y-3 min-h-[380px]">
+                            <div class="min-w-0 flex flex-col justify-between p-4 rounded-xl bg-slate-50/80 border border-slate-200/90 space-y-3">
                                 <div class="space-y-2.5">
                                     <div class="flex items-center gap-1.5 font-bold text-sm uppercase tracking-wider text-slate-500">
                                         <x-ui.icon name="document" class="w-3.5 h-3.5 text-slate-400" />
@@ -867,52 +874,60 @@
                             </div>
 
                             <!-- COLUMN 2: Schedule & Audience Targeting -->
-                            <div class="w-full lg:w-[350px] shrink-0 flex flex-col justify-between p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/90 space-y-3 min-h-[380px] mt-3.5 lg:mt-0 lg:ml-3.5">
-                                <div class="space-y-2.5 pt-2 border-t border-slate-200/70">
-                                    <div class="flex items-center justify-between font-bold text-sm uppercase tracking-wider text-slate-500">
+                            <div class="min-w-0 flex flex-col justify-between p-4 rounded-xl bg-slate-50/80 border border-slate-200/90 space-y-4">
+                                <div class="space-y-3">
+                                    <div class="flex items-center justify-between gap-2 flex-wrap font-bold text-sm uppercase tracking-wider text-slate-500">
                                         <div class="flex items-center gap-1.5">
                                             <x-ui.icon name="calendar" class="w-3.5 h-3.5 text-slate-400" />
                                             <span>Schedule &amp; Attempts</span>
                                         </div>
-                                        <span class="inline-flex items-center gap-1 text-sm font-medium text-slate-500 bg-slate-100 border border-slate-200/80 rounded-md px-1.5 py-0.5 normal-case tracking-normal" title="All schedule dates and deadlines use this timezone">
+                                        <span class="inline-flex items-center gap-1 text-sm font-medium text-slate-600 bg-white border border-slate-200 rounded-md px-1.5 py-0.5 normal-case tracking-normal" title="All schedule dates and deadlines use this timezone">
                                             <x-ui.icon name="clock" class="w-3 h-3 text-slate-400" />
-                                            <span>Asia/Ho_Chi_Minh</span>
+                                            <span>{{ config('app.timezone') }}</span>
                                         </span>
                                     </div>
 
-                                    <div class="grid grid-cols-2 gap-2">
+                                    <div class="space-y-3">
                                         <div>
-                                            <div class="flex items-center justify-between mb-1">
-                                                <label for="assign_available_at" class="font-semibold text-sm uppercase tracking-wider text-slate-500">{{ __('classroom.available_from') }}</label>
-                                                <button type="button" onclick="window.clearDatePicker?.('assign_available_at')" class="text-sm text-slate-400 hover:text-slate-600 transition cursor-pointer">Clear</button>
-                                            </div>
-                                            <input id="assign_available_at" type="datetime-local" step="300" class="datetime-picker w-full text-sm bg-white border border-slate-300 rounded-lg px-2.5 py-1.5" name="available_at"
-                                                autocomplete="off"
-                                                data-window-role="start" data-window-pair="assign_due_at">
+                                            <label for="assign_available_at" class="font-semibold text-sm uppercase tracking-wider text-slate-500 block mb-1">{{ __('classroom.available_from') }}</label>
+                                            <x-ui.date-picker
+                                                id="assign_available_at"
+                                                name="available_at"
+                                                :enable-time="true"
+                                                :show-clear="true"
+                                                default-time="08:00"
+                                                placeholder="Open immediately"
+                                                on-select="availableAt = $event.detail.value" />
                                         </div>
                                         <div>
-                                            <div class="flex items-center justify-between mb-1">
-                                                <label for="assign_due_at" class="font-semibold text-sm uppercase tracking-wider text-slate-500">{{ __('classroom.due_at') }}</label>
-                                                <button type="button" onclick="window.clearDatePicker?.('assign_due_at')" class="text-sm text-slate-400 hover:text-slate-600 transition cursor-pointer">Clear</button>
-                                            </div>
-                                            <input id="assign_due_at" type="datetime-local" step="300" class="datetime-picker w-full text-sm bg-white border border-slate-300 rounded-lg px-2.5 py-1.5" name="due_at"
-                                                autocomplete="off"
-                                                data-window-role="end" data-window-pair="assign_available_at">
+                                            <label for="assign_due_at" class="font-semibold text-sm uppercase tracking-wider text-slate-500 block mb-1">{{ __('classroom.due_at') }}</label>
+                                            <x-ui.date-picker
+                                                id="assign_due_at"
+                                                name="due_at"
+                                                :enable-time="true"
+                                                :show-clear="true"
+                                                default-time="23:55"
+                                                placeholder="No deadline"
+                                                min-expr="availableAt ? availableAt.slice(0, 10) : ''"
+                                                invalid-expr="invalidSchedule"
+                                                align="end"
+                                                on-select="dueAt = $event.detail.value" />
                                         </div>
+                                        <p x-show="invalidSchedule" x-cloak role="alert" class="m-0 text-sm font-medium text-[var(--ds-danger-text)]">Due time must be after availability time.</p>
                                     </div>
 
                                     <div>
-                                        <div class="flex items-center justify-between mb-1">
+                                        <div class="flex items-center justify-between gap-2 mb-1">
                                             <label for="assign_attempt_limit" class="font-bold text-sm uppercase tracking-wider text-slate-500">{{ __('classroom.attempt_limit') }}</label>
-                                            <span class="text-sm text-slate-400">1 to 10 allowed</span>
+                                            <span class="text-sm font-semibold" :class="Number(attemptLimit) === 0 ? 'text-[var(--ds-brand)]' : 'text-slate-500'" x-text="Number(attemptLimit) === 0 ? 'Unlimited' : '0 = unlimited'">0 = unlimited</span>
                                         </div>
-                                        <input id="assign_attempt_limit" type="number" name="attempt_limit" min="1" max="10" value="1" required
-                                            class="w-full text-sm bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 focus:border-brand focus:ring-1 focus:ring-brand">
+                                        <input id="assign_attempt_limit" type="number" name="attempt_limit" min="0" x-model.number="attemptLimit" value="1" required
+                                            class="w-full text-base bg-white border border-slate-300 rounded-lg px-3 py-2 focus:border-brand focus:ring-1 focus:ring-brand">
                                     </div>
                                 </div>
 
                                 <!-- Audience Toggle & Class Summary -->
-                                <div class="space-y-2 pt-2 border-t border-slate-200/70">
+                                <div class="space-y-2 pt-3 border-t border-slate-200/70">
                                     <div class="flex items-center gap-1.5 font-bold text-sm uppercase tracking-wider text-slate-500">
                                         <x-ui.icon name="people" class="w-3.5 h-3.5 text-slate-400" />
                                         <span>Audience Targeting</span>
@@ -933,98 +948,95 @@
                                         </label>
                                     </div>
 
-                                    <div x-show="audience === 'all'" class="p-2.5 rounded-lg bg-blue-50/70 border border-blue-200/80 text-sm text-blue-900 flex items-center gap-2">
-                                        <x-ui.icon name="shield-check" class="w-4 h-4 text-brand shrink-0" />
-                                        <span>Assigning to all <strong>{{ count($studentRoster) }}</strong> active students in this class.</span>
-                                    </div>
+                                    <template x-if="audience === 'all'">
+                                        <div class="p-2.5 rounded-lg bg-blue-50/70 border border-blue-200/80 text-sm text-blue-900 flex items-center gap-2">
+                                            <x-ui.icon name="shield-check" class="w-4 h-4 text-brand shrink-0" />
+                                            <span>Assigning to all <strong>{{ count($studentRoster) }}</strong> active students in this class.</span>
+                                        </div>
+                                    </template>
                                 </div>
                             </div>
 
-                            <!-- COLUMN 3: Specific Student Selector (Sliding Drawer with fixed inner width) -->
-                            <div class="transition-[width,opacity,margin,padding] duration-300 ease-in-out overflow-hidden flex flex-col justify-between"
-                                :class="audience === 'specific'
-                                    ? 'w-full lg:w-[350px] shrink-0 opacity-100 p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/90 space-y-2.5 min-h-[380px] mt-3.5 lg:mt-0 lg:ml-3.5'
-                                    : 'w-0 max-h-0 lg:max-h-none opacity-0 p-0 border-0 pointer-events-none m-0'">
-                                <div class="w-full lg:w-[320px] flex flex-col justify-between h-full space-y-2.5 shrink-0">
-                                    <div class="space-y-2.5">
-                                        <div class="flex items-center justify-between">
-                                            <div class="flex items-center gap-1.5 font-bold text-sm uppercase tracking-wider text-slate-500">
-                                                <x-ui.icon name="target" class="w-3.5 h-3.5 text-brand" />
-                                                <span>Select Students</span>
-                                            </div>
-                                            <span class="text-sm text-slate-500 font-medium">
-                                                <strong class="text-brand" x-text="selectedStudents.length"></strong> of <span x-text="students.length"></span>
-                                            </span>
-                                        </div>
-
-                                        <!-- Search Bar -->
-                                        <div class="relative shrink-0 flex items-center">
-                                            <x-ui.icon name="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                                            <input type="text" x-model="studentSearch" @input="filterStudents()" placeholder="Search by name or email..."
-                                                class="w-full pl-8 pr-7 py-1.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-800 placeholder:text-slate-400 focus:border-brand focus:ring-1 focus:ring-brand">
-                                            <button type="button" x-show="studentSearch" @click="studentSearch = ''; filterStudents()" class="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer p-0.5">
-                                                <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12" /></svg>
-                                            </button>
-                                        </div>
-
-                                        <!-- Action Bar: Counter + Select All / Clear -->
-                                        <div class="flex items-center justify-between text-sm text-slate-600 shrink-0 px-0.5">
-                                            <span class="text-sm text-slate-400">Click a student to toggle</span>
-                                            <div class="flex items-center gap-2">
-                                                <button type="button" @click="selectAll()" class="text-brand hover:underline font-semibold cursor-pointer">Select All</button>
-                                                <span class="text-slate-300">|</span>
-                                                <button type="button" @click="clearAll()" class="text-slate-500 hover:text-slate-800 font-semibold cursor-pointer">Clear</button>
-                                            </div>
-                                        </div>
-
-                                        <!-- Scrollable Student List Container -->
-                                        <div class="h-[210px] overflow-y-auto space-y-1 pr-0.5 border border-slate-200/90 rounded-lg p-1 bg-white overscroll-contain">
-                                            <template x-for="student in filteredStudents" :key="student.id">
-                                                <div @click="toggleStudent(student.id)"
-                                                    class="flex items-center justify-between p-1.5 rounded-md border cursor-pointer transition text-sm"
-                                                    :class="isSelected(student.id) ? 'bg-blue-50/80 border-brand/40 text-blue-900 ring-1 ring-brand/20' : 'bg-white border-slate-100 hover:bg-slate-50 text-slate-700'">
-                                                    <div class="flex items-center gap-2 min-w-0">
-                                                        <span class="w-5 h-5 rounded-full flex items-center justify-center text-sm font-bold shrink-0"
-                                                            :class="isSelected(student.id) ? 'bg-brand text-white' : 'bg-slate-200 text-slate-600'"
-                                                            x-text="student.initials"></span>
-                                                        <div class="min-w-0 leading-tight">
-                                                            <div class="font-semibold text-sm truncate" x-text="student.name"></div>
-                                                            <div class="text-sm text-slate-400 truncate" x-text="student.email"></div>
-                                                        </div>
-                                                    </div>
-                                                    <div class="shrink-0 ml-1.5">
-                                                        <span class="w-3.5 h-3.5 rounded border flex items-center justify-center transition-colors"
-                                                            :class="isSelected(student.id) ? 'bg-brand border-brand text-white' : 'border-slate-300 bg-white'">
-                                                            <svg x-show="isSelected(student.id)" class="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3">
-                                                                <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
-                                                            </svg>
-                                                        </span>
-                                                    </div>
-                                                </div>
-                                            </template>
-                                            <div x-show="filteredStudents.length === 0" class="py-8 text-center text-sm text-slate-400">
-                                                No students found matching "<span x-text="studentSearch"></span>"
-                                            </div>
-                                        </div>
+                            <!-- COLUMN 3: Specific Student Selector -->
+                            <template x-if="audience === 'specific'">
+                            <div class="min-w-0 flex flex-col p-4 rounded-xl bg-slate-50/80 border border-slate-200/90 gap-2.5">
+                                <div class="flex items-center justify-between shrink-0">
+                                    <div class="flex items-center gap-1.5 font-bold text-sm uppercase tracking-wider text-slate-500">
+                                        <x-ui.icon name="target" class="w-3.5 h-3.5 text-brand" />
+                                        <span>Select Students</span>
                                     </div>
+                                    <span class="text-sm text-slate-500 font-medium">
+                                        <strong class="text-brand" x-text="selectedStudents.length"></strong> of <span x-text="students.length"></span>
+                                    </span>
+                                </div>
 
-                                    <!-- Validation alert -->
-                                    <div>
-                                        <p x-show="selectedStudents.length === 0" class="text-sm text-rose-600 font-medium">
-                                            ⚠️ Please select at least one student recipient.
-                                        </p>
+                                <!-- Search Bar -->
+                                <div class="relative shrink-0 flex items-center">
+                                    <x-ui.icon name="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                    <input type="text" x-model="studentSearch" @input="filterStudents()" placeholder="Search by name or email..."
+                                        class="w-full pl-8 pr-7 py-1.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-800 placeholder:text-slate-400 focus:border-brand focus:ring-1 focus:ring-brand">
+                                    <button type="button" x-show="studentSearch" @click="studentSearch = ''; filterStudents()" class="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer p-0.5">
+                                        <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12" /></svg>
+                                    </button>
+                                </div>
+
+                                <!-- Action Bar: Counter + Select All / Clear -->
+                                <div class="flex items-center justify-between text-sm text-slate-600 shrink-0 px-0.5">
+                                    <span class="text-sm text-slate-400">Click a student to toggle</span>
+                                    <div class="flex items-center gap-2">
+                                        <button type="button" @click="selectAll()" class="text-brand hover:underline font-semibold cursor-pointer">Select All</button>
+                                        <span class="text-slate-300">|</span>
+                                        <button type="button" @click="clearAll()" class="text-slate-500 hover:text-slate-800 font-semibold cursor-pointer">Clear</button>
                                     </div>
                                 </div>
+
+                                <!-- Scrollable Student List Container -->
+                                <div class="relative flex-1 lg:min-h-[280px]">
+                                    <div class="max-h-[340px] lg:max-h-none lg:absolute lg:inset-0 overflow-y-auto space-y-1 pr-0.5 border border-slate-200/90 rounded-lg p-1 bg-white overscroll-contain">
+                                        <template x-for="student in filteredStudents" :key="student.id">
+                                            <div @click="toggleStudent(student.id)"
+                                                class="flex items-center justify-between p-1.5 rounded-md border cursor-pointer transition text-sm"
+                                                :class="isSelected(student.id) ? 'bg-blue-50/80 border-brand/40 text-blue-900 ring-1 ring-brand/20' : 'bg-white border-slate-100 hover:bg-slate-50 text-slate-700'">
+                                                <div class="flex items-center gap-2 min-w-0">
+                                                    <span class="w-5 h-5 rounded-full flex items-center justify-center text-sm font-bold shrink-0"
+                                                        :class="isSelected(student.id) ? 'bg-brand text-white' : 'bg-slate-200 text-slate-600'"
+                                                        x-text="student.initials"></span>
+                                                    <div class="min-w-0 leading-tight">
+                                                        <div class="font-semibold text-sm truncate" x-text="student.name"></div>
+                                                        <div class="text-sm text-slate-400 truncate" x-text="student.email"></div>
+                                                    </div>
+                                                </div>
+                                                <div class="shrink-0 ml-1.5">
+                                                    <span class="w-3.5 h-3.5 rounded border flex items-center justify-center transition-colors"
+                                                        :class="isSelected(student.id) ? 'bg-brand border-brand text-white' : 'border-slate-300 bg-white'">
+                                                        <svg x-show="isSelected(student.id)" class="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3">
+                                                            <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+                                                        </svg>
+                                                    </span>
+                                                </div>
+                                            </div>
+                                        </template>
+                                        <div x-show="filteredStudents.length === 0" class="py-8 text-center text-sm text-slate-400">
+                                            No students found matching "<span x-text="studentSearch"></span>"
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <!-- Validation alert -->
+                                <p x-show="selectedStudents.length === 0" class="shrink-0 text-sm text-rose-600 font-medium m-0">
+                                    ⚠️ Please select at least one student recipient.
+                                </p>
 
                                 <!-- Hidden Inputs for Form Submission -->
                                 <template x-for="id in selectedStudents" :key="id">
                                     <input type="hidden" name="student_ids[]" :value="id">
                                 </template>
                             </div>
+                            </template>
                         </div>
 
                         <!-- MODAL ACTIONS BAR -->
-                        <div class="flex items-center justify-between pt-3 border-t border-slate-200/80">
+                        <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200/80">
                             <div class="text-sm text-slate-500">
                                 <span x-show="audience === 'all'">Assigning to <strong>all {{ count($studentRoster) }} students</strong></span>
                                 <span x-show="audience === 'specific'">Assigning to <strong class="text-brand" x-text="selectedStudents.length"></strong> selected student(s)</span>
@@ -1035,8 +1047,8 @@
                                     {{ __('classroom.cancel') }}
                                 </button>
                                 <button type="submit" class="btn-sm-primary btn-px-16 shadow-xs font-semibold cursor-pointer"
-                                    :disabled="audience === 'specific' && selectedStudents.length === 0"
-                                    :class="audience === 'specific' && selectedStudents.length === 0 ? 'opacity-50 cursor-not-allowed' : ''">
+                                    :disabled="invalidSchedule || (audience === 'specific' && selectedStudents.length === 0)"
+                                    :class="(invalidSchedule || (audience === 'specific' && selectedStudents.length === 0)) ? 'opacity-50 cursor-not-allowed' : ''">
                                     {{ __('classroom.create_assignment') }}
                                 </button>
                             </div>
@@ -1542,12 +1554,6 @@
                     textArea.remove();
                 }
             }
-
-            document.addEventListener('DOMContentLoaded', () => {
-                if (typeof window.initDatePickers === 'function') {
-                    window.initDatePickers();
-                }
-            });
         </script>
     @endpush
     <x-ui.confirm-delete-modal />

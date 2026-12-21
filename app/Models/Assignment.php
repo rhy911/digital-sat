@@ -13,7 +13,7 @@ use Illuminate\Support\Str;
  * @property ?\Illuminate\Support\Carbon $due_at
  * @property ?\Illuminate\Support\Carbon $published_at
  * @property ?\Illuminate\Support\Carbon $closed_at
- * @property array{state: string, variant: string, completed: \Illuminate\Support\Collection<int, \App\Models\UserTest>, inProgress: ?\App\Models\UserTest, used: int, canStart: bool, maxAllowed: int, hasBonus: bool, bonusAttempts: int}|null $resolved
+ * @property array{state: string, variant: string, completed: \Illuminate\Support\Collection<int, \App\Models\UserTest>, inProgress: ?\App\Models\UserTest, used: int, canStart: bool, maxAllowed: ?int, hasBonus: bool, bonusAttempts: int}|null $resolved
  * @property-read ?Classroom $classroom
  * @property-read ?Test $test
  * @property-read ?User $teacher
@@ -69,6 +69,11 @@ class Assignment extends Model
 
     /** @return HasMany<UserTest, $this> */
     public function userTests(): HasMany { return $this->attempts(); }
+
+    public function hasUnlimitedAttempts(): bool
+    {
+        return (int) $this->attempt_limit === 0;
+    }
 
     public function isTimedExam(): bool
     {

@@ -129,7 +129,7 @@
                 </td>
                 <td>
                     <div class="pdf-subsection-label">Attempt Limit</div>
-                    <div class="meta-strip-val">{{ $assignment->attempt_limit }} {{ Str::plural('attempt', $assignment->attempt_limit) }}</div>
+                    <div class="meta-strip-val">{{ $assignment->hasUnlimitedAttempts() ? 'Unlimited attempts' : $assignment->attempt_limit . ' ' . Str::plural('attempt', $assignment->attempt_limit) }}</div>
                 </td>
                 <td>
                     <div class="pdf-subsection-label">Clock Mode</div>
@@ -238,8 +238,8 @@
                     </td>
                     <td class="center"><span class="badge {{ $badgeClass }}">{{ $statusText }}</span></td>
                     <td class="num">
-                        <strong>{{ $row['completed_count'] }}</strong> / {{ $maxAllowed }}
-                        @if ($row['recipient']->extra_attempts > 0)
+                        <strong>{{ $row['completed_count'] }}</strong> / {{ $maxAllowed ?? 'Unlimited' }}
+                        @if ($maxAllowed !== null && $row['recipient']->extra_attempts > 0)
                             <br><span class="small text-positive semibold">(+{{ $row['recipient']->extra_attempts }} bonus)</span>
                         @endif
                     </td>

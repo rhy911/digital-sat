@@ -29,8 +29,8 @@
     @endpush
 
     <div class="app-shell app-shell--no-list">
-        <x-shell.icon-rail :logo-href="route('teacher.progress')" :avatar-label="$user->initials"
-            :items="\App\Support\NavRail::teacher('exam-sessions')" />
+        <x-shell.icon-rail :logo-href="\App\Support\NavRail::logoHrefForUser($user)" :avatar-label="$user->initials"
+            :items="\App\Support\NavRail::forUser($user, 'exam-sessions')" />
 
         <main class="shell-content">
             <x-ui.flash />

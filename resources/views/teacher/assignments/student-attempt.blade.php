@@ -12,8 +12,8 @@
         statusFilter: 'all'
     }">
         <!-- COLUMN 1: ICON RAIL -->
-        <x-shell.icon-rail :logo-href="route('teacher.progress')" :avatar-label="$userInitials"
-            :items="\App\Support\NavRail::teacher('reports')" />
+        <x-shell.icon-rail :logo-href="\App\Support\NavRail::logoHrefForUser(auth()->user())" :avatar-label="$userInitials"
+            :items="\App\Support\NavRail::forUser(auth()->user(), 'reports')" />
 
         <!-- COLUMN 2: SIDEBAR LIST -->
         <x-shell.sidebar-list title="Assignments"

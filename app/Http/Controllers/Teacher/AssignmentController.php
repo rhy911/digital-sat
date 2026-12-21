@@ -138,7 +138,9 @@ class AssignmentController extends Controller
                     $row['recipient']->student->name,
                     $row['recipient']->student->email,
                     $status,
-                    $row['completed_count'].' / '.$maxAllowed . ($row['recipient']->extra_attempts > 0 ? ' (+'.$row['recipient']->extra_attempts.' bonus)' : ''),
+                    $maxAllowed === null
+                        ? $row['completed_count'].' / Unlimited'
+                        : $row['completed_count'].' / '.$maxAllowed.($row['recipient']->extra_attempts > 0 ? ' (+'.$row['recipient']->extra_attempts.' bonus)' : ''),
                     $bestScore ?? '—',
                 ];
                 if ($assignment->assign_type !== 'section') {
@@ -260,7 +262,8 @@ class AssignmentController extends Controller
         }
 
         $used = (int) $assignment->attempts()->max('attempt_number');
-        if ($request->integer('attempt_limit') < $used) {
+        $nextLimit = $request->integer('attempt_limit');
+        if ($nextLimit > 0 && $nextLimit < $used) {
             throw ValidationException::withMessages(['attempt_limit' => "Attempt limit cannot be lower than {$used}."]);
         }
 
@@ -311,6 +314,19 @@ class AssignmentController extends Controller
     {
         $this->authorize('view', $assignment);
         return response()->json($reports->buildAnalysisSummary($assignment));
+    }
+
+    public function exportAnalysisJson(Assignment $assignment, AssignmentReportService $reports): JsonResponse
+    {
+        $this->authorize('view', $assignment);
+
+        $payload = $reports->buildMissedQuestionsExport($assignment);
+        $filename = sprintf('question-analysis-missed-%s.json', \Illuminate\Support\Str::slug($assignment->title ?: 'assignment'));
+
+        return response()
+            ->json($payload, 200, [
+                'Content-Disposition' => 'attachment; filename="'.$filename.'"',
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     }
 
     public function questionInspection(Assignment $assignment, \App\Models\Question $question, AssignmentReportService $reports): JsonResponse

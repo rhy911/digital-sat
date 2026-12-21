@@ -24,8 +24,13 @@ class AssignmentRecipient extends Model
     /** @return BelongsTo<User, $this> */
     public function student(): BelongsTo { return $this->belongsTo(User::class, 'student_id'); }
 
-    public function maxAllowedAttempts(): int
+    public function maxAllowedAttempts(): ?int
     {
-        return (int) (($this->assignment->attempt_limit ?? 1) + ($this->extra_attempts ?? 0));
+        $assignment = $this->relationLoaded('assignment') ? $this->assignment : $this->assignment()->first();
+        if ($assignment?->hasUnlimitedAttempts()) {
+            return null;
+        }
+
+        return (int) (($assignment->attempt_limit ?? 1) + ($this->extra_attempts ?? 0));
     }
 }

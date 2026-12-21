@@ -253,4 +253,32 @@ class AssignmentStatusResolverTest extends TestCase
         $this->assertFalse($fullAssignment->isSectionAssignment());
         $this->assertTrue($sectionAssignment->isSectionAssignment());
     }
+
+    public function test_unlimited_attempts_when_attempt_limit_is_zero(): void
+    {
+        $assignment = $this->makeAssignment(['attempt_limit' => 0]);
+        $recipient = new AssignmentRecipient(['extra_attempts' => 2]);
+        $recipient->setRelation('assignment', $assignment);
+
+        $fresh = AssignmentStatusResolver::resolve($assignment, collect(), $recipient);
+        $this->assertNull($fresh['maxAllowed']);
+        $this->assertSame('Open', $fresh['state']);
+        $this->assertTrue($fresh['canStart']);
+
+        $attempts = collect([
+            new UserTest(['status' => 'completed']),
+            new UserTest(['status' => 'completed']),
+            new UserTest(['status' => 'completed']),
+        ]);
+
+        $retry = AssignmentStatusResolver::resolve($assignment, $attempts, $recipient);
+        $this->assertNull($retry['maxAllowed']);
+        $this->assertSame('Retry available', $retry['state']);
+        $this->assertTrue($retry['canStart']);
+
+        $closed = $this->makeAssignment(['attempt_limit' => 0, 'status' => 'closed']);
+        $closedResolved = AssignmentStatusResolver::resolve($closed, $attempts, $recipient);
+        $this->assertSame('Completed', $closedResolved['state']);
+        $this->assertFalse($closedResolved['canStart']);
+    }
 }

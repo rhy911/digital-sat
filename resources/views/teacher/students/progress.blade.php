@@ -26,8 +26,8 @@
 
     <div class="app-shell" x-data="{ searchQuery: '', statusFilter: 'all' }">
         <!-- COLUMN 1: ICON RAIL -->
-        <x-shell.icon-rail :logo-href="route('teacher.progress')" :avatar-label="$userInitials"
-            :items="\App\Support\NavRail::teacher('classes')" />
+        <x-shell.icon-rail :logo-href="\App\Support\NavRail::logoHrefForUser(auth()->user())" :avatar-label="$userInitials"
+            :items="\App\Support\NavRail::forUser(auth()->user(), 'classes')" />
 
         <!-- COLUMN 2: CLASSROOM ROSTER -->
         <x-shell.sidebar-list title="{{ $classroom->name }}" count-text="{{ $rosterItems->count() }} students"
