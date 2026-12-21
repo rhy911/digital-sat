@@ -1,4 +1,4 @@
-@props(['ui' => 'legacy', 'title' => 'Dashboard'])
+@props(['title' => 'Dashboard'])
 
 <!DOCTYPE html>
 <html lang="en">
@@ -14,7 +14,7 @@
     @stack('styles')
 </head>
 
-<body class="@stack('body_class') {{ $ui === 'product' ? 'product-ui' : '' }}">
+<body class="@stack('body_class') product-ui">
 
     <main>
         {{ $slot }}

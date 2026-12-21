@@ -6,9 +6,12 @@ import { initDialogManager } from './ui/dialog-manager.js';
 import { initAttemptMonitorPolling } from './teacher/attempt-monitor.js';
 import { initNotificationBell } from './notifications.js';
 import { initMobileClassroomNav } from './classroom-nav.js';
-import { studentHome } from './student/home.js';
+import { progressGoal, studentHome } from './student/home.js';
+import { createDatePicker } from './ui/date-picker.js';
 
 (window.Alpine || Alpine).data('studentHome', studentHome);
+(window.Alpine || Alpine).data('progressGoal', progressGoal);
+(window.Alpine || Alpine).data('dsDatePicker', createDatePicker);
 
 if (!window.Alpine) {
     window.Alpine = Alpine;
@@ -20,6 +23,82 @@ if (!window.Alpine) {
     });
 }
 
+window.bindQuestionReportPanel = function bindQuestionReportPanel(prefix, triggerEl, getContext) {
+    const panel = document.getElementById(`${prefix}Panel`);
+    if (!panel) return { reset() {} };
+    const cancelBtn = document.getElementById(`${prefix}CancelBtn`);
+    const categoryEl = document.getElementById(`${prefix}Category`);
+    const noteEl = document.getElementById(`${prefix}Note`);
+    const submitBtn = document.getElementById(`${prefix}SubmitBtn`);
+    const statusEl = document.getElementById(`${prefix}Status`);
+    const okClass = 'text-[var(--ds-progress-strong)]';
+    const errClass = 'text-[var(--ds-danger-text)]';
+
+    const reset = () => {
+        panel.hidden = true;
+        triggerEl?.setAttribute('aria-expanded', 'false');
+        if (noteEl) noteEl.value = '';
+        if (statusEl) {
+            statusEl.textContent = '';
+            statusEl.classList.remove(okClass, errClass);
+        }
+    };
+
+    triggerEl?.addEventListener('click', () => {
+        const opening = panel.hidden;
+        panel.hidden = !opening;
+        triggerEl.setAttribute('aria-expanded', opening ? 'true' : 'false');
+        if (opening) categoryEl?.focus();
+    });
+    cancelBtn?.addEventListener('click', reset);
+    submitBtn?.addEventListener('click', async () => {
+        const ctx = getContext();
+        if (!ctx || !panel.dataset.endpoint) return;
+        submitBtn.disabled = true;
+        if (statusEl) {
+            statusEl.textContent = 'Sending…';
+            statusEl.classList.remove(okClass, errClass);
+        }
+        try {
+            const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+            const response = await fetch(panel.dataset.endpoint, {
+                method: 'POST',
+                headers: {
+                    Accept: 'application/json',
+                    'Content-Type': 'application/json',
+                    ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}),
+                },
+                body: JSON.stringify({
+                    ...ctx,
+                    category: categoryEl?.value || 'typo',
+                    note: noteEl?.value || null,
+                }),
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                const firstError = data?.errors
+                    ? Object.values(data.errors).flat().find(msg => typeof msg === 'string' && msg.length > 0)
+                    : null;
+                throw new Error(firstError || data?.message || 'Could not send report.');
+            }
+            if (statusEl) {
+                statusEl.textContent = data.message || 'Report sent.';
+                statusEl.classList.add(okClass);
+            }
+            if (noteEl) noteEl.value = '';
+        } catch (err) {
+            if (statusEl) {
+                statusEl.textContent = err.message || 'Could not send report.';
+                statusEl.classList.add(errClass);
+            }
+        } finally {
+            submitBtn.disabled = false;
+        }
+    });
+
+    return { reset };
+};
+
 initTruncatedTooltips();
 initDialogManager();
 initAttemptMonitorPolling();
@@ -27,80 +106,11 @@ initAutoDismissAlerts();
 initNotificationBell();
 initMobileClassroomNav();
 
-export function clearDatePicker(id) {
-    const input = typeof id === 'string' ? document.getElementById(id) : id;
-    if (!input) return;
-    input.value = '';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-}
-window.clearDatePicker = clearDatePicker;
-
-export function initDatePickers() {
-    document.querySelectorAll('.datetime-picker[data-window-role]').forEach((input) => {
-        input.removeEventListener('change', handleWindowChange);
-        input.addEventListener('change', handleWindowChange);
-    });
-    syncAssignmentWindows();
-}
-window.initDatePickers = initDatePickers;
-
-function handleWindowChange(e) {
-    syncAssignmentWindow(e.target);
-}
-
-function syncAssignmentWindows() {
-    document.querySelectorAll('.datetime-picker[data-window-role]').forEach((input) => {
-        syncAssignmentWindow(input);
-    });
-}
-
-function syncAssignmentWindow(input) {
-    const pairId = input.dataset.windowPair;
-    if (!pairId) return;
-
-    const pairInput = document.getElementById(pairId);
-    if (!pairInput) return;
-
-    const startInput = input.dataset.windowRole === 'start' ? input : pairInput;
-    const endInput = input.dataset.windowRole === 'end' ? input : pairInput;
-
-    const startVal = startInput.value;
-    const endVal = endInput.value;
-    if (endInput.dataset.windowBaseMin === undefined) {
-        endInput.dataset.windowBaseMin = endInput.getAttribute('min') || '';
-    }
-
-    const minimum = [endInput.dataset.windowBaseMin, endInput.dataset.allowPast === 'true' ? '' : startVal]
-        .filter(Boolean)
-        .sort()
-        .at(-1);
-    if (minimum) endInput.min = minimum;
-    else endInput.removeAttribute('min');
-
-    const hasInvalidWindow = Boolean(startVal && endVal && endVal <= startVal);
-    setWindowError(endInput, hasInvalidWindow);
-}
-
-function setWindowError(input, hasError) {
-    input.closest('.time-field')?.classList.toggle('has-window-error', hasError);
-
-    if (hasError) {
-        input.setAttribute('aria-invalid', 'true');
-        input.classList.add('!border-rose-500', 'focus:!border-rose-500', 'focus:!ring-rose-500');
-    } else {
-        input.removeAttribute('aria-invalid');
-        input.classList.remove('!border-rose-500', 'focus:!border-rose-500', 'focus:!ring-rose-500');
-    }
-}
-
 // Auto-initialize on load and Livewire navigation
 document.addEventListener('DOMContentLoaded', () => {
-    initDatePickers();
     initAutoDismissAlerts();
 });
 document.addEventListener('livewire:navigated', () => {
-    initDatePickers();
     initAutoDismissAlerts();
     initNotificationBell();
 });
@@ -691,6 +701,14 @@ export function initScoreDetailsPage() {
     // ── Review Modal State & Lifecycle ─────────────────────────
     let currentModalAnswerId = null;
     const reviewModalEl = document.getElementById('reviewModal');
+    const modalReport = window.bindQuestionReportPanel(
+        'modalReport',
+        document.getElementById('modalReportIssueBtn'),
+        () => {
+            const data = currentModalAnswerId ? questionDataMap[currentModalAnswerId] : null;
+            return data ? { question_id: data.question_id, user_test_id: data.user_test_id } : null;
+        },
+    );
 
     const closeModal = () => {
         if (!reviewModalEl) return;
@@ -841,19 +859,65 @@ export function initScoreDetailsPage() {
         const rationalesWrap = document.getElementById('modalChoiceRationales');
         const rationalesList = document.getElementById('modalChoiceRationalesList');
         if (rationalesWrap && rationalesList) {
-            const entries = Object.entries(data.choice_rationales ?? {});
-            rationalesWrap.hidden = !entries.length;
-            rationalesList.replaceChildren(...entries.map(([label, html]) => {
+            const rationaleMap = data.choice_rationales ?? {};
+            const isMcqWithChoices = data.question_type === 'multiple_choice' && Array.isArray(data.choices) && data.choices.length > 0;
+            const buildRationaleRow = (label, html, { isCorrect = false, isWrongUser = false, hasExplanation = false } = {}) => {
                 const row = document.createElement('div');
                 row.className = 'sd-rationale-item';
+                if (isCorrect) row.classList.add('is-correct');
+                else if (isWrongUser) row.classList.add('is-wrong-choice');
+
                 const badge = document.createElement('strong');
                 badge.textContent = label;
+
                 const content = document.createElement('div');
                 content.className = 'sd-rationale-item__body';
-                content.innerHTML = html;
+
+                if ((isCorrect && !isWrongUser) || isWrongUser) {
+                    const meta = document.createElement('div');
+                    meta.className = 'sd-rationale-item__meta';
+                    const pill = document.createElement('span');
+                    pill.className = `sd-choice-text-badge ${isWrongUser ? 'wrong' : 'correct'}`;
+                    pill.textContent = isWrongUser
+                        ? 'Your answer'
+                        : (data.your_answer === label ? 'Your answer · Correct' : 'Correct answer');
+                    meta.appendChild(pill);
+                    content.appendChild(meta);
+                }
+
+                if (html) {
+                    const body = document.createElement('div');
+                    body.innerHTML = html;
+                    content.appendChild(body);
+                } else {
+                    const empty = document.createElement('p');
+                    empty.className = 'sd-rationale-item__empty';
+                    empty.textContent = isCorrect && hasExplanation
+                        ? 'Correct answer — see the explanation above.'
+                        : `No rationale has been added for choice ${label} yet.`;
+                    content.appendChild(empty);
+                }
+
                 row.append(badge, content);
                 return row;
-            }));
+            };
+
+            if (isMcqWithChoices) {
+                rationalesWrap.hidden = false;
+                rationalesList.replaceChildren(...data.choices.map((choice) => buildRationaleRow(
+                    choice.label,
+                    rationaleMap[choice.label] || '',
+                    {
+                        isCorrect: Boolean(choice.is_correct),
+                        isWrongUser: data.your_answer === choice.label && !choice.is_correct,
+                        hasExplanation: Boolean(data.has_explanation && data.explanation),
+                    },
+                )));
+            } else {
+                const entries = Object.entries(rationaleMap);
+                rationalesWrap.hidden = !entries.length;
+                rationalesList.replaceChildren(...entries.map(([label, html]) => buildRationaleRow(label, html)));
+            }
         }
 
         const forumLink = document.getElementById('modalDiscussForumLink');
@@ -865,6 +929,8 @@ export function initScoreDetailsPage() {
                 forumLink.removeAttribute('href');
             }
         }
+
+        modalReport.reset();
 
         // Mistake reflection panel
         const errorPanel = document.getElementById('modalErrorReviewPanel');

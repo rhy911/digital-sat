@@ -22,7 +22,7 @@
     x-on:close-modal.window="if ($event.detail === '{{ $id }}') { show = false; }">
     <template x-teleport="body">
         <div id="{{ $id }}" data-modal-dialog="{{ $id }}" x-show="show"
-            class="fixed inset-0 z-50 overflow-y-auto overflow-x-hidden" aria-labelledby="modal-title-{{ $id }}" role="dialog"
+            class="fixed inset-0 z-[120] overflow-y-auto overflow-x-hidden" aria-labelledby="modal-title-{{ $id }}" role="dialog"
             aria-modal="true" :aria-hidden="show ? 'false' : 'true'" x-cloak>
             <!-- Background overlay -->
             <div x-show="show" x-transition:enter="transition-opacity ease-out duration-200"

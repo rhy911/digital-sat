@@ -52,7 +52,7 @@ function syncPageState() {
     document.documentElement.classList.add('overflow-hidden');
     document.body.classList.add('overflow-hidden');
     Array.from(document.body.children).forEach(element => {
-        if (element === activeDialog || element.tagName === 'SCRIPT' || element.tagName === 'STYLE') return;
+        if (element === activeDialog || element.tagName === 'SCRIPT' || element.tagName === 'STYLE' || element.hasAttribute('data-ds-floating')) return;
         element.inert = true;
         managedInertElements.add(element);
     });
@@ -94,6 +94,7 @@ function closeDialog(id) {
 
 function trapFocus(event) {
     if (event.key !== 'Tab' || stack.length === 0) return;
+    if (document.activeElement?.closest?.('[data-ds-floating]')) return;
 
     const dialog = stack.at(-1).dialog;
     const focusable = visibleFocusableElements(dialog);
@@ -115,7 +116,8 @@ function trapFocus(event) {
 }
 
 function closeTopmostDialog(event) {
-    if (event.key !== 'Escape' || stack.length === 0) return;
+    if (event.key !== 'Escape' || stack.length === 0 || event.defaultPrevented) return;
+    if (document.querySelector('[data-ds-floating-open="true"]')) return;
 
     event.preventDefault();
     const dialog = stack.at(-1).dialog;

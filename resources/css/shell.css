@@ -23,8 +23,6 @@
     --rail-item-active-fg: var(--ds-rail-item-active-fg, #ffffff);
     --rail-item-active-icon: var(--ds-rail-item-active-icon, #60a5fa);
     --app-bg: var(--ds-bg, #f1f2f5);
-    --manila: #f1e5c9;
-    --manila-ink: #1a202c;
     --shell-sidebar-width: 304px;
 }
 
@@ -296,8 +294,8 @@
     height: 28px;
     position: relative;
     border-radius: 50%;
-    background: var(--manila, #f1e5c9);
-    color: var(--manila-ink, #1a202c);
+    background: var(--ds-surface, #ffffff);
+    color: var(--ds-text-primary, #10234a);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -347,8 +345,8 @@
     width: 36px;
     height: 36px;
     border-radius: 50%;
-    background: var(--manila, #f1e5c9);
-    color: var(--manila-ink, #1a202c);
+    background: var(--ds-surface, #ffffff);
+    color: var(--ds-text-primary, #10234a);
     display: flex;
     align-items: center;
     justify-content: center;

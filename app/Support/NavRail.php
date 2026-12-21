@@ -43,9 +43,9 @@ class NavRail
     }
 
     /**
-     * Icon-rail items for the teacher/admin shell.
+     * Icon-rail items for the teacher shell.
      *
-     * @return array<int, array{key: string, route: string, label: string, icon: string, target?: string, active?: bool}>
+     * @return array<int, array{key: string, route: string, label: string, icon: string, group?: string, active?: bool}>
      */
     public static function teacher(?string $activeKey = null): array
     {
@@ -60,51 +60,57 @@ class NavRail
                 'key' => 'classes',
                 'route' => route('teacher.classes.index'),
                 'label' => 'Classes',
+                'group' => 'Teaching',
                 'icon' => '<svg viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'currentColor\' stroke-width=\'1.8\'><rect x=\'3.5\' y=\'5\' width=\'17\' height=\'14\' rx=\'2\' /><path d=\'M3.5 9.5h17M8 5v-1M16 5v-1\' stroke-linecap=\'round\' /></svg>',
             ],
             [
                 'key' => 'reports',
                 'route' => route('teacher.assignments.index'),
                 'label' => 'Reports',
+                'group' => 'Teaching',
                 'icon' => '<svg viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'currentColor\' stroke-width=\'1.8\'><path d=\'M5 3v18h16\' stroke-linecap=\'round\' /><rect x=\'8\' y=\'12\' width=\'3\' height=\'6\' /><rect x=\'13\' y=\'8\' width=\'3\' height=\'10\' /><rect x=\'18\' y=\'5\' width=\'3\' height=\'13\' /></svg>',
-            ],
-            [
-                'key' => 'practice',
-                'route' => route('home.practice'),
-                'label' => 'Test Library',
-                'icon' => self::ICON_PRACTICE,
             ],
             [
                 'key' => 'exam-sessions',
                 'route' => route('teacher.exam-sessions.index'),
                 'label' => 'Exam Sessions',
+                'group' => 'Teaching',
                 'icon' => '<svg viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'currentColor\' stroke-width=\'1.8\'><rect x=\'3\' y=\'4\' width=\'18\' height=\'16\' rx=\'2\' /><path d=\'M8 2v4M16 2v4M3 10h18\' stroke-linecap=\'round\' /><path d=\'M9 14h1M9 17h1M14 14h1M14 17h1\' stroke-linecap=\'round\' /></svg>',
+            ],
+            [
+                'key' => 'practice',
+                'route' => route('home.practice'),
+                'label' => 'Test Library',
+                'group' => 'Tests',
+                'icon' => self::ICON_PRACTICE,
+            ],
+            [
+                'key' => 'test-builder',
+                'route' => route('home-dashboard.index'),
+                'label' => 'Test Builder',
+                'group' => 'Tests',
+                'icon' => '<svg viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'currentColor\' stroke-width=\'1.8\'><path d=\'M14.7 6.3a3 3 0 0 0 4 4L14 15l-4 1 1-4Z\' stroke-linejoin=\'round\' /></svg>',
             ],
             [
                 'key' => 'scores',
                 'route' => route('student.scores.index'),
                 'label' => 'My Scores',
+                'group' => 'Tests',
                 'icon' => '<svg viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'currentColor\' stroke-width=\'1.8\'><line x1=\'18\' y1=\'20\' x2=\'18\' y2=\'10\'/><line x1=\'12\' y1=\'20\' x2=\'12\' y2=\'4\'/><line x1=\'6\' y1=\'20\' x2=\'6\' y2=\'14\'/></svg>',
             ],
             [
                 'key' => 'blog',
                 'route' => route('blog.index'),
                 'label' => 'Blog',
-                'divider' => true,
+                'group' => 'Community',
                 'icon' => self::ICON_BLOG,
             ],
             [
                 'key' => 'forum',
                 'route' => route('forum.index'),
                 'label' => 'Forum',
+                'group' => 'Community',
                 'icon' => self::ICON_FORUM,
-            ],
-            [
-                'key' => 'test-builder',
-                'route' => route('home-dashboard.index'),
-                'label' => 'Test Builder',
-                'target' => '_blank',
-                'icon' => '<svg viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'currentColor\' stroke-width=\'1.8\'><path d=\'M14.7 6.3a3 3 0 0 0 4 4L14 15l-4 1 1-4Z\' stroke-linejoin=\'round\' /></svg>',
             ],
         ], $activeKey);
     }

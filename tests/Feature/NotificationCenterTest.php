@@ -52,7 +52,46 @@ class NotificationCenterTest extends TestCase
 
         $this->actingAs($user)->get(route('notifications.index'))
             ->assertOk()
+            ->assertSee('product-ui')
+            ->assertDontSee('corkboard-pane')
+            ->assertDontSee('handwriting')
+            ->assertSee('1 unread')
+            ->assertSee('1 total')
+            ->assertSee('Mark all read')
             ->assertSee('Algebra I: Quiz 1');
+    }
+
+    public function test_index_page_hides_mark_all_read_when_no_unread_and_marks_url_less_stay(): void
+    {
+        $user = User::factory()->student()->create();
+        $id = $this->makeNotification($user, ['title' => 'Read notice', 'url' => null]);
+        $user->notifications()->find($id)->markAsRead();
+
+        $this->actingAs($user)->get(route('notifications.index'))
+            ->assertOk()
+            ->assertDontSee('action="'.route('notifications.read-all').'"', false);
+
+        $this->makeNotification($user, ['title' => 'No URL unread', 'url' => null]);
+
+        $this->actingAs($user)->get(route('notifications.index', ['filter' => 'unread']))
+            ->assertOk()
+            ->assertSee('No URL unread')
+            ->assertSee('data-notif-stay', false);
+    }
+
+    public function test_index_page_filters_unread_notifications(): void
+    {
+        $user = User::factory()->student()->create();
+        $readId = $this->makeNotification($user, ['title' => 'Already read notice', 'body' => 'Read body']);
+        $user->notifications()->find($readId)->markAsRead();
+        $this->makeNotification($user, ['title' => 'Unread notice', 'body' => 'Unread body']);
+
+        $this->actingAs($user)->get(route('notifications.index', ['filter' => 'unread']))
+            ->assertOk()
+            ->assertSee('Unread notice')
+            ->assertDontSee('Already read notice')
+            ->assertSee('1 unread')
+            ->assertSee('2 total');
     }
 
     public function test_mark_all_read_clears_unread(): void

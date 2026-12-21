@@ -1,17 +1,9 @@
 @props([
     'user',
     'title' => 'DFET SAT',
-    'headerType' => 'none', // 'progress' or 'none'
-    'bodyClass' => null,
-    'ui' => 'legacy', // 'product' applies the shared authenticated product presentation
+    'bodyClass' => 'antialiased',
     'cancelRoute' => null,
 ])
-
-@php
-    if (!$bodyClass) {
-        $bodyClass = $headerType === 'progress' ? 'antialiased ds-home-shell' : 'antialiased bg-gray-50';
-    }
-@endphp
 
 <!DOCTYPE html>
 <html lang="{{ str_replace('_', '-', app()->getLocale()) }}">
@@ -28,20 +20,10 @@
     {{ $head ?? '' }}
 </head>
 
-<body @class([$bodyClass, 'product-ui' => $ui === 'product'])>
+<body class="{{ $bodyClass }} product-ui">
     <x-ui.loading-screen :cancel-route="$cancelRoute" />
 
-    @if ($headerType === 'progress')
-        <x-student.headers.progress-header :user="$user" />
-    @endif
-
-    @if ($headerType !== 'none')
-        <main class="{{ $headerType === 'progress' ? 'ds-home-main' : '' }}">
-            {{ $slot }}
-        </main>
-    @else
-        {{ $slot }}
-    @endif
+    {{ $slot }}
 
     @livewireScripts
     @stack('scripts')

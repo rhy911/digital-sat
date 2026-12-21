@@ -4,8 +4,8 @@
     @endpush
 
     <div class="app-shell app-shell--no-list">
-        <x-shell.icon-rail :logo-href="route('home')" :avatar-label="$user->initials"
-            :items="\App\Support\NavRail::student('practice')" />
+        <x-shell.icon-rail :logo-href="\App\Support\NavRail::logoHrefForUser($user)" :avatar-label="$user->initials"
+            :items="\App\Support\NavRail::forUser($user, 'practice')" />
 
         <div class="shell-content">
     <div class="ds-home ds-preview-page">

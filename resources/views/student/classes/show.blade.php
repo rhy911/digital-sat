@@ -18,8 +18,8 @@
     }">
 
         <!-- COLUMN 1: ICON RAIL -->
-        <x-shell.icon-rail :logo-href="route('home')" :avatar-label="$userInitials"
-            :items="\App\Support\NavRail::student('classes')" />
+        <x-shell.icon-rail :logo-href="\App\Support\NavRail::logoHrefForUser(auth()->user())" :avatar-label="$userInitials"
+            :items="\App\Support\NavRail::forUser(auth()->user(), 'classes')" />
 
         <!-- COLUMN 2: FULL-WIDTH MAIN WORKSPACE -->
         <main class="ledger-pane no-corkboard">
@@ -114,7 +114,7 @@
                                                     subtitle: '{{ addslashes($assignment->test->title . $assignment->sectionSuffix()) }}',
                                                     actionRoute: '{{ route('student.assignments.start', $assignment) }}',
                                                     inProgress: {{ $status['inProgress'] ? 'true' : 'false' }},
-                                                    attemptInfo: 'Attempt {{ $status['used'] + ($status['inProgress'] ? 0 : 1) }} of {{ $assignment->attempt_limit }}'
+                                                    attemptInfo: '{{ $assignment->hasUnlimitedAttempts() ? 'Attempt ' . ($status['used'] + ($status['inProgress'] ? 0 : 1)) . ' (Unlimited)' : 'Attempt ' . ($status['used'] + ($status['inProgress'] ? 0 : 1)) . ' of ' . $assignment->attempt_limit }}'
                                                 })" class="px-3 py-1 text-xs font-bold rounded-md bg-amber-600 hover:bg-amber-700 text-white cursor-pointer transition">
                                                     {{ $status['inProgress'] ? 'Resume' : 'Start' }}
                                                 </button>
@@ -198,7 +198,7 @@
                                 @endif
 
                                 <!-- BONUS RETRY CALLOUT -->
-                                @if (($recipient->extra_attempts ?? 0) > 0)
+                                @if (! $assignment->hasUnlimitedAttempts() && ($recipient->extra_attempts ?? 0) > 0)
                                     <div class="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs mt-2 flex items-center gap-2">
                                         <x-ui.icon name="award" class="w-4 h-4 text-emerald-700 flex-shrink-0" />
                                         <span><strong>Bonus attempt granted!</strong> You have +{{ $recipient->extra_attempts }} bonus attempt(s) on this test.</span>
@@ -213,7 +213,7 @@
                                             subtitle: '{{ addslashes($assignment->test->title . $assignment->sectionSuffix() . ' • Classroom: ' . $classroom->name) }}',
                                             actionRoute: '{{ route('student.assignments.start', $assignment) }}',
                                             inProgress: {{ $status['inProgress'] ? 'true' : 'false' }},
-                                            attemptInfo: 'Attempt {{ $status['used'] + ($status['inProgress'] ? 0 : 1) }} of {{ $assignment->attempt_limit + ($recipient->extra_attempts ?? 0) }}'
+                                            attemptInfo: '{{ $assignment->hasUnlimitedAttempts() ? 'Attempt ' . ($status['used'] + ($status['inProgress'] ? 0 : 1)) . ' (Unlimited)' : 'Attempt ' . ($status['used'] + ($status['inProgress'] ? 0 : 1)) . ' of ' . ($assignment->attempt_limit + ($recipient->extra_attempts ?? 0)) }}'
                                         })" class="px-3.5 py-1.5 text-xs font-bold rounded-lg bg-blue-700 hover:bg-blue-800 text-white cursor-pointer transition shadow-xs">
                                             {{ $status['inProgress'] ? __('classroom.resume_attempt') : __('classroom.start_attempt') }}
                                         </button>

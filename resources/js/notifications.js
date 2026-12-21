@@ -103,8 +103,12 @@ function handleNotifClick(event) {
     link.dataset.notifReadSent = 'true';
     markReadBeacon(url);
     link.classList.remove('is-unread');
+    link.querySelector('.notif-unread-badge')?.remove();
     link.querySelector('.notif-dot')?.remove();
     decrementBadge();
+    if (link.hasAttribute('data-notif-stay')) {
+        event.preventDefault();
+    }
 }
 
 async function markAllRead(bell) {

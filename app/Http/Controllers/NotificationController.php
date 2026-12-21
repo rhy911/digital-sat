@@ -6,7 +6,6 @@ use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
 
 class NotificationController extends Controller
 {
@@ -15,14 +14,22 @@ class NotificationController extends Controller
      */
     public function index(Request $request): View
     {
-        $notifications = $request->user()
-            ->notifications()
+        $user = $request->user();
+        $filter = $request->query('filter') === 'unread' ? 'unread' : 'all';
+        $totalCount = $user->notifications()->count();
+        $unreadCount = $user->unreadNotifications()->count();
+
+        $notifications = ($filter === 'unread' ? $user->unreadNotifications() : $user->notifications())
             ->latest()
-            ->paginate(20);
+            ->paginate(20)
+            ->withQueryString();
 
         return view('notifications.index', [
-            'user' => $request->user(),
+            'user' => $user,
             'notifications' => $notifications,
+            'unreadCount' => $unreadCount,
+            'totalCount' => $totalCount,
+            'filter' => $filter,
         ]);
     }
 

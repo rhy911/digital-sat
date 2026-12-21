@@ -4,10 +4,10 @@ This file documents implementation boundaries for the approved shared product di
 
 ## Active migration rules
 
-- `components/layouts/student.blade.php` accepts `ui="product"`; the default stays on the legacy presentation. Explicitly migrated student and teacher views opt in. The Content Suite opts in through `components/layouts/admin.blade.php` for both author roles.
+- `components/layouts/student.blade.php` and `components/layouts/admin.blade.php` default to `ui="product"`. All authenticated student, teacher, and admin workspaces (including Content Suite, Profile, Notifications, and Admin Teacher Applications) render in `.product-ui`.
 - `resources/css/product-ui.css` is imported once by `resources/css/app.css`. Page-surface selectors are scoped under `.product-ui`; shared authenticated navigation uses `.icon-rail--product` across student, teacher, and admin roles. The test engine remains outside this scope. Public landing and trial pages use a separate `.public-site` scope with the same approved tokens and Plus Jakarta Sans.
 - `resources/css/design-tokens.css` remains the token source. Product scope maps the existing semantic roles to the approved navy, canvas, blue, gold and neutral palette. Brand/link blue and action gold are separate roles.
-- `x-ui.button` and `x-ui.card` keep their current public API. Product scope changes appearance through scoped roles; unopted consumers retain the legacy result.
+- `x-ui.button` and `x-ui.card` keep their current public API. All authenticated product views render through `.product-ui` semantic roles.
 - Use 16px body/control text, 14px supporting/compact text, Jakarta Sans, tabular numerals, and task-specific guided/workspace/reading widths.
 - Classroom decoration is removed from opted-in student and teacher views. Preserve all functional LMS information and behavior.
 - `components/layouts/test.blade.php`, `resources/views/engine/**`, engine CSS/JS, question rendering, exam timing and score calculation remain protected.
@@ -23,4 +23,4 @@ Earlier sections of this document described a global Roboto-first presentation, 
 - The progress stylesheet and chart renderer have one shared theme. Remove duplicate legacy/product declarations rather than adding another teacher override layer.
 - Standard controls/body use 16px; tables and supporting labels use 14px. Preserve real notes and all classroom content while removing notebook/dashed-paper decoration from inspection surfaces.
 - Keep existing access rules, ownership checks, polling, exports, timing and scoring behavior. Print/PDF remain export-specific; the engine is isolated.
-- Active legacy classroom consumers still include Profile, Notifications and Teacher Applications. Blog and Forum use `.product-ui` with `resources/css/community.css`. Retain shared legacy classroom rules until the remaining consumers migrate; remove only confirmed-unused styling and replaced teacher-specific presentation.
+- Profile, Notifications, and Admin Teacher Applications are migrated to `.product-ui`, and Teacher Application Status is aligned on `.auth-body`. Legacy corkboard/digest/progress-header components and retired manila/handwriting/corkboard CSS rules have been removed. Blog and Forum use `.product-ui` with `resources/css/community.css`.

@@ -46,7 +46,7 @@
             <div class="binder-panel">
                 <div class="ledger-header">
                     <div class="dh-left">
-                        <h2>{{ __('classroom.nav_practice') }} <span class="handwriting status-quote">"Practice makes perfect"</span></h2>
+                        <h2>{{ __('classroom.nav_practice') }}</h2>
                         <div class="dh-desc">
                             Pick an active practice test, then continue an unfinished attempt or start fresh.
                         </div>

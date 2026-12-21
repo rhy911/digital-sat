@@ -10,7 +10,7 @@
 @php
     $profileHref = $profileHref ?? route('profile');
     $logoutHref = $logoutHref ?? route('logout');
-    $isStudent = collect($items)->contains(fn ($i) => !empty($i['group'])) || (auth()->check() && auth()->user()->role === 'student');
+    $isStudent = auth()->check() && auth()->user()->role === 'student';
     $sections = [];
     $tailItems = [];
     $inTail = false;
@@ -24,7 +24,7 @@
             continue;
         }
 
-        $group = $isStudent ? ($item['group'] ?? null) : null;
+        $group = $item['group'] ?? null;
         $lastIndex = count($sections) - 1;
         if ($lastIndex >= 0 && $sections[$lastIndex]['title'] === $group) {
             $sections[$lastIndex]['items'][] = $item;
@@ -103,7 +103,7 @@
             @endif
 
             @foreach ($section['items'] as $item)
-                @if (empty($section['title']) && (!empty($item['divider']) || (!empty($item['target']) && $item['target'] === '_blank' && !$loop->first)))
+                @if (empty($section['title']) && !empty($item['divider']))
                     <div class="rail-divider" role="separator" aria-hidden="true"></div>
                 @endif
 
@@ -111,16 +111,10 @@
 
                 <a href="{{ $item['route'] }}" class="rail-item {{ !empty($item['active']) ? 'active' : '' }}"
                     title="{{ $item['label'] }}"
-                    @if (!empty($item['active'])) aria-current="page" @endif
-                    @if (!empty($item['target'])) target="{{ $item['target'] }}" rel="noopener noreferrer" @endif>
+                    @if (!empty($item['active'])) aria-current="page" @endif>
                     <span class="rail-item__icon" aria-hidden="true">{!! $item['icon'] !!}</span>
                     <span class="rail-item__label rail-item__label--desktop">{{ $item['label'] }}</span>
                     <span class="rail-item__label rail-item__label--compact">{{ $shortLabel }}</span>
-                    @if (!$isStudent)
-                        @if (!empty($item['target']) && $item['target'] === '_blank')
-                            <span class="sr-only"> (opens in new tab)</span>
-                        @endif
-                    @endif
                 </a>
             @endforeach
 
