@@ -7,6 +7,7 @@
         <div class="commerce-dashboard-actions"><a href="{{ route('commerce.store') }}">Preview store</a><x-ui.button variant="secondary" :href="request()->fullUrl()">Refresh</x-ui.button></div>
     </header>
     <div class="commerce-system-status"><span class="commerce-status">Commerce {{ config('commerce.enabled') ? 'enabled' : 'disabled' }}</span><span class="commerce-status">Online payments {{ config('commerce.payments_enabled') ? 'enabled' : 'disabled' }}</span><small>Updated {{ now()->format('d M Y, H:i') }} · {{ config('app.timezone') }}</small></div>
+    <x-admin.health-strip />
     <nav class="commerce-admin-nav" aria-label="Commerce management sections">@foreach($sections as $key => $label)<a href="{{ route('commerce.admin', ['section' => $key] + $reportQuery) }}" @if($section === $key) aria-current="page" @endif>{{ $label }}</a>@endforeach</nav>
     <section class="commerce-attention" aria-labelledby="attention-title">
         <div><h2 id="attention-title">Needs attention</h2><span class="commerce-muted">Live · all dates</span></div>
@@ -19,8 +20,8 @@
         <form action="{{ route('commerce.admin') }}" method="GET" class="commerce-filters" x-data="{ period: @js(old('period', $period)) }">
             <input type="hidden" name="section" value="{{ $section }}"><input type="hidden" name="_form" value="dashboard-filters">
             <label>Reporting period<select name="period" x-model="period">@foreach(['30d' => 'Last 30 days', '7d' => 'Last 7 days', 'today' => 'Today', 'month' => 'This month', 'custom' => 'Custom dates'] + ($section !== 'overview' ? ['all' => 'All dates'] : []) as $key => $label)<option value="{{ $key }}" @selected($period === $key)>{{ $label }}</option>@endforeach</select></label>
-            <label x-show="period === 'custom'" @if($period !== 'custom') x-cloak @endif>From<input type="date" name="from" value="{{ $from->toDateString() }}" :disabled="period !== 'custom'" :required="period === 'custom'"></label>
-            <label x-show="period === 'custom'" @if($period !== 'custom') x-cloak @endif>Through<input type="date" name="to" value="{{ $until->copy()->subDay()->toDateString() }}" :disabled="period !== 'custom'" :required="period === 'custom'"></label>
+            <div class="commerce-date-field" x-show="period === 'custom'" @if($period !== 'custom') x-cloak @endif><label for="commerce-from">From</label><x-ui.date-picker id="commerce-from" name="from" :value="$from->toDateString()" disabled-expr="period !== 'custom'" /></div>
+            <div class="commerce-date-field" x-show="period === 'custom'" @if($period !== 'custom') x-cloak @endif><label for="commerce-to">Through</label><x-ui.date-picker id="commerce-to" name="to" :value="$until->copy()->subDay()->toDateString()" disabled-expr="period !== 'custom'" /></div>
             @if($section !== 'overview')<label class="commerce-search">Search<input type="search" name="q" value="{{ request('q') }}" placeholder="{{ $section === 'orders' ? 'Customer, email, account ID or order reference' : 'Customer, email or '.($section === 'tutors' ? 'contact' : 'reason') }}" maxlength="100"></label>@endif
             @if($section === 'orders')
                 <label>Date basis<select name="basis"><option value="created" @selected(request('basis') !== 'completed')>Order created</option><option value="completed" @selected(request('basis') === 'completed')>Order completed</option></select></label>
@@ -53,7 +54,14 @@
                     </form>
                 </details>
                 @foreach($offers as $offer)
-                    <details id="admin-offer-{{ $offer->id }}" class="commerce-editor"><summary><span>{{ $offer->currentTest()?->title ?? $offer->test?->title }}</span><small>{{ $offer->is_free ? 'Free' : $offer->lifetime_tokens.' tokens' }} · {{ $offer->listed ? 'Listed' : 'Unlisted' }}</small></summary>
+                    @php
+                        $offerLiveId = (int) ($offer->currentTest()?->id ?? $offer->test_id);
+                        $cov = $offerCoverage[$offerLiveId] ?? ['total' => 0, 'explanations' => 0, 'mcq_total' => 0, 'rationales' => 0];
+                        $covComplete = $cov['total'] > 0 && $cov['explanations'] === $cov['total'] && $cov['rationales'] === $cov['mcq_total'];
+                        $covLabel = $cov['explanations'].'/'.$cov['total'].' explanations'
+                            .($cov['mcq_total'] > 0 ? ' · '.$cov['rationales'].'/'.$cov['mcq_total'].' rationales' : '');
+                    @endphp
+                    <details id="admin-offer-{{ $offer->id }}" class="commerce-editor"><summary><span>{{ $offer->currentTest()?->title ?? $offer->test?->title }}</span><small>{{ $offer->is_free ? 'Free' : $offer->lifetime_tokens.' tokens' }} · {{ $offer->listed ? 'Listed' : 'Unlisted' }} · <span class="commerce-status" data-status="{{ $covComplete ? 'complete' : 'warning' }}">{{ $covLabel }}</span></small></summary>
                         <form action="{{ route('commerce.offers.save') }}" method="POST" class="commerce-form"><input type="hidden" name="_form" value="offer-{{ $offer->id }}">@csrf<input type="hidden" name="test_id" value="{{ $offer->currentTest()?->id ?? $offer->test_id }}">
                             <div class="commerce-fields"><label>Lifetime price (tokens)<input type="number" name="lifetime_tokens" value="{{ $offer->lifetime_tokens }}" min="1" max="100000" required></label><label>First full attempt (tokens)<input type="number" name="first_attempt_tokens" value="{{ $offer->first_attempt_tokens }}" min="1" max="100000" required></label><label>Repeat full attempt (tokens)<input type="number" name="retake_tokens" value="{{ $offer->retake_tokens }}" min="1" max="100000" required></label><label>Upgrade discount (%)<input type="number" name="upgrade_discount_percent" value="{{ $offer->upgrade_discount_percent }}" min="0" max="99" required></label></div>
                             <label class="commerce-check"><input type="checkbox" name="listed" value="1" @checked($offer->listed)>Listed in the store</label><label class="commerce-check"><input type="checkbox" name="is_free" value="1" @checked($offer->is_free)>Free practice</label><x-ui.button type="submit">Save offer</x-ui.button>

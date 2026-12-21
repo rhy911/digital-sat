@@ -19,6 +19,7 @@ import {
 } from './dashboard-data.js';
 import { initTestDashboardDelegatedActions } from './dashboard-crud-actions.js';
 import { initRecycleBin } from './components/recycle-bin.js';
+import { initQuestionReports } from './components/question-reports.js';
 import { initEditQuestionModal } from './edit-question-modal.js';
 import { initBladeGlobalHelpers } from './blade-globals.js';
 
@@ -78,6 +79,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     // Initializations
     initTestDashboardDelegatedActions();
     initRecycleBin();
+    initQuestionReports();
     initModulesSearch();
 
     document.querySelectorAll('#dashboardTabs .sidebar-link, #dashboardTabs .sidebar-link-builder').forEach(btn => {

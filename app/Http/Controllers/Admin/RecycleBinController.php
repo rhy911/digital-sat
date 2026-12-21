@@ -35,8 +35,12 @@ class RecycleBinController extends Controller
 
     public function destroy(Request $request, string $type, int $id, RecycleBinService $recycleBin): JsonResponse
     {
+        $validated = $request->validate([
+            'force_detach' => ['sometimes', 'boolean'],
+        ]);
+
         try {
-            $result = $recycleBin->permanentlyDeleteItem($type, $id, $request->user());
+            $result = $recycleBin->permanentlyDeleteItem($type, $id, $request->user(), (bool) ($validated['force_detach'] ?? false));
 
             return response()->json([
                 'status' => 'success',
@@ -53,7 +57,10 @@ class RecycleBinController extends Controller
             return response()->json([
                 'status' => 'blocked',
                 'message' => $e->getMessage(),
-                'data' => ['references' => $e->references],
+                'data' => [
+                    'references' => $e->references,
+                    'can_force_unlink' => $recycleBin->canForceUnlinkReferences($e->references),
+                ],
             ], 422);
         } catch (\Throwable $e) {
             Log::error('Failed to permanently delete recycle-bin item.', [
@@ -93,6 +100,7 @@ class RecycleBinController extends Controller
     {
         return $this->runBatch(
             $request,
+            $recycleBin,
             ['test' => 1, 'section' => 2, 'module' => 3, 'question' => 4],
             fn (string $type, int $id) => $recycleBin->restoreItem($type, $id, $request->user()),
             'restored',
@@ -105,10 +113,15 @@ class RecycleBinController extends Controller
 
     public function batchDestroy(Request $request, RecycleBinService $recycleBin): JsonResponse
     {
+        $forceDetach = (bool) ($request->validate([
+            'force_detach' => ['sometimes', 'boolean'],
+        ])['force_detach'] ?? false);
+
         return $this->runBatch(
             $request,
+            $recycleBin,
             ['question' => 1, 'module' => 2, 'section' => 3, 'test' => 4],
-            fn (string $type, int $id) => $recycleBin->permanentlyDeleteItem($type, $id, $request->user()),
+            fn (string $type, int $id) => $recycleBin->permanentlyDeleteItem($type, $id, $request->user(), $forceDetach),
             'permanently deleted',
             'blocked',
             'deleted_count',
@@ -123,6 +136,7 @@ class RecycleBinController extends Controller
      */
     private function runBatch(
         Request $request,
+        RecycleBinService $recycleBin,
         array $priority,
         callable $operation,
         string $successVerb,
@@ -155,7 +169,14 @@ class RecycleBinController extends Controller
                 $msg = collect($e->errors())->flatten()->first() ?: $e->getMessage();
                 $failures[] = ['type' => $entry['type'], 'id' => (int) $entry['id'], 'message' => $msg];
             } catch (RecycleBinBlockedException $e) {
-                $failures[] = ['type' => $entry['type'], 'id' => (int) $entry['id'], 'message' => $e->getMessage()];
+                $failures[] = [
+                    'type' => $entry['type'],
+                    'id' => (int) $entry['id'],
+                    'title' => $recycleBin->titleForTrashed($entry['type'], (int) $entry['id']),
+                    'message' => $e->getMessage(),
+                    'references' => $e->references,
+                    'can_force_unlink' => $recycleBin->canForceUnlinkReferences($e->references),
+                ];
             } catch (ModelNotFoundException) {
                 $failures[] = ['type' => $entry['type'], 'id' => (int) $entry['id'], 'message' => 'Item not found or inaccessible.'];
             } catch (\Throwable $e) {

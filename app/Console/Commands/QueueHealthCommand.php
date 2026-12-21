@@ -2,13 +2,18 @@
 
 namespace App\Console\Commands;
 
+use App\Models\QuestionReport;
 use Illuminate\Console\Command;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
 class QueueHealthCommand extends Command
 {
+    public const HEARTBEAT_CACHE_KEY = 'sat:queue_health_heartbeat';
+
     protected $signature = 'sat:queue-health {--json : Emit a single JSON line instead of a table}';
 
     protected $description = 'Snapshot queue depth, oldest job age, recent failures and live submit locks.';
@@ -33,10 +38,15 @@ class QueueHealthCommand extends Command
             'failed_last_hour' => DB::table('failed_jobs')
                 ->where('failed_at', '>=', now()->subHour())
                 ->count(),
+            'failed_last_24h' => DB::table('failed_jobs')
+                ->where('failed_at', '>=', now()->subDay())
+                ->count(),
             'submit_locks' => $this->submitLockCount(),
             'lock_ttl_s' => $lockTtl,
             'at' => now()->toIso8601String(),
         ];
+
+        Cache::put(self::HEARTBEAT_CACHE_KEY, $snapshot, now()->addHours(24));
 
         if ($this->option('json')) {
             $this->line((string) json_encode($snapshot));
@@ -56,6 +66,56 @@ class QueueHealthCommand extends Command
         }
 
         return self::SUCCESS;
+    }
+
+    /**
+     * @return list<array{label: string, value: string, level: 'ok'|'warning'|'danger', href: ?string}>
+     */
+    public static function healthStrip(): array
+    {
+        $cached = Cache::get(self::HEARTBEAT_CACHE_KEY);
+        $snap = is_array($cached) && ! empty($cached['at']) ? $cached : [];
+        $lockTtl = (int) config('scoring.lock_ttl', 240);
+
+        if ($snap === []) {
+            $heartbeatLevel = 'danger';
+            $heartbeatValue = 'No heartbeat';
+        } else {
+            $ageSec = max(0, now()->timestamp - Carbon::parse((string) $snap['at'])->timestamp);
+            $heartbeatLevel = $ageSec <= 300 ? 'ok' : ($ageSec <= 900 ? 'warning' : 'danger');
+            $heartbeatValue = $ageSec < 60 ? 'Just now' : floor($ageSec / 60).'m ago';
+        }
+
+        $pending = isset($snap['pending'])
+            ? (int) $snap['pending']
+            : DB::table('jobs')->whereNull('reserved_at')->count();
+        $oldestAge = isset($snap['oldest_pending_age_s'])
+            ? (int) $snap['oldest_pending_age_s']
+            : (($oldestCreated = DB::table('jobs')->whereNull('reserved_at')->min('created_at')) ? max(0, time() - (int) $oldestCreated) : 0);
+        $queueLevel = $oldestAge <= 60 ? 'ok' : ($oldestAge <= $lockTtl ? 'warning' : 'danger');
+        $queueValue = $pending.' pending'.($oldestAge > 0 ? " ({$oldestAge}s oldest)" : '');
+
+        $failed24h = isset($snap['failed_last_24h'])
+            ? (int) $snap['failed_last_24h']
+            : DB::table('failed_jobs')->where('failed_at', '>=', now()->subDay())->count();
+        $failedLevel = $failed24h === 0 ? 'ok' : ($failed24h <= 4 ? 'warning' : 'danger');
+
+        $openReports = Schema::hasTable('question_reports')
+            ? QuestionReport::where('status', 'open')->count()
+            : 0;
+        $reportsLevel = $openReports === 0 ? 'ok' : 'warning';
+
+        return [
+            ['label' => 'Cron', 'value' => $heartbeatValue, 'level' => $heartbeatLevel, 'href' => null],
+            ['label' => 'Queue', 'value' => $queueValue, 'level' => $queueLevel, 'href' => null],
+            ['label' => '24h failed', 'value' => (string) $failed24h, 'level' => $failedLevel, 'href' => null],
+            [
+                'label' => 'Open reports',
+                'value' => (string) $openReports,
+                'level' => $reportsLevel,
+                'href' => route('home-dashboard.index').'#question-reports',
+            ],
+        ];
     }
 
     /**

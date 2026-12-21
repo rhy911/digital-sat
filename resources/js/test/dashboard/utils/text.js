@@ -152,3 +152,10 @@ export function formatDateToShort(dateStr) {
     const year = String(date.getFullYear()).slice(-2);
     return `${day}/${month}/${year}`;
 }
+
+export function formatShortDate(value, fallback = '') {
+    if (!value) return fallback;
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return fallback;
+    return new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' }).format(date);
+}

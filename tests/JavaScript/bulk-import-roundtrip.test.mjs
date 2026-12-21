@@ -38,6 +38,7 @@ const {
     parseImportResponse,
     createCellFormatter,
     attachTargetToPayload,
+    detectImportFileKind,
 } = await import('../../resources/js/test/dashboard/components/bulk-import.js');
 const { formatModuleOptionLabel } = await import('../../resources/js/test/dashboard/utils/tomselect.js');
 const { createBulkSelection } = await import('../../resources/js/test/dashboard/utils/bulk-select.js');
@@ -271,4 +272,14 @@ test('dashboard-crud-actions passes html:true for Force Delete Cascade and tomse
     assert.ok(fnStart !== -1, 'Expected rebuildQuestionModuleTomSelect');
     const fnSlice = tomSrc.slice(fnStart, tomSrc.indexOf('\nexport ', fnStart + 1));
     assert.match(fnSlice, /test\.status\s*===\s*['"]archived['"]/);
+});
+
+test('detectImportFileKind detects json/zip, supports MIME fallback, and rejects csv/other', () => {
+    assert.equal(detectImportFileKind(null), null);
+    assert.equal(detectImportFileKind({ name: 'items.json', type: '' }), 'json');
+    assert.equal(detectImportFileKind({ name: 'PACK.ZIP', type: '' }), 'zip');
+    assert.equal(detectImportFileKind({ name: 'upload', type: 'application/json' }), 'json');
+    assert.equal(detectImportFileKind({ name: 'archive', type: 'application/x-zip-compressed' }), 'zip');
+    assert.equal(detectImportFileKind({ name: 'questions.csv', type: 'text/csv' }), 'unsupported');
+    assert.equal(detectImportFileKind({ name: 'notes.txt', type: 'text/plain' }), 'unsupported');
 });

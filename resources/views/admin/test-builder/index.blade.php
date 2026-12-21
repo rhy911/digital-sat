@@ -12,13 +12,13 @@
         x-data="{
             activeTab: (() => {
                 const hashTab = window.location.hash.replace('#', '');
-                const tabs = ['tests', 'builder', 'sections', 'modules', 'questions', 'recycle-bin'];
+                const tabs = ['tests', 'builder', 'sections', 'modules', 'questions', 'question-reports', 'recycle-bin'];
                 if (tabs.includes(hashTab)) return hashTab;
                 const stored = sessionStorage.getItem('testDashboardActiveTab');
                 return stored ? stored.replace('#', '') : 'tests';
             })(),
             mobileSidebarOpen: false,
-            tabs: ['tests', 'builder', 'sections', 'modules', 'questions', 'recycle-bin'],
+            tabs: ['tests', 'builder', 'sections', 'modules', 'questions', 'question-reports', 'recycle-bin'],
             activateTab(tab) {
                 if (tab !== 'builder' && window.confirmBuilderNavigation && !window.confirmBuilderNavigation()) {
                     return;
@@ -121,6 +121,15 @@
                     <x-ui.icon name="database" class="w-5 h-5" /><span class="test-builder-sidebar-label">Question
                         Bank</span>
                 </button>
+                <button
+                    class="sidebar-link mt-1 w-full text-left px-3 py-2.5 rounded-lg text-sm flex items-center gap-3 cursor-pointer"
+                    :class="{ 'active': activeTab === 'question-reports' }" id="question-reports-tab"
+                    x-on:click="activateTab('question-reports')" data-bs-target="#question-reports" type="button" role="tab"
+                    :aria-selected="activeTab === 'question-reports' ? 'true' : 'false'" aria-controls="question-reports"
+                    :tabindex="activeTab === 'question-reports' ? '0' : '-1'" title="Question Reports">
+                    <x-ui.icon name="flag" class="w-5 h-5" /><span class="test-builder-sidebar-label">Question Reports</span>
+                    <span id="questionReportsOpenBadge" class="test-builder-sidebar-label ml-auto rounded-full bg-[var(--brand-gold)] px-2 py-0.5 text-xs font-extrabold text-[var(--brand-navy)]" @if(($openQuestionReportsCount ?? 0) <= 0) hidden @endif>{{ $openQuestionReportsCount ?? 0 }}</span>
+                </button>
                 <p class="test-builder-nav-group test-builder-sidebar-label mt-6">Recovery</p>
                 <button
                     class="sidebar-link mt-1 w-full text-left px-3 py-2.5 rounded-lg text-sm flex items-center gap-3 cursor-pointer"
@@ -197,6 +206,7 @@
                     <x-admin.test-builder.sections-tab :tests="$tests" />
                     <x-admin.test-builder.modules-tab :tests="$tests" :all-modules="$allModules" />
                     <x-admin.test-builder.questions-tab :tests="$tests" :questions="$questions" :questions-total="$questionsTotal" />
+                    <x-admin.test-builder.question-reports-tab />
                     <x-admin.test-builder.builder-tab :tests="$tests" />
                     <x-admin.test-builder.recycle-bin-tab />
                 </div>
@@ -215,9 +225,7 @@
                 SNAPSHOT_URL: "{{ route('home-dashboard.snapshot') }}",
                 QUESTIONS_LIST_URL: "{{ route('home-dashboard.questions.list') }}",
                 QUESTIONS_SEARCH_URL: "{{ route('home-dashboard.questions.search') }}",
-                CSV_BULK_URL: "{{ route('home-dashboard.questions.bulk-csv-store') }}",
                 BULK_PREVIEW_URL: "{{ route('home-dashboard.questions.bulk-preview') }}",
-                CSV_BULK_PREVIEW_URL: "{{ route('home-dashboard.questions.bulk-csv-preview') }}",
                 ZIP_BULK_PREVIEW_URL: "{{ route('home-dashboard.questions.bulk-zip-preview') }}",
                 ZIP_BULK_URL: "{{ route('home-dashboard.questions.bulk-zip') }}",
                 BULK_STORE_URL: "{{ route('home-dashboard.questions.bulk-store') }}",
@@ -250,6 +258,8 @@
                 RECYCLE_BIN_RESTORE_URL_TEMPLATE: "{{ route('home-dashboard.recycle-bin.restore', ['type' => '__TYPE__', 'id' => '__ID__'], false) }}",
                 RECYCLE_BIN_CLEAR_URL: "{{ route('home-dashboard.recycle-bin.destroy-all') }}",
                 RECYCLE_BIN_DELETE_URL_TEMPLATE: "{{ route('home-dashboard.recycle-bin.destroy', ['type' => '__TYPE__', 'id' => '__ID__'], false) }}",
+                QUESTION_REPORTS_URL: "{{ route('home-dashboard.question-reports.index') }}",
+                QUESTION_REPORT_DECIDE_URL_TEMPLATE: "{{ route('home-dashboard.question-reports.decide', ['questionReport' => '__ID__'], false) }}",
                 BASE_URL: "/admin",
                 QUESTIONS_PER_PAGE: 30,
                 {{-- Served from config/sat_taxonomy.php so the builder, the importer and the

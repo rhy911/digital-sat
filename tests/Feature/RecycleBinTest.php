@@ -400,4 +400,263 @@ class RecycleBinTest extends TestCase
         $destroyResp->assertOk();
         $this->assertDatabaseMissing('tests', ['id' => $test->id]);
     }
+
+    public function test_items_for_exposes_structured_blockers_for_deleted_module_linked_to_active_section(): void
+    {
+        $owner = User::factory()->create(['role' => 'teacher', 'teacher_approval_status' => 'approved']);
+        $test = TestModel::create(['title' => 'Draft With Module', 'test_type' => TestModel::TYPE_FULL, 'created_by' => $owner->id]);
+        $section = Section::create(['test_id' => $test->id, 'name' => 'Reading and Writing', 'type' => Section::TYPE_RW, 'order' => 1, 'created_by' => $owner->id]);
+        $module = Module::create([
+            'section_id' => $section->id,
+            'key' => 'RW_STUCK_M1',
+            'module_number' => 1,
+            'difficulty_level' => Module::DIFFICULTY_STANDARD,
+            'duration_minutes' => 32,
+            'total_questions' => 27,
+            'order' => 1,
+            'created_by' => $owner->id,
+        ]);
+
+        app(TestManagementService::class)->deleteModule($module->id, false);
+
+        $item = app(RecycleBinService::class)->itemsFor($owner)->firstWhere('id', $module->id);
+        $this->assertNotNull($item);
+        $this->assertFalse($item['can_delete']);
+        $this->assertTrue($item['can_force_unlink']);
+        $this->assertSame('unlink_required', $item['delete_status']);
+        $this->assertSame('active_section_link', $item['blockers'][0]['code']);
+        $this->assertContains('Reading and Writing (Draft With Module)', $item['blockers'][0]['items']);
+    }
+
+    public function test_force_detach_unlinks_and_deletes_trashed_module_without_touching_active_section(): void
+    {
+        $owner = User::factory()->create(['role' => 'teacher', 'teacher_approval_status' => 'approved']);
+        $test = TestModel::create(['title' => 'Active Draft Test', 'test_type' => TestModel::TYPE_FULL, 'created_by' => $owner->id]);
+        $section = Section::create(['test_id' => $test->id, 'name' => 'Math Section', 'type' => Section::TYPE_MATH, 'order' => 1, 'created_by' => $owner->id]);
+        $module = Module::create([
+            'section_id' => $section->id,
+            'key' => 'MATH_DETACH_M1',
+            'module_number' => 1,
+            'difficulty_level' => Module::DIFFICULTY_STANDARD,
+            'duration_minutes' => 35,
+            'total_questions' => 22,
+            'order' => 1,
+            'created_by' => $owner->id,
+        ]);
+
+        app(TestManagementService::class)->deleteModule($module->id, false);
+
+        $service = app(RecycleBinService::class);
+        try {
+            $service->permanentlyDeleteItem('module', $module->id, $owner, false);
+            $this->fail('Expected RecycleBinBlockedException without forceDetach');
+        } catch (RecycleBinBlockedException $e) {
+            $this->assertStringContainsString('An active section still uses this module', $e->getMessage());
+            $this->assertContains('Math Section (Active Draft Test)', $e->references[0]['items']);
+            $this->assertTrue($service->canForceUnlinkReferences($e->references));
+        }
+
+        $result = $service->permanentlyDeleteItem('module', $module->id, $owner, true);
+        $this->assertSame(1, $result['purged']);
+        $this->assertDatabaseMissing('modules', ['id' => $module->id]);
+        $this->assertDatabaseMissing('section_modules', ['module_id' => $module->id]);
+        $this->assertDatabaseHas('sections', ['id' => $section->id, 'deleted_at' => null]);
+        $this->assertDatabaseHas('tests', ['id' => $test->id, 'deleted_at' => null]);
+    }
+
+    public function test_force_detach_deletes_question_in_draft_module_but_respects_history_and_immutable_tests(): void
+    {
+        $owner = User::factory()->create(['role' => 'teacher', 'teacher_approval_status' => 'approved']);
+        $student = User::factory()->create(['role' => 'student']);
+        $service = app(RecycleBinService::class);
+
+        // 1. Draft module — forceDetach allowed
+        $draftTest = TestModel::create(['title' => 'Draft Q Test', 'test_type' => TestModel::TYPE_FULL, 'created_by' => $owner->id]);
+        $draftSec = Section::create(['test_id' => $draftTest->id, 'name' => 'Math', 'type' => Section::TYPE_MATH, 'order' => 1, 'created_by' => $owner->id]);
+        $draftMod = Module::create(['section_id' => $draftSec->id, 'key' => 'DRAFT_Q_M1', 'module_number' => 1, 'difficulty_level' => Module::DIFFICULTY_STANDARD, 'duration_minutes' => 35, 'total_questions' => 22, 'order' => 1, 'created_by' => $owner->id]);
+        $qDraft = Question::create(['section_type' => Section::TYPE_MATH, 'stem' => 'Draft Q', 'question_type' => Question::TYPE_MCQ, 'skill_domain' => 'algebra', 'is_complete' => true, 'created_by' => $owner->id]);
+        $draftMod->questions()->attach($qDraft->id, ['position' => 1]);
+        $qDraft->delete();
+
+        $service->permanentlyDeleteItem('question', $qDraft->id, $owner, true);
+        $this->assertDatabaseMissing('questions', ['id' => $qDraft->id]);
+        $this->assertDatabaseMissing('module_questions', ['question_id' => $qDraft->id]);
+        $this->assertDatabaseHas('modules', ['id' => $draftMod->id, 'deleted_at' => null]);
+
+        // 2. Immutable published test — forceDetach blocked
+        $pubTest = TestModel::create(['title' => 'Published V1', 'test_type' => TestModel::TYPE_FULL, 'version_number' => 1, 'created_by' => $owner->id]);
+        $pubSec = Section::create(['test_id' => $pubTest->id, 'name' => 'Math', 'type' => Section::TYPE_MATH, 'order' => 1, 'created_by' => $owner->id]);
+        $pubMod = Module::create(['section_id' => $pubSec->id, 'key' => 'PUB_Q_M1', 'module_number' => 1, 'difficulty_level' => Module::DIFFICULTY_STANDARD, 'duration_minutes' => 35, 'total_questions' => 22, 'order' => 1, 'created_by' => $owner->id]);
+        $qPub = Question::create(['section_type' => Section::TYPE_MATH, 'stem' => 'Immutable Q', 'question_type' => Question::TYPE_MCQ, 'skill_domain' => 'algebra', 'is_complete' => true, 'created_by' => $owner->id]);
+        $pubMod->questions()->attach($qPub->id, ['position' => 1]);
+        $qPub->delete();
+
+        try {
+            $service->permanentlyDeleteItem('question', $qPub->id, $owner, true);
+            $this->fail('Expected RecycleBinBlockedException for immutable test question');
+        } catch (RecycleBinBlockedException $e) {
+            $this->assertFalse($service->canForceUnlinkReferences($e->references));
+        }
+        $this->assertSoftDeleted('questions', ['id' => $qPub->id]);
+
+        // 3. Question with student answer — forceDetach blocked
+        $qHistory = Question::create(['section_type' => Section::TYPE_MATH, 'stem' => 'Answered Q', 'question_type' => Question::TYPE_MCQ, 'skill_domain' => 'algebra', 'is_complete' => true, 'created_by' => $owner->id]);
+        $draftMod->questions()->attach($qHistory->id, ['position' => 1]);
+        $attempt = UserTest::create([
+            'user_id' => $student->id,
+            'test_id' => $draftTest->id,
+            'status' => 'completed',
+            'started_at' => now(),
+            'completed_at' => now(),
+        ]);
+        DB::table('user_test_answers')->insert([
+            'user_test_id' => $attempt->id,
+            'module_id' => $draftMod->id,
+            'question_id' => $qHistory->id,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $qHistory->delete();
+
+        try {
+            $service->permanentlyDeleteItem('question', $qHistory->id, $owner, true);
+            $this->fail('Expected RecycleBinBlockedException for answered question');
+        } catch (RecycleBinBlockedException $e) {
+            $this->assertFalse($service->canForceUnlinkReferences($e->references));
+        }
+        $this->assertSoftDeleted('questions', ['id' => $qHistory->id]);
+    }
+
+    public function test_recycle_bin_http_endpoints_support_rich_blockers_and_force_detach(): void
+    {
+        $teacher = User::factory()->create(['role' => 'teacher', 'teacher_approval_status' => 'approved']);
+        $test = TestModel::create(['title' => 'HTTP Unlink Test', 'test_type' => TestModel::TYPE_FULL, 'created_by' => $teacher->id]);
+        $section = Section::create(['test_id' => $test->id, 'name' => 'RW Section', 'type' => Section::TYPE_RW, 'order' => 1, 'created_by' => $teacher->id]);
+        $moduleA = Module::create(['section_id' => $section->id, 'key' => 'HTTP_M1', 'module_number' => 1, 'difficulty_level' => Module::DIFFICULTY_STANDARD, 'duration_minutes' => 32, 'total_questions' => 27, 'order' => 1, 'created_by' => $teacher->id]);
+        $moduleB = Module::create(['section_id' => $section->id, 'key' => 'HTTP_M2', 'module_number' => 2, 'difficulty_level' => Module::DIFFICULTY_STANDARD, 'duration_minutes' => 32, 'total_questions' => 27, 'order' => 2, 'created_by' => $teacher->id]);
+        app(TestManagementService::class)->deleteModule($moduleA->id, false);
+        app(TestManagementService::class)->deleteModule($moduleB->id, false);
+
+        // Batch delete without force_detach returns rich blocker metadata
+        $blockedBatch = $this->actingAs($teacher)->postJson(route('home-dashboard.recycle-bin.batch-delete'), [
+            'items' => [['type' => 'module', 'id' => $moduleA->id]],
+        ]);
+        $blockedBatch->assertStatus(422)
+            ->assertJsonPath('blocked.0.title', 'HTTP_M1')
+            ->assertJsonPath('blocked.0.can_force_unlink', true)
+            ->assertJsonPath('blocked.0.references.0.items.0', 'RW Section (HTTP Unlink Test)');
+
+        // Single delete with force_detach removes moduleA
+        $this->actingAs($teacher)
+            ->deleteJson(route('home-dashboard.recycle-bin.destroy', ['type' => 'module', 'id' => $moduleA->id]), ['force_detach' => true])
+            ->assertOk();
+        $this->assertDatabaseMissing('modules', ['id' => $moduleA->id]);
+
+        // Clear all without force_detach keeps moduleB with can_force_unlink=true
+        $clearBlocked = $this->actingAs($teacher)->deleteJson(route('home-dashboard.recycle-bin.destroy-all'));
+        $clearBlocked->assertOk()
+            ->assertJsonPath('data.skipped', 1)
+            ->assertJsonPath('data.skipped_items.0.can_force_unlink', true);
+
+        // Batch delete with force_detach removes moduleB while keeping section active
+        $this->actingAs($teacher)->postJson(route('home-dashboard.recycle-bin.batch-delete'), [
+            'items' => [['type' => 'module', 'id' => $moduleB->id]],
+            'force_detach' => true,
+        ])->assertOk()->assertJsonPath('deleted_count', 1);
+        $this->assertDatabaseMissing('modules', ['id' => $moduleB->id]);
+        $this->assertDatabaseHas('sections', ['id' => $section->id, 'deleted_at' => null]);
+    }
+
+    public function test_force_detach_blocked_and_title_redacted_for_foreign_owner(): void
+    {
+        $ownerA = User::factory()->create(['role' => 'teacher', 'teacher_approval_status' => 'approved']);
+        $ownerB = User::factory()->create(['role' => 'teacher', 'teacher_approval_status' => 'approved']);
+
+        $testA = TestModel::create(['title' => 'Secret Owner A Test', 'test_type' => TestModel::TYPE_FULL, 'created_by' => $ownerA->id]);
+        $secA = Section::create(['test_id' => $testA->id, 'name' => 'Secret Owner A Section', 'type' => Section::TYPE_MATH, 'order' => 1, 'created_by' => $ownerA->id]);
+
+        $modB = Module::create([
+            'section_id' => null,
+            'key' => 'FOREIGN_MOD_B',
+            'module_number' => 1,
+            'difficulty_level' => Module::DIFFICULTY_STANDARD,
+            'duration_minutes' => 35,
+            'total_questions' => 22,
+            'order' => 1,
+            'created_by' => $ownerB->id,
+        ]);
+        DB::table('section_modules')->insert([
+            'section_id' => $secA->id,
+            'module_id' => $modB->id,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $modB->delete();
+
+        $service = app(RecycleBinService::class);
+        $item = $service->itemsFor($ownerB)->firstWhere('id', $modB->id);
+        $this->assertNotNull($item);
+        $this->assertFalse($item['can_force_unlink']);
+        $this->assertSame('protected', $item['delete_status']);
+        $this->assertSame(["Another teacher's section"], $item['blockers'][0]['items']);
+        $this->assertStringNotContainsString('Secret Owner A', json_encode($item));
+
+        try {
+            $service->permanentlyDeleteItem('module', $modB->id, $ownerB, true);
+            $this->fail('Expected RecycleBinBlockedException for foreign owner force_detach');
+        } catch (RecycleBinBlockedException $e) {
+            $this->assertFalse($service->canForceUnlinkReferences($e->references));
+        }
+
+        $this->assertSoftDeleted('modules', ['id' => $modB->id]);
+        $this->assertDatabaseHas('section_modules', ['section_id' => $secA->id, 'module_id' => $modB->id]);
+    }
+
+    public function test_force_detach_blocked_when_question_draft_module_is_also_linked_to_immutable_or_archived_test(): void
+    {
+        $owner = User::factory()->create(['role' => 'teacher', 'teacher_approval_status' => 'approved']);
+        $service = app(RecycleBinService::class);
+
+        $draftTest = TestModel::create(['title' => 'Draft Host Test', 'test_type' => TestModel::TYPE_FULL, 'status' => 'draft', 'created_by' => $owner->id]);
+        $draftSec = Section::create(['test_id' => $draftTest->id, 'name' => 'Draft Sec', 'type' => Section::TYPE_MATH, 'order' => 1, 'created_by' => $owner->id]);
+
+        $archivedTest = TestModel::create(['title' => 'Archived Pivot Test', 'test_type' => TestModel::TYPE_FULL, 'status' => 'archived', 'created_by' => $owner->id]);
+        $archivedSec = Section::create(['test_id' => $archivedTest->id, 'name' => 'Archived Sec', 'type' => Section::TYPE_MATH, 'order' => 1, 'created_by' => $owner->id]);
+
+        $sharedMod = Module::create([
+            'section_id' => $draftSec->id,
+            'key' => 'SHARED_PIVOT_M1',
+            'module_number' => 1,
+            'difficulty_level' => Module::DIFFICULTY_STANDARD,
+            'duration_minutes' => 35,
+            'total_questions' => 22,
+            'order' => 1,
+            'created_by' => $owner->id,
+        ]);
+        DB::table('section_modules')->insert([
+            'section_id' => $archivedSec->id,
+            'module_id' => $sharedMod->id,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $q = Question::create(['section_type' => Section::TYPE_MATH, 'stem' => 'Shared Pivot Q', 'question_type' => Question::TYPE_MCQ, 'skill_domain' => 'algebra', 'is_complete' => true, 'created_by' => $owner->id]);
+        $sharedMod->questions()->attach($q->id, ['position' => 1]);
+        $q->delete();
+
+        $item = $service->itemsFor($owner)->firstWhere('id', $q->id);
+        $this->assertNotNull($item);
+        $this->assertFalse($item['can_force_unlink']);
+        $this->assertSame('protected', $item['delete_status']);
+
+        try {
+            $service->permanentlyDeleteItem('question', $q->id, $owner, true);
+            $this->fail('Expected RecycleBinBlockedException for archived pivot test');
+        } catch (RecycleBinBlockedException $e) {
+            $this->assertFalse($service->canForceUnlinkReferences($e->references));
+        }
+
+        $this->assertSoftDeleted('questions', ['id' => $q->id]);
+        $this->assertDatabaseHas('module_questions', ['module_id' => $sharedMod->id, 'question_id' => $q->id]);
+    }
 }

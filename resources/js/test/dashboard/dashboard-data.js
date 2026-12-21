@@ -9,6 +9,7 @@ import { renderTestsTable } from './components/tests.js';
 import { renderSectionsTable } from './components/sections.js';
 import { renderModulesTable } from './components/modules.js';
 import { refreshRecycleBin } from './components/recycle-bin.js';
+import { refreshQuestionReports } from './components/question-reports.js';
 import {
     renderQuestionsTable, renderQuestionsPagination, questionsListFetchUrl,
 } from './components/questions.js';
@@ -31,7 +32,7 @@ export function rememberTestDashboardTab() {
 export async function renderActiveTab(targetId = null) {
     if (!targetId) {
         const hashTab = window.location.hash;
-        if (hashTab && ['#tests', '#builder', '#sections', '#modules', '#questions', '#recycle-bin'].includes(hashTab)) {
+        if (hashTab && ['#tests', '#builder', '#sections', '#modules', '#questions', '#question-reports', '#recycle-bin'].includes(hashTab)) {
             targetId = hashTab;
         }
     }
@@ -52,6 +53,7 @@ export async function renderActiveTab(targetId = null) {
             '#sections': 'Sections',
             '#modules': 'Modules',
             '#questions': 'Question Bank',
+            '#question-reports': 'Question Reports',
             '#builder': 'Easy Builder',
             '#recycle-bin': 'Recycle bin',
         };
@@ -64,6 +66,7 @@ export async function renderActiveTab(targetId = null) {
             '#sections': 'Organize Reading & Writing and Math sections.',
             '#modules': 'Manage module timing, difficulty, and capacity.',
             '#questions': 'Search, review, and reuse assessment content.',
+            '#question-reports': 'Review and resolve private issue reports submitted by students.',
             '#recycle-bin': 'Recover deleted content before it is permanently cleaned up.',
         };
         activeDescription.textContent = descriptionMap[targetId] || 'Manage SAT assessment content.';
@@ -87,6 +90,8 @@ export async function renderActiveTab(targetId = null) {
         renderQuestionsPagination(listJson, refreshQuestionsTableOnly);
         const qBadge = document.getElementById('questionsPoolCountBadge');
         if (qBadge && listJson.total != null) qBadge.textContent = listJson.total + ' Total';
+    } else if (targetId === '#question-reports') {
+        await refreshQuestionReports();
     } else if (targetId === '#recycle-bin') {
         await refreshRecycleBin();
     }
@@ -124,7 +129,7 @@ export function stepQuestionsPage(delta) {
 let activeQuestionsRequestId = 0;
 let activeQuestionsAbortController = null;
 
-export async function refreshQuestionsTableOnly() {
+export async function refreshQuestionsTableOnly({ render = true } = {}) {
     showTableLoader('questionsTableContainer');
     const startTime = Date.now();
     const requestId = ++activeQuestionsRequestId;
@@ -152,10 +157,12 @@ export async function refreshQuestionsTableOnly() {
         const last = listJson.last_page || 1;
         if ((listJson.current_page || 1) > last) {
             window.__tdQuestionsPage = last;
-            return refreshQuestionsTableOnly();
+            return refreshQuestionsTableOnly({ render });
         }
         window.__tdLatestListJson = listJson;
-        await renderActiveTab('#questions');
+        if (render !== false) {
+            await renderActiveTab('#questions');
+        }
     } catch (err) {
         if (err.name === 'AbortError' || requestId !== activeQuestionsRequestId) {
             return;

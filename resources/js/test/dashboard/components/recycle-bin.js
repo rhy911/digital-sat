@@ -9,7 +9,7 @@ import {
 } from '../core/config.js';
 import { showAlert, showCustomConfirm } from '../utils/custom-alert.js';
 import { createBulkSelection } from '../utils/bulk-select.js';
-import { escapeHtml } from '../utils/text.js';
+import { escapeHtml, formatShortDate } from '../utils/text.js';
 import { icon } from '../../../shared/icons.js';
 
 const recycleBinSelection = createBulkSelection({
@@ -71,43 +71,85 @@ async function responseData(response, fallbackMessage) {
     return data;
 }
 
-function referenceDetails(references = []) {
+const statusMeta = {
+    unlink_required: { label: 'Unlink required', className: 'is-unlink' },
+    action_required: { label: 'Action required', className: 'is-action' },
+    protected: { label: 'Protected history', className: 'is-protected' },
+};
+
+const tabLabels = {
+    sections: 'Open Sections tab',
+    modules: 'Open Modules tab',
+};
+
+let lastUnlinkableBlockedItems = [];
+
+function referenceSummary(references = []) {
     return references
         .map(reference => {
             const items = Array.isArray(reference.items) && reference.items.length
-                ? ` [${reference.items.join(', ')}]`
+                ? ` — ${reference.items.join(', ')}`
                 : '';
-            return `${reference.type} (${reference.count})${items}: ${reference.action}`;
+            return `${reference.type} (${reference.count})${items}`;
         })
-        .join('\n');
+        .join(' · ');
 }
 
 function showBlockerDetails(items = []) {
     const notice = document.getElementById('recycleBinBlockers');
-    const details = document.getElementById('recycleBinBlockerDetails');
-    if (!notice || !details) return;
-    if (!items.length) {
+    const list = document.getElementById('recycleBinBlockerList');
+    const actions = document.getElementById('recycleBinBlockerActions');
+    const unlinkBtn = document.getElementById('recycleBinForceUnlinkAllBtn');
+    if (!notice || !list) return;
+
+    const entries = Array.isArray(items) ? items : [];
+    lastUnlinkableBlockedItems = entries
+        .filter(item => item && item.can_force_unlink && item.type && Number(item.id) > 0)
+        .map(item => ({ type: String(item.type), id: Number(item.id) }));
+
+    if (!entries.length) {
         notice.classList.add('hidden');
-        details.textContent = '';
+        list.innerHTML = '';
+        actions?.classList.add('hidden');
         return;
     }
 
-    const visibleItems = items.slice(0, 6).map(item => {
-        const references = referenceDetails(item.references || []);
-        return `${item.title || `${item.type} #${item.id}`}: ${references || item.message}`;
-    });
-    if (items.length > visibleItems.length) {
-        visibleItems.push(`…and ${items.length - visibleItems.length} more item(s).`);
-    }
-    details.textContent = visibleItems.join('\n');
-    notice.classList.remove('hidden');
-}
+    const visible = entries.slice(0, 6).map(item => {
+        const title = item.title || `${item.type} #${item.id}`;
+        const typeLabel = typeLabels[item.type] || item.type || 'Item';
+        const refs = Array.isArray(item.references) ? item.references : [];
+        const refText = refs.length
+            ? refs.map(ref => {
+                const names = Array.isArray(ref.items) && ref.items.length ? `: ${ref.items.join(', ')}` : '';
+                return `<span class="recycle-bin-blocker-ref"><strong>${escapeHtml(ref.type)} (${escapeHtml(ref.count)})${escapeHtml(names)}</strong> — ${escapeHtml(ref.action)}</span>`;
+            }).join('')
+            : `<span class="recycle-bin-blocker-ref">${escapeHtml(item.message || 'Still referenced by active or historical records.')}</span>`;
+        const tag = item.can_force_unlink
+            ? '<span class="recycle-bin-status is-unlink">Unlinkable</span>'
+            : '';
 
-function formatDate(value) {
-    if (!value) return 'Unknown date';
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return 'Unknown date';
-    return new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' }).format(date);
+        return `<li>
+            <div class="recycle-bin-blocker-item-head">
+                <span class="recycle-bin-blocker-title">${escapeHtml(title)}</span>
+                <span class="recycle-bin-type">${escapeHtml(typeLabel)}</span>
+                ${tag}
+            </div>
+            <div class="recycle-bin-blocker-refs">${refText}</div>
+        </li>`;
+    });
+
+    if (entries.length > 6) {
+        visible.push(`<li class="recycle-bin-blocker-more">…and ${entries.length - 6} more kept item(s).</li>`);
+    }
+
+    list.innerHTML = visible.join('');
+    if (actions && unlinkBtn) {
+        const n = lastUnlinkableBlockedItems.length;
+        actions.classList.toggle('hidden', n === 0);
+        const span = unlinkBtn.querySelector('span');
+        if (span) span.textContent = `Unlink & delete ${n} item${n === 1 ? '' : 's'}`;
+    }
+    notice.classList.remove('hidden');
 }
 
 function retentionLabel(daysLeft) {
@@ -120,10 +162,48 @@ function renderItem(item) {
     const blocked = Boolean(item.parent_deleted);
     const type = typeLabels[item.type] || 'Deleted item';
     const daysClass = item.days_left <= 1 ? 'is-urgent' : '';
+    const blockers = Array.isArray(item.blockers) ? item.blockers : [];
+    const deleteStatus = item.delete_status || 'ready';
+    const meta = statusMeta[deleteStatus] || null;
+    const badge = meta
+        ? `<span class="recycle-bin-status ${meta.className}">${escapeHtml(meta.label)}</span>`
+        : '';
+
+    const linkedNames = blockers
+        .flatMap(b => Array.isArray(b.items) ? b.items : [])
+        .join(', ');
+
+    let blockerNote = '';
+    if (blockers.length > 0) {
+        const summary = referenceSummary(blockers);
+        const primary = blockers[0];
+        const jumpBtn = deleteStatus === 'action_required' && primary.tab && tabLabels[primary.tab]
+            ? `<button type="button" class="recycle-bin-jump-tab" data-tab="${escapeHtml(primary.tab)}">${escapeHtml(tabLabels[primary.tab])} ${icon('arrow-right', 'h-3 w-3')}</button>`
+            : '';
+        const guidance = deleteStatus === 'unlink_required'
+            ? `Linked to ${escapeHtml(summary)}. Active sections/modules will remain intact.`
+            : deleteStatus === 'protected'
+                ? `Protected to preserve history (${escapeHtml(summary)}). Restore or leave archived.`
+                : `${escapeHtml(summary)}. ${escapeHtml(primary.action || '')}`;
+
+        blockerNote = `<div class="recycle-bin-row-blocker ${meta?.className || ''}">
+            <span>${guidance}</span>
+            ${jumpBtn}
+        </div>`;
+    }
+
     const restoreAction = blocked
         ? `<button type="button" class="recycle-bin-action is-disabled" disabled title="Restore the parent test first">Restore parent first</button>`
         : `<button type="button" class="recycle-bin-action recycle-bin-restore" data-type="${escapeHtml(item.type)}" data-id="${escapeHtml(item.id)}">${icon('arrow-clockwise', 'h-3.5 w-3.5')} Restore</button>`;
-    const deleteAction = `<button type="button" class="recycle-bin-action recycle-bin-delete" data-type="${escapeHtml(item.type)}" data-id="${escapeHtml(item.id)}" title="Delete permanently">${icon('trash', 'h-3.5 w-3.5')} Delete forever</button>`;
+
+    let deleteAction;
+    if (deleteStatus === 'unlink_required' && item.can_force_unlink) {
+        deleteAction = `<button type="button" class="recycle-bin-action recycle-bin-delete is-unlink" data-type="${escapeHtml(item.type)}" data-id="${escapeHtml(item.id)}" data-title="${escapeHtml(item.title)}" data-force-detach="1" data-linked="${escapeHtml(linkedNames)}" title="Unlink from active section/module and delete permanently">${icon('trash', 'h-3.5 w-3.5')} Unlink &amp; delete</button>`;
+    } else if (deleteStatus === 'protected') {
+        deleteAction = `<button type="button" class="recycle-bin-action is-disabled" disabled title="Protected to preserve student history or store access">Protected</button>`;
+    } else {
+        deleteAction = `<button type="button" class="recycle-bin-action recycle-bin-delete" data-type="${escapeHtml(item.type)}" data-id="${escapeHtml(item.id)}" data-title="${escapeHtml(item.title)}" data-force-detach="0" title="Delete permanently">${icon('trash', 'h-3.5 w-3.5')} Delete forever</button>`;
+    }
 
     return `<article class="recycle-bin-row">
         <label class="flex items-center self-center mr-1 cursor-pointer"><input type="checkbox" class="w-4 h-4 text-brand border-slate-300 bg-white rounded cursor-pointer recycle-bin-select-cb" data-key="${escapeHtml(item.type)}:${escapeHtml(item.id)}" aria-label="Select ${escapeHtml(item.title)}"></label>
@@ -132,12 +212,14 @@ function renderItem(item) {
             <div class="recycle-bin-item-heading">
                 <h4 title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</h4>
                 <span class="recycle-bin-type">${escapeHtml(type)}</span>
+                ${badge}
             </div>
-            <p>${escapeHtml(item.subtitle || type)} · Deleted ${escapeHtml(formatDate(item.deleted_at))}</p>
+            <p>${escapeHtml(item.subtitle || type)} · Deleted ${escapeHtml(formatShortDate(item.deleted_at, 'Unknown date'))}</p>
+            ${blockerNote}
         </div>
         <div class="recycle-bin-expiry ${daysClass}">
             <span>${icon('clock', 'h-3.5 w-3.5')} ${escapeHtml(retentionLabel(item.days_left))}</span>
-            <small>Until ${escapeHtml(formatDate(item.expires_at))}</small>
+            <small>Until ${escapeHtml(formatShortDate(item.expires_at, 'Unknown date'))}</small>
         </div>
         <div class="recycle-bin-row-action"><div class="recycle-bin-row-actions">${restoreAction}${deleteAction}</div></div>
     </article>`;
@@ -163,6 +245,7 @@ function renderItems(items) {
     if (!items.length) {
         list.innerHTML = '';
         recycleBinSelection.clear();
+        showBlockerDetails([]);
         setVisibility({ empty: true });
         return;
     }
@@ -204,6 +287,52 @@ export function initRecycleBin() {
     refreshButton.addEventListener('click', refreshRecycleBin);
 
     document.getElementById('recycleBinBatchClearBtn')?.addEventListener('click', () => sel.clear());
+    document.getElementById('recycleBinDismissBlockers')?.addEventListener('click', () => showBlockerDetails([]));
+
+    async function runBatchDelete({ items, forceDetach = false, btn = null, clearSelection = false, successFallback, errorFallback }) {
+        if (btn) btn.disabled = true;
+        try {
+            const payload = forceDetach ? { items, force_detach: true } : { items };
+            const { response, json: data } = await dashboardJsonFetch(
+                RECYCLE_BIN_BATCH_DELETE_URL || '/admin/recycle-bin/batch-delete',
+                'POST',
+                payload,
+                { raw: true }
+            );
+            const blockedList = Array.isArray(data.blocked) ? data.blocked : [];
+            showBlockerDetails(blockedList);
+            if (!response.ok) {
+                showAlert('danger', data.message || errorFallback);
+                return;
+            }
+            showAlert(blockedList.length ? 'warning' : 'success', data.message || successFallback);
+            if (clearSelection) sel.clear();
+            await refreshRecycleBin();
+        } catch (error) {
+            showAlert('danger', error.message || errorFallback);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    document.getElementById('recycleBinForceUnlinkAllBtn')?.addEventListener('click', async function () {
+        if (!lastUnlinkableBlockedItems.length) return;
+        const count = lastUnlinkableBlockedItems.length;
+        const confirmed = await showCustomConfirm(
+            `Detach ${count} deleted item(s) from their active draft sections/modules and permanently delete them? Active sections and tests will not be removed.`,
+            'error',
+            'Unlink & delete',
+        );
+        if (!confirmed) return;
+
+        await runBatchDelete({
+            items: lastUnlinkableBlockedItems,
+            forceDetach: true,
+            btn: this,
+            successFallback: 'Items unlinked and permanently deleted.',
+            errorFallback: 'Could not unlink and delete items.',
+        });
+    });
 
     document.getElementById('recycleBinBatchRestoreBtn')?.addEventListener('click', async () => {
         const items = selectedRecycleBinItems();
@@ -231,25 +360,12 @@ export function initRecycleBin() {
         const items = selectedRecycleBinItems();
         if (!items.length) return;
         if (!await showCustomConfirm(`Permanently delete ${items.length} selected item(s)? This cannot be undone. Shared questions and student history will be kept.`, 'error', 'Delete Forever')) return;
-        try {
-            const { response, json: data } = await dashboardJsonFetch(
-                RECYCLE_BIN_BATCH_DELETE_URL || '/admin/recycle-bin/batch-delete',
-                'POST',
-                { items },
-                { raw: true }
-            );
-            const blockedList = data.blocked || data.skipped_items || [];
-            showBlockerDetails(Array.isArray(blockedList) ? blockedList : []);
-            if (!response.ok) {
-                showAlert('danger', data.message || 'Batch permanent delete failed.');
-                return;
-            }
-            showAlert(blockedList.length ? 'warning' : 'success', data.message || 'Selected items permanently deleted.');
-            sel.clear();
-            await refreshRecycleBin();
-        } catch (error) {
-            showAlert('danger', error.message || 'Batch permanent delete failed.');
-        }
+        await runBatchDelete({
+            items,
+            clearSelection: true,
+            successFallback: 'Selected items permanently deleted.',
+            errorFallback: 'Batch permanent delete failed.',
+        });
     });
 
     clearAllButton?.addEventListener('click', async () => {
@@ -287,6 +403,11 @@ export function initRecycleBin() {
     });
 
     document.getElementById('recycleBinList')?.addEventListener('click', async event => {
+        const jumpBtn = event.target.closest('.recycle-bin-jump-tab');
+        if (jumpBtn?.dataset.tab) {
+            document.getElementById(`${jumpBtn.dataset.tab}-tab`)?.click();
+            return;
+        }
         const button = event.target.closest('.recycle-bin-restore');
         const deleteButton = event.target.closest('.recycle-bin-delete');
         if (deleteButton && !deleteButton.disabled) {
@@ -329,29 +450,49 @@ export function initRecycleBin() {
 
 async function permanentlyDelete(button) {
     const type = button.dataset.type;
-    const id = button.dataset.id;
+    const id = Number(button.dataset.id);
+    const title = button.dataset.title || `${type} #${id}`;
+    const forceDetach = button.dataset.forceDetach === '1';
+    const linked = button.dataset.linked || '';
     const itemLabel = type === 'test' ? 'this test and its deleted child content' : 'this item';
-    if (!await showCustomConfirm(`Permanently delete ${itemLabel}? This cannot be undone. Shared questions and student history will be kept.`, 'error', 'Delete forever')) return;
+    const message = forceDetach
+        ? `Detach "${title}" from ${linked || 'its active section/module'} and permanently delete it? Active sections and tests will not be removed.`
+        : `Permanently delete ${itemLabel}? This cannot be undone. Shared questions and student history will be kept.`;
+    const heading = forceDetach ? 'Unlink & delete' : 'Delete forever';
+
+    if (!await showCustomConfirm(message, 'error', heading)) return;
 
     button.disabled = true;
     button.classList.add('is-loading');
     try {
-        const response = await fetch(deleteUrl(type, id), {
-            method: 'DELETE',
-            headers: {
-                'Accept': 'application/json',
-                'X-Requested-With': 'XMLHttpRequest',
-                'X-CSRF-TOKEN': csrfToken(),
-            },
-            credentials: 'same-origin',
-        });
+        const headers = {
+            'Accept': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            'X-CSRF-TOKEN': csrfToken(),
+        };
+        const fetchOpts = { method: 'DELETE', headers, credentials: 'same-origin' };
+        if (forceDetach) {
+            headers['Content-Type'] = 'application/json';
+            fetchOpts.body = JSON.stringify({ force_detach: true });
+        }
+        const response = await fetch(deleteUrl(type, id), fetchOpts);
         const data = await responseData(response, 'Permanent deletion failed.');
         showAlert('success', data.message || 'Item permanently deleted.');
         await refreshRecycleBin();
     } catch (error) {
         button.disabled = false;
         button.classList.remove('is-loading');
-        const references = referenceDetails(error.payload?.data?.references || []);
-        showAlert('warning', [error.message || 'Permanent deletion failed.', references].filter(Boolean).join('\n'));
+        const references = Array.isArray(error.payload?.data?.references) ? error.payload.data.references : [];
+        if (references.length > 0) {
+            showBlockerDetails([{
+                type,
+                id,
+                title,
+                message: error.message,
+                references,
+                can_force_unlink: Boolean(error.payload?.data?.can_force_unlink),
+            }]);
+        }
+        showAlert('warning', error.message || 'Permanent deletion failed.');
     }
 }

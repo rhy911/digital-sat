@@ -5,8 +5,10 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Module;
 use App\Models\Question;
+use App\Models\QuestionReport;
 use App\Models\Section;
 use App\Models\Test;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
@@ -37,8 +39,11 @@ class TestBuilderController extends Controller
         $allSections = $this->sectionsQuery(true);
         $allModules = $this->modulesQuery(true);
         $questionsPerPage = self::QUESTIONS_TABLE_PER_PAGE;
+        $openQuestionReportsCount = Schema::hasTable('question_reports')
+            ? QuestionReport::visibleTo(auth()->user())->where('status', 'open')->count()
+            : 0;
 
-        return view('admin.test-builder.index', compact('tests', 'questions', 'questionsTotal', 'questionsPerPage', 'allSections', 'allModules'));
+        return view('admin.test-builder.index', compact('tests', 'questions', 'questionsTotal', 'questionsPerPage', 'allSections', 'allModules', 'openQuestionReportsCount'));
     }
 
     /**

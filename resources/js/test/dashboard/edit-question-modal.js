@@ -5,6 +5,7 @@ import {
     getEditStemEditor, getEditPassageEditor, getEditExplanationEditor,
 } from './ui/editors.js';
 import { refreshQuestionsTableOnly } from './dashboard-data.js';
+import { refreshQuestionReports } from './components/question-reports.js';
 
 let editQuestionInitialState = null;
 let allowEditQuestionCloseOnce = false;
@@ -220,7 +221,12 @@ export function initEditQuestionModal() {
             editQuestionInitialState = serializeEditQuestionForm();
             allowEditQuestionCloseOnce = true;
             window.dispatchEvent(new CustomEvent('close-modal', { detail: 'editQuestionModal' }));
-            await refreshQuestionsTableOnly();
+            if (document.getElementById('question-reports')?.classList.contains('active')) {
+                await refreshQuestionReports();
+                void refreshQuestionsTableOnly({ render: false });
+            } else {
+                await refreshQuestionsTableOnly();
+            }
         } catch (error) { showAlert('danger', 'Submission error: ' + error.message); }
     });
 }

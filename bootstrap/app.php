@@ -57,6 +57,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->command('public-trial:purge')->everyFiveMinutes()->withoutOverlapping(10);
         $schedule->command('pdf:prune-temp')->hourly()->withoutOverlapping(5);
         $schedule->command('blog-media:prune')->hourly()->withoutOverlapping(5);
+        $schedule->command('model:prune', ['--model' => [\App\Models\PracticeDrill::class]])->dailyAt('03:15')->withoutOverlapping(10);
         $schedule->command('commerce:process')->everyMinute()->withoutOverlapping(5);
     })
     ->create();

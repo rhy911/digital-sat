@@ -51,11 +51,11 @@ class RecycleBinService
     {
         $items = collect();
 
-        $this->ownedOnlyTrashed(Test::class, $user)->get()->each(function (Test $test) use ($items) {
-            $items->push($this->itemPayload('test', $test, $test->title, 'Practice test'));
+        $this->ownedOnlyTrashed(Test::class, $user)->get()->each(function (Test $test) use ($items, $user) {
+            $items->push($this->itemPayload('test', $test, $test->title, 'Practice test', false, $user));
         });
 
-        $this->ownedOnlyTrashed(Section::class, $user)->with('test')->get()->each(function (Section $section) use ($items) {
+        $this->ownedOnlyTrashed(Section::class, $user)->with('test')->get()->each(function (Section $section) use ($items, $user) {
             $parentDeleted = (bool) $section->test?->trashed();
             $items->push($this->itemPayload(
                 'section',
@@ -63,10 +63,11 @@ class RecycleBinService
                 $section->name ?: 'Untitled section',
                 $parentDeleted ? 'Restore the parent test first' : 'Section',
                 $parentDeleted,
+                $user,
             ));
         });
 
-        $this->ownedOnlyTrashed(Module::class, $user)->with('section.test')->get()->each(function (Module $module) use ($items) {
+        $this->ownedOnlyTrashed(Module::class, $user)->with('section.test')->get()->each(function (Module $module) use ($items, $user) {
             $parentDeleted = (bool) ($module->section?->trashed() || $module->section?->test?->trashed());
             $items->push($this->itemPayload(
                 'module',
@@ -74,10 +75,11 @@ class RecycleBinService
                 $module->key ?: 'Untitled module',
                 $parentDeleted ? 'Restore the parent test first' : 'Module',
                 $parentDeleted,
+                $user,
             ));
         });
 
-        $this->ownedOnlyTrashed(Question::class, $user)->get()->each(function (Question $question) use ($items) {
+        $this->ownedOnlyTrashed(Question::class, $user)->get()->each(function (Question $question) use ($items, $user) {
             $hasDeletedParent = DB::table('module_questions')
                 ->join('modules', 'modules.id', '=', 'module_questions.module_id')
                 ->join('sections', 'sections.id', '=', 'modules.section_id')
@@ -95,6 +97,7 @@ class RecycleBinService
                 strip_tags((string) $question->stem) ?: 'Untitled question',
                 $hasDeletedParent ? 'Restore the parent test first' : 'Question bank item',
                 $hasDeletedParent,
+                $user,
             ));
         });
 
@@ -123,14 +126,14 @@ class RecycleBinService
      *
      * @return array{purged:int, skipped:int, message:string}
      */
-    public function permanentlyDeleteItem(string $type, int $id, User $user): array
+    public function permanentlyDeleteItem(string $type, int $id, User $user, bool $forceDetach = false): array
     {
-        return DB::transaction(function () use ($type, $id, $user) {
+        return DB::transaction(function () use ($type, $id, $user, $forceDetach) {
             $purged = match ($type) {
                 'test' => $this->permanentlyDeleteTest($this->ownedOnlyTrashed(Test::class, $user)->findOrFail($id)),
                 'section' => $this->permanentlyDeleteSection($this->ownedOnlyTrashed(Section::class, $user)->findOrFail($id)),
-                'module' => $this->permanentlyDeleteModule($this->ownedOnlyTrashed(Module::class, $user)->findOrFail($id)),
-                'question' => $this->permanentlyDeleteQuestion($this->ownedOnlyTrashed(Question::class, $user)->findOrFail($id)),
+                'module' => $this->permanentlyDeleteModule($this->ownedOnlyTrashed(Module::class, $user)->findOrFail($id), $forceDetach, $user),
+                'question' => $this->permanentlyDeleteQuestion($this->ownedOnlyTrashed(Question::class, $user)->findOrFail($id), $forceDetach, $user),
                 default => abort(404),
             };
 
@@ -151,7 +154,7 @@ class RecycleBinService
      * unrelated items from being cleared. Remaining items include the reason
      * in the response so the UI can explain why history was preserved.
      *
-     * @return array{purged:int, skipped:int, skipped_items:array<int, array{type:string,id:int,title:string,message:string,references:array<mixed>}>, message:string}
+     * @return array{purged:int, skipped:int, skipped_items:array<int, array{type:string,id:int,title:string,message:string,references:array<mixed>,can_force_unlink:bool}>, message:string}
      */
     public function permanentlyDeleteAll(User $user): array
     {
@@ -175,6 +178,7 @@ class RecycleBinService
                         'title' => (string) $item['title'],
                         'message' => $e->getMessage(),
                         'references' => $e->references,
+                        'can_force_unlink' => $this->canForceUnlinkReferences($e->references),
                     ];
                 } catch (ValidationException $e) {
                     $result['skipped']++;
@@ -184,6 +188,7 @@ class RecycleBinService
                         'title' => (string) $item['title'],
                         'message' => collect($e->errors())->flatten()->first() ?: $e->getMessage(),
                         'references' => [],
+                        'can_force_unlink' => false,
                     ];
                 }
             }
@@ -194,6 +199,418 @@ class RecycleBinService
             : sprintf('%d recycle-bin item(s) permanently deleted.', $result['purged']);
 
         return $result;
+    }
+
+    /**
+     * @param  array<int, array{can_unlink?:bool}>  $references
+     */
+    public function canForceUnlinkReferences(array $references): bool
+    {
+        return $references !== []
+            && collect($references)->every(fn (array $reference): bool => (bool) ($reference['can_unlink'] ?? false));
+    }
+
+    public function titleForTrashed(string $type, int $id): ?string
+    {
+        return match ($type) {
+            'test' => Test::withTrashed()->find($id)?->title,
+            'section' => Section::withTrashed()->find($id)?->name ?: null,
+            'module' => Module::withTrashed()->find($id)?->key ?: null,
+            'question' => ($stem = Question::withTrashed()->find($id)?->stem) ? strip_tags((string) $stem) : null,
+            default => null,
+        };
+    }
+
+    /**
+     * Compute structured permanent-delete blockers for a trashed authoring item.
+     *
+     * @return array<int, array{code:string, type:string, count:int, action:string, items:array<int, string>, resolvable:bool, can_unlink:bool, tab:?string}>
+     */
+    public function blockersFor(string $type, Model $model, ?User $user = null): array
+    {
+        return match ($type) {
+            'test' => $model instanceof Test ? $this->testBlockers($model) : [],
+            'section' => $model instanceof Section ? $this->sectionBlockers($model) : [],
+            'module' => $model instanceof Module ? $this->moduleBlockers($model, $user) : [],
+            'question' => $model instanceof Question ? $this->questionBlockers($model, $user) : [],
+            default => [],
+        };
+    }
+
+    /**
+     * @param  array<int, string>  $items
+     * @return array{code:string, type:string, count:int, action:string, items:array<int, string>, resolvable:bool, can_unlink:bool, tab:?string}
+     */
+    private function blocker(
+        string $code,
+        string $type,
+        int $count,
+        string $action,
+        array $items = [],
+        bool $resolvable = false,
+        bool $canUnlink = false,
+        ?string $tab = null,
+    ): array {
+        return [
+            'code' => $code,
+            'type' => $type,
+            'count' => $count,
+            'items' => $items,
+            'action' => $action,
+            'resolvable' => $resolvable,
+            'can_unlink' => $canUnlink,
+            'tab' => $tab,
+        ];
+    }
+
+    private function isProtectedTest(?Test $test): bool
+    {
+        return $test !== null && ($test->hasImmutableContent() || $test->status === 'archived');
+    }
+
+    private function isForeignSection(Section $section, ?User $user): bool
+    {
+        if ($user === null || $user->role === 'admin') {
+            return false;
+        }
+
+        $ownerId = $section->created_by ?? $section->test?->created_by;
+        if ((int) $ownerId !== (int) $user->id) {
+            return true;
+        }
+
+        return $section->test !== null && (int) $section->test->created_by !== (int) $user->id;
+    }
+
+    /**
+     * @return Collection<int, Test>
+     */
+    private function linkedTestsForModule(Module $module): Collection
+    {
+        return collect([$module->section])
+            ->merge($module->sections)
+            ->filter()
+            ->map(fn (Section $section): ?Test => $section->test)
+            ->filter()
+            ->unique('id')
+            ->values();
+    }
+
+    private function isForeignModule(Module $module, ?User $user): bool
+    {
+        if ($user === null || $user->role === 'admin') {
+            return false;
+        }
+
+        $ownerId = $module->created_by ?? $module->section->created_by ?? $module->section?->test?->created_by;
+        if ((int) $ownerId !== (int) $user->id) {
+            return true;
+        }
+
+        return collect([$module->section])
+            ->merge($module->sections)
+            ->filter()
+            ->contains(fn (Section $section): bool => $this->isForeignSection($section, $user));
+    }
+
+    /**
+     * @param  array<int, string>  $labels
+     * @return array<int, string>
+     */
+    private function capLabels(array $labels, int $limit = 5): array
+    {
+        $labels = array_values(array_filter(array_map('trim', $labels), fn (string $label) => $label !== ''));
+        if (count($labels) <= $limit) {
+            return $labels;
+        }
+
+        $shown = array_slice($labels, 0, $limit);
+        $shown[] = sprintf('+%d more', count($labels) - $limit);
+
+        return $shown;
+    }
+
+    /**
+     * @return array<int, array{code:string, type:string, count:int, action:string, items:array<int, string>, resolvable:bool, can_unlink:bool, tab:?string}>
+     */
+    private function testBlockers(Test $test): array
+    {
+        $blockers = [];
+
+        $attemptCount = DB::table('user_tests')->where('test_id', $test->id)->count();
+        if ($attemptCount > 0) {
+            $blockers[] = $this->blocker('student_history', 'Student attempts', $attemptCount, 'Keep this test to preserve score history.');
+        }
+
+        $offers = DB::table('commerce_offers')->where('test_id', $test->id)->get(['id']);
+        if ($offers->isNotEmpty()) {
+            $blockers[] = $this->blocker(
+                'commerce_offer',
+                'Store offers',
+                $offers->count(),
+                'Unlist the store offer instead; commerce tests must be retained.',
+                $this->capLabels($offers->map(fn ($offer) => sprintf('Offer #%d', $offer->id))->all()),
+            );
+        }
+
+        $activeAssignments = DB::table('assignments')
+            ->where('test_id', $test->id)
+            ->whereNull('deleted_at')
+            ->get(['id', 'title']);
+        if ($activeAssignments->isNotEmpty()) {
+            $blockers[] = $this->blocker(
+                'active_assignments',
+                'Active assignments',
+                $activeAssignments->count(),
+                'Remove these assignments in Classes before deleting this test.',
+                $this->capLabels($activeAssignments->map(
+                    fn ($assignment) => sprintf('#%d %s', $assignment->id, $assignment->title ?: 'Untitled assignment')
+                )->all()),
+                true,
+            );
+        }
+
+        $sectionIds = Section::withTrashed()->where('test_id', $test->id)->pluck('id');
+        $activeSections = Section::withTrashed()->whereIn('id', $sectionIds)->whereNull('deleted_at')->get(['id', 'name']);
+        if ($activeSections->isNotEmpty()) {
+            $blockers[] = $this->blocker(
+                'active_children',
+                'Active sections',
+                $activeSections->count(),
+                'Delete these active sections in the Sections tab first.',
+                $this->capLabels($activeSections->map(fn (Section $section) => $section->name ?: "Section #{$section->id}")->all()),
+                true,
+                false,
+                'sections',
+            );
+        }
+
+        $activeModules = Module::withTrashed()->whereIn('section_id', $sectionIds)->whereNull('deleted_at')->get(['id', 'key']);
+        if ($activeModules->isNotEmpty()) {
+            $blockers[] = $this->blocker(
+                'active_children',
+                'Active modules',
+                $activeModules->count(),
+                'Delete these active modules in the Modules tab first.',
+                $this->capLabels($activeModules->map(fn (Module $module) => $module->key ?: "Module #{$module->id}")->all()),
+                true,
+                false,
+                'modules',
+            );
+        }
+
+        return $blockers;
+    }
+
+    /**
+     * @return array<int, array{code:string, type:string, count:int, action:string, items:array<int, string>, resolvable:bool, can_unlink:bool, tab:?string}>
+     */
+    private function sectionBlockers(Section $section): array
+    {
+        $blockers = [];
+
+        $attemptCount = DB::table('user_tests')->where('test_id', $section->test_id)->count();
+        if ($attemptCount > 0) {
+            $blockers[] = $this->blocker('student_history', 'Student attempts', $attemptCount, 'Keep this section to preserve score history.');
+        }
+
+        $activeModules = Module::withTrashed()->where('section_id', $section->id)->whereNull('deleted_at')->get(['id', 'key']);
+        if ($activeModules->isNotEmpty()) {
+            $blockers[] = $this->blocker(
+                'active_children',
+                'Active modules',
+                $activeModules->count(),
+                'Delete these active modules in the Modules tab first.',
+                $this->capLabels($activeModules->map(fn (Module $module) => $module->key ?: "Module #{$module->id}")->all()),
+                true,
+                false,
+                'modules',
+            );
+        }
+
+        return $blockers;
+    }
+
+    /**
+     * @return Collection<int, Section>
+     */
+    private function activeSectionsForModule(Module $module): Collection
+    {
+        $pivotSectionIds = DB::table('section_modules')
+            ->join('sections', 'sections.id', '=', 'section_modules.section_id')
+            ->where('section_modules.module_id', $module->id)
+            ->whereNull('sections.deleted_at')
+            ->pluck('sections.id');
+
+        $ids = $pivotSectionIds
+            ->when($module->section_id !== null, fn (Collection $col) => $col->push((int) $module->section_id))
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values();
+
+        if ($ids->isEmpty()) {
+            return collect();
+        }
+
+        return Section::query()
+            ->with('test')
+            ->whereIn('id', $ids)
+            ->whereNull('deleted_at')
+            ->get();
+    }
+
+    /**
+     * @return array<int, array{code:string, type:string, count:int, action:string, items:array<int, string>, resolvable:bool, can_unlink:bool, tab:?string}>
+     */
+    private function moduleBlockers(Module $module, ?User $user = null): array
+    {
+        $blockers = [];
+        $activeSections = $this->activeSectionsForModule($module);
+        $answerCount = DB::table('user_test_answers')->where('module_id', $module->id)->count();
+        $submissionCount = DB::table('user_test_module_submissions')->where('module_id', $module->id)->count();
+        $hasProtectedTest = $activeSections->contains(fn (Section $section): bool => $this->isProtectedTest($section->test));
+        $hasForeignOwner = $activeSections->contains(fn (Section $section): bool => $this->isForeignSection($section, $user));
+
+        if ($activeSections->isNotEmpty()) {
+            $canUnlink = ! $hasProtectedTest && ! $hasForeignOwner && $answerCount === 0 && $submissionCount === 0;
+            $labels = $activeSections->map(function (Section $section) use ($user): string {
+                if ($this->isForeignSection($section, $user)) {
+                    return "Another teacher's section";
+                }
+
+                $name = $section->name ?: "Section #{$section->id}";
+                $testTitle = $section->test?->title;
+
+                return $testTitle ? sprintf('%s (%s)', $name, $testTitle) : $name;
+            })->all();
+
+            $action = match (true) {
+                $canUnlink => 'Click "Unlink & delete" to detach this deleted module and remove it permanently. Active sections will not be affected.',
+                $hasProtectedTest => 'A published, immutable, or archived test still links to this module, so it must be retained.',
+                $hasForeignOwner => 'Another teacher still uses this module, so you cannot unlink it.',
+                default => 'Student history still references this module, so it must be retained.',
+            };
+
+            $blockers[] = $this->blocker(
+                'active_section_link',
+                'Active sections',
+                $activeSections->count(),
+                $action,
+                $this->capLabels($labels),
+                $canUnlink,
+                $canUnlink,
+                'sections',
+            );
+        }
+
+        if ($answerCount > 0) {
+            $blockers[] = $this->blocker('student_history', 'Student answers', $answerCount, 'Keep this module to preserve submitted answers.');
+        }
+
+        if ($submissionCount > 0) {
+            $blockers[] = $this->blocker('student_history', 'Module submissions', $submissionCount, 'Keep this module to preserve submission history.');
+        }
+
+        return $blockers;
+    }
+
+    /**
+     * @return Collection<int, Module>
+     */
+    private function activeModulesForQuestion(Question $question): Collection
+    {
+        $ids = DB::table('module_questions')
+            ->join('modules', 'modules.id', '=', 'module_questions.module_id')
+            ->where('module_questions.question_id', $question->id)
+            ->whereNull('modules.deleted_at')
+            ->pluck('modules.id')
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values();
+
+        if ($ids->isEmpty()) {
+            return collect();
+        }
+
+        return Module::query()
+            ->with(['section.test', 'sections.test'])
+            ->whereIn('id', $ids)
+            ->whereNull('deleted_at')
+            ->get();
+    }
+
+    /**
+     * @return array<int, array{code:string, type:string, count:int, action:string, items:array<int, string>, resolvable:bool, can_unlink:bool, tab:?string}>
+     */
+    private function questionBlockers(Question $question, ?User $user = null): array
+    {
+        $blockers = [];
+        $activeModules = $this->activeModulesForQuestion($question);
+        $answerCount = DB::table('user_test_answers')->where('question_id', $question->id)->count();
+        $hasProtectedTest = $activeModules->contains(
+            fn (Module $module): bool => $this->linkedTestsForModule($module)->contains(
+                fn (Test $test): bool => $this->isProtectedTest($test)
+            )
+        );
+        $hasForeignOwner = $activeModules->contains(fn (Module $module): bool => $this->isForeignModule($module, $user));
+
+        if ($activeModules->isNotEmpty()) {
+            $canUnlink = ! $hasProtectedTest && ! $hasForeignOwner && $answerCount === 0;
+            $labels = $activeModules->map(function (Module $module) use ($user): string {
+                if ($this->isForeignModule($module, $user)) {
+                    return "Another teacher's module";
+                }
+
+                $key = $module->key ?: "Module #{$module->id}";
+                $testTitle = $module->section->test->title ?? $this->linkedTestsForModule($module)->first()?->title;
+
+                return $testTitle ? sprintf('%s (%s)', $key, $testTitle) : $key;
+            })->all();
+
+            $action = match (true) {
+                $canUnlink => 'Click "Unlink & delete" to detach this deleted question from active draft module(s) and remove it permanently.',
+                $hasProtectedTest => 'A published, immutable, or archived test still uses this question, so it must be retained.',
+                $hasForeignOwner => 'Another teacher still uses this question, so you cannot unlink it.',
+                default => 'Student answers still reference this question, so it must be retained.',
+            };
+
+            $blockers[] = $this->blocker(
+                'active_module_link',
+                'Active modules',
+                $activeModules->count(),
+                $action,
+                $this->capLabels($labels),
+                $canUnlink,
+                $canUnlink,
+                'modules',
+            );
+        }
+
+        if ($answerCount > 0) {
+            $blockers[] = $this->blocker('student_history', 'Student answers', $answerCount, 'Keep this question to preserve submitted answers.');
+        }
+
+        return $blockers;
+    }
+
+    /**
+     * @param  array<int, array{resolvable?:bool, can_unlink?:bool}>  $blockers
+     */
+    private function deleteStatusFor(array $blockers): string
+    {
+        if ($blockers === []) {
+            return 'ready';
+        }
+        if ($this->canForceUnlinkReferences($blockers)) {
+            return 'unlink_required';
+        }
+        foreach ($blockers as $blocker) {
+            if (! ($blocker['resolvable'] ?? false)) {
+                return 'protected';
+            }
+        }
+
+        return 'action_required';
     }
 
     /**
@@ -215,10 +632,11 @@ class RecycleBinService
     }
 
     /** @return array<string, mixed> */
-    private function itemPayload(string $type, Model $model, string $title, string $subtitle, bool $parentDeleted = false): array
+    private function itemPayload(string $type, Model $model, string $title, string $subtitle, bool $parentDeleted = false, ?User $user = null): array
     {
         $deletedAt = Carbon::parse($model->getAttribute('deleted_at'));
         $expiresAt = $deletedAt->copy()->addDays((int) config('recycle_bin.retention_days', 7));
+        $blockers = $this->blockersFor($type, $model, $user);
 
         return [
             'type' => $type,
@@ -229,6 +647,10 @@ class RecycleBinService
             'expires_at' => $expiresAt->toIso8601String(),
             'days_left' => max(0, (int) ceil(now()->diffInSeconds($expiresAt, false) / 86400)),
             'parent_deleted' => $parentDeleted,
+            'blockers' => $blockers,
+            'can_delete' => $blockers === [],
+            'can_force_unlink' => $this->canForceUnlinkReferences($blockers),
+            'delete_status' => $this->deleteStatusFor($blockers),
         ];
     }
 
@@ -351,7 +773,7 @@ class RecycleBinService
     }
 
     /**
-     * @param  array<int, array{type:string, count:int, action:string, items?:array<int, string>}>  $references
+     * @param  array<int, array{code?:string, type:string, count:int, action:string, items?:array<int, string>, resolvable?:bool, can_unlink?:bool, tab?:?string}>  $references
      */
     private function blocked(string $message, array $references): never
     {
@@ -360,50 +782,19 @@ class RecycleBinService
 
     private function permanentlyDeleteTest(Test $test): int
     {
-        $attemptCount = DB::table('user_tests')->where('test_id', $test->id)->count();
-        if ($attemptCount > 0) {
-            $this->blocked('Student attempts still reference this test.', [[
-                'type' => 'Student attempts',
-                'count' => $attemptCount,
-                'action' => 'Keep this test to preserve score history.',
-            ]]);
-        }
-
-        $activeAssignments = DB::table('assignments')
-            ->where('test_id', $test->id)
-            ->whereNull('deleted_at')
-            ->get(['id', 'title']);
-        if ($activeAssignments->isNotEmpty()) {
-            $this->blocked('Active assignments still reference this test.', [[
-                'type' => 'Active assignments',
-                'count' => $activeAssignments->count(),
-                'action' => 'Remove the assignments before deleting this test.',
-                'items' => $activeAssignments->map(fn ($assignment) => sprintf('#%d %s', $assignment->id, $assignment->title ?: 'Untitled assignment'))->values()->all(),
-            ]]);
+        $blockers = $this->testBlockers($test);
+        if ($blockers !== []) {
+            $codes = array_column($blockers, 'code');
+            $message = match (true) {
+                in_array('student_history', $codes, true) => 'Student attempts still reference this test.',
+                in_array('commerce_offer', $codes, true) => 'Store offers still reference this test.',
+                in_array('active_assignments', $codes, true) => 'Active assignments still reference this test.',
+                default => 'Active test content still exists.',
+            };
+            $this->blocked($message, $blockers);
         }
 
         $sectionIds = Section::withTrashed()->where('test_id', $test->id)->pluck('id');
-        $activeSectionCount = Section::withTrashed()->whereIn('id', $sectionIds)->whereNull('deleted_at')->count();
-        $activeModuleCount = Module::withTrashed()->whereIn('section_id', $sectionIds)->whereNull('deleted_at')->count();
-        if ($activeSectionCount > 0 || $activeModuleCount > 0) {
-            $references = [];
-            if ($activeSectionCount > 0) {
-                $references[] = [
-                    'type' => 'Active sections',
-                    'count' => $activeSectionCount,
-                    'action' => 'Move the active sections to the recycle bin first.',
-                ];
-            }
-            if ($activeModuleCount > 0) {
-                $references[] = [
-                    'type' => 'Active modules',
-                    'count' => $activeModuleCount,
-                    'action' => 'Move the active modules to the recycle bin first.',
-                ];
-            }
-            $this->blocked('Active test content still exists.', $references);
-        }
-
         $purged = 0;
         $moduleIds = Module::withTrashed()->whereIn('section_id', $sectionIds)->pluck('id');
         foreach (Module::withTrashed()->whereIn('id', $moduleIds)->get() as $module) {
@@ -419,25 +810,16 @@ class RecycleBinService
 
     private function permanentlyDeleteSection(Section $section): int
     {
-        $attemptCount = DB::table('user_tests')->where('test_id', $section->test_id)->count();
-        if ($attemptCount > 0) {
-            $this->blocked('Student attempts still reference this test.', [[
-                'type' => 'Student attempts',
-                'count' => $attemptCount,
-                'action' => 'Keep this section to preserve score history.',
-            ]]);
+        $blockers = $this->sectionBlockers($section);
+        if ($blockers !== []) {
+            $codes = array_column($blockers, 'code');
+            $message = in_array('student_history', $codes, true)
+                ? 'Student attempts still reference this test.'
+                : 'Active modules still use this section.';
+            $this->blocked($message, $blockers);
         }
 
         $modules = Module::withTrashed()->where('section_id', $section->id)->get();
-        $activeModuleCount = $modules->filter(fn (Module $module) => ! $module->trashed())->count();
-        if ($activeModuleCount > 0) {
-            $this->blocked('Active modules still use this section.', [[
-                'type' => 'Active modules',
-                'count' => $activeModuleCount,
-                'action' => 'Move the active modules to the recycle bin first.',
-            ]]);
-        }
-
         $purged = 0;
         foreach ($modules as $module) {
             $purged += $this->permanentlyDeleteModule($module);
@@ -448,44 +830,23 @@ class RecycleBinService
         return $purged;
     }
 
-    private function permanentlyDeleteModule(Module $module): int
+    private function permanentlyDeleteModule(Module $module, bool $forceDetach = false, ?User $user = null): int
     {
-        $activeSectionCount = ($module->section_id && Section::whereKey($module->section_id)->whereNull('deleted_at')->exists()) ? 1 : 0;
-        $activeSectionCount += DB::table('section_modules')
-            ->join('sections', 'sections.id', '=', 'section_modules.section_id')
-            ->where('section_modules.module_id', $module->id)
-            ->whereNull('sections.deleted_at')
-            ->count();
-        if ($activeSectionCount > 0) {
-            $this->blocked('An active section still uses this module.', [[
-                'type' => 'Active sections',
-                'count' => $activeSectionCount,
-                'action' => 'Remove this module from active sections first.',
-            ]]);
-        }
-
-        $answerCount = DB::table('user_test_answers')->where('module_id', $module->id)->count();
-        $submissionCount = DB::table('user_test_module_submissions')->where('module_id', $module->id)->count();
-        if ($answerCount > 0 || $submissionCount > 0) {
-            $references = [];
-            if ($answerCount > 0) {
-                $references[] = [
-                    'type' => 'Student answers',
-                    'count' => $answerCount,
-                    'action' => 'Keep this module to preserve submitted answers.',
-                ];
+        $blockers = $this->moduleBlockers($module, $user);
+        if ($blockers !== []) {
+            if ($forceDetach && $this->canForceUnlinkReferences($blockers)) {
+                DB::table('section_modules')->where('module_id', $module->id)->delete();
+            } else {
+                $codes = array_column($blockers, 'code');
+                $message = in_array('active_section_link', $codes, true)
+                    ? 'An active section still uses this module.'
+                    : 'Student history still references this module.';
+                $this->blocked($message, $blockers);
             }
-            if ($submissionCount > 0) {
-                $references[] = [
-                    'type' => 'Module submissions',
-                    'count' => $submissionCount,
-                    'action' => 'Keep this module to preserve submission history.',
-                ];
-            }
-            $this->blocked('Student history still references this module.', $references);
         }
 
         $questionIds = DB::table('module_questions')->where('module_id', $module->id)->pluck('question_id');
+        DB::table('module_questions')->where('module_id', $module->id)->delete();
         $purged = (int) $module->forceDelete();
 
         foreach ($questionIds as $questionId) {
@@ -504,28 +865,19 @@ class RecycleBinService
         return $purged;
     }
 
-    private function permanentlyDeleteQuestion(Question $question): int
+    private function permanentlyDeleteQuestion(Question $question, bool $forceDetach = false, ?User $user = null): int
     {
-        $activeModuleCount = DB::table('module_questions')
-            ->join('modules', 'modules.id', '=', 'module_questions.module_id')
-            ->where('module_questions.question_id', $question->id)
-            ->whereNull('modules.deleted_at')
-            ->count();
-        if ($activeModuleCount > 0) {
-            $this->blocked('An active module still uses this question.', [[
-                'type' => 'Active modules',
-                'count' => $activeModuleCount,
-                'action' => 'Remove the question from active modules first.',
-            ]]);
-        }
-
-        $answerCount = DB::table('user_test_answers')->where('question_id', $question->id)->count();
-        if ($answerCount > 0) {
-            $this->blocked('Student history still references this question.', [[
-                'type' => 'Student answers',
-                'count' => $answerCount,
-                'action' => 'Keep this question to preserve submitted answers.',
-            ]]);
+        $blockers = $this->questionBlockers($question, $user);
+        if ($blockers !== []) {
+            if ($forceDetach && $this->canForceUnlinkReferences($blockers)) {
+                DB::table('module_questions')->where('question_id', $question->id)->delete();
+            } else {
+                $codes = array_column($blockers, 'code');
+                $message = in_array('active_module_link', $codes, true)
+                    ? 'An active module still uses this question.'
+                    : 'Student history still references this question.';
+                $this->blocked($message, $blockers);
+            }
         }
 
         return (int) $question->forceDelete();
@@ -584,6 +936,7 @@ class RecycleBinService
 
                         if ($modelClass === Test::class) {
                             if (DB::table('user_tests')->where('test_id', $model->id)->exists()
+                                || DB::table('commerce_offers')->where('test_id', $model->id)->exists()
                                 || DB::table('assignments')->where('test_id', $model->id)->whereNull('deleted_at')->exists()) {
                                 $skipped++;
 

@@ -7,6 +7,7 @@ use App\Models\CommerceOrder;
 use App\Models\CommercePlan;
 use App\Models\CommerceRelease;
 use App\Models\Module;
+use App\Models\Question;
 use App\Models\Test;
 use App\Models\User;
 use App\Services\CommerceService;
@@ -362,6 +363,13 @@ class CommerceController extends Controller
         } elseif ($section === 'offers' || $section === 'releases') {
             $data['offers'] = CommerceOffer::with('test.family.currentPublishedTest')->get();
             if ($section === 'offers') {
+                $offerTestIds = $data['offers']
+                    ->map(fn (CommerceOffer $offer): int => (int) ($offer->currentTest()->id ?? $offer->test_id))
+                    ->filter()
+                    ->unique()
+                    ->values()
+                    ->all();
+                $data['offerCoverage'] = $this->offerCoverageByTestId($offerTestIds);
                 $data['tests'] = Test::query()
                     ->leftJoin('test_families', 'test_families.id', '=', 'tests.test_family_id')
                     ->where('tests.status', 'active')
@@ -409,6 +417,66 @@ class CommerceController extends Controller
         }
 
         return view('commerce.admin', $data);
+    }
+
+    /**
+     * @param  list<int>  $testIds
+     * @return array<int, array{total: int, explanations: int, mcq_total: int, rationales: int}>
+     */
+    private function offerCoverageByTestId(array $testIds): array
+    {
+        if ($testIds === []) {
+            return [];
+        }
+
+        $rows = DB::table('sections as s')
+            ->leftJoin('section_modules as sm', 'sm.section_id', '=', 's.id')
+            ->join('modules as m', function ($join): void {
+                $join->on('m.section_id', '=', 's.id')
+                    ->orOn('m.id', '=', 'sm.module_id');
+            })
+            ->join('module_questions as mq', 'mq.module_id', '=', 'm.id')
+            ->join('questions as q', 'q.id', '=', 'mq.question_id')
+            ->leftJoin('question_explanations as qe', 'qe.question_id', '=', 'q.id')
+            ->whereIn('s.test_id', $testIds)
+            ->whereNull('s.deleted_at')
+            ->whereNull('m.deleted_at')
+            ->whereNull('q.deleted_at')
+            ->distinct()
+            ->get([
+                's.test_id',
+                'q.id as question_id',
+                'q.question_type',
+                'qe.explanation',
+                'qe.rationale_a',
+                'qe.rationale_b',
+                'qe.rationale_c',
+                'qe.rationale_d',
+            ]);
+
+        $filled = static fn (?string $v): bool => trim(strip_tags((string) $v)) !== '';
+        $coverage = [];
+        foreach ($rows as $row) {
+            $testId = (int) $row->test_id;
+            $coverage[$testId] ??= ['total' => 0, 'explanations' => 0, 'mcq_total' => 0, 'rationales' => 0];
+            $coverage[$testId]['total']++;
+            if ($filled($row->explanation)) {
+                $coverage[$testId]['explanations']++;
+            }
+            if ($row->question_type === Question::TYPE_MCQ) {
+                $coverage[$testId]['mcq_total']++;
+                if (
+                    $filled($row->rationale_a)
+                    && $filled($row->rationale_b)
+                    && $filled($row->rationale_c)
+                    && $filled($row->rationale_d)
+                ) {
+                    $coverage[$testId]['rationales']++;
+                }
+            }
+        }
+
+        return $coverage;
     }
 
     /** @return array<string, int> */

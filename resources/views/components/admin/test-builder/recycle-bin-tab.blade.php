@@ -22,10 +22,23 @@
         </div>
 
         <div id="recycleBinBlockers" class="recycle-bin-blockers hidden" role="status" aria-live="polite">
-            <x-ui.icon name="alert-triangle" class="h-5 w-5 shrink-0" />
-            <div>
-                <strong>Some items were kept</strong>
-                <p id="recycleBinBlockerDetails"></p>
+            <x-ui.icon name="exclamation-triangle-fill" class="h-5 w-5 shrink-0 mt-0.5" />
+            <div class="recycle-bin-blockers-body">
+                <div class="recycle-bin-blockers-head">
+                    <strong>Some items were kept</strong>
+                    <button type="button" id="recycleBinDismissBlockers" class="recycle-bin-blockers-dismiss"
+                        aria-label="Dismiss kept items notice" title="Dismiss">
+                        <x-ui.icon name="x-lg" class="h-3.5 w-3.5" />
+                    </button>
+                </div>
+                <ul id="recycleBinBlockerList" class="recycle-bin-blocker-list"></ul>
+                <div id="recycleBinBlockerActions" class="recycle-bin-blocker-actions hidden">
+                    <button type="button" id="recycleBinForceUnlinkAllBtn" class="recycle-bin-unlink-all-btn">
+                        <x-ui.icon name="trash" class="h-3.5 w-3.5" />
+                        <span>Unlink &amp; delete</span>
+                    </button>
+                    <small>Detaches deleted items from active draft sections/modules only. Active content stays intact.</small>
+                </div>
             </div>
         </div>
 

@@ -1,66 +1,113 @@
-<x-layouts.student :user="auth()->user()" title="Teacher applications" header-type="none">
-    @push('styles')
-        @vite(['resources/css/classroom-workspace.css', 'resources/css/student/analytics.css'])
-    @endpush
+@php
+    $tabs = [
+        'pending' => 'Pending',
+        'rejected' => 'Rejected',
+        'all' => 'All',
+    ];
+    $emptyMessage = match ($status) {
+        'pending' => 'No pending teacher applications.',
+        'rejected' => 'No rejected teacher applications.',
+        default => 'No pending or rejected applications.',
+    };
+@endphp
+<x-layouts.student :user="auth()->user()" title="Teacher applications">
     <div class="app-shell app-shell--no-list">
-        <x-shell.icon-rail :logo-href="route('admin.teacher-applications.index')" :avatar-label="auth()->user()->initials"
-            :items="\App\Support\NavRail::admin('applications')" />
+        <x-shell.icon-rail :logo-href="\App\Support\NavRail::logoHrefForUser(auth()->user())" :avatar-label="auth()->user()->initials"
+            :items="\App\Support\NavRail::forUser(auth()->user(), 'applications')" />
 
-        <div class="shell-content">
-        <x-ui.flash />
-        <div class="binder-panel">
-            <div class="ledger-header">
-                <div class="dh-left">
-                    <h2>Teacher applications</h2>
-                    <div class="dh-desc">Approve verified educators before they can create classes or content.</div>
-                </div>
-            </div>
+        <main class="shell-content">
+            <div class="teacher-apps-shell flex flex-col gap-5">
+                <x-ui.flash />
 
-            <div class="overflow-x-auto">
-                <table>
-                    <thead><tr><th>Applicant</th><th>Status</th><th>Joined</th><th>Decision</th></tr></thead>
-                    <tbody>
-                    @forelse($applications as $teacher)
-                        <tr>
-                            <td class="name-cell">
-                                <div class="n">{{ $teacher->name }}</div>
-                                <div class="m">{{ $teacher->email }}</div>
-                            </td>
-                            <td>
+                <header class="page-header">
+                    <h1>Teacher applications</h1>
+                    <p>Approve verified educators before they can create classes or content.</p>
+                </header>
+
+                <x-admin.health-strip />
+
+                <nav class="filter-tabs" aria-label="Application status">
+                    @foreach ($tabs as $key => $label)
+                        <a href="{{ route('admin.teacher-applications.index', ['status' => $key]) }}"
+                            class="filter-tab {{ $status === $key ? 'is-active' : '' }}"
+                            @if ($status === $key) aria-current="page" @endif>
+                            <span>{{ $label }}</span>
+                            <span class="filter-tab__count">{{ number_format($counts[$key]) }}</span>
+                        </a>
+                    @endforeach
+                </nav>
+
+                <p class="teacher-apps-scroll-cue md:hidden">Scroll horizontally to view all columns and actions.</p>
+
+                <div class="ui-card teacher-apps-table-wrap border" tabindex="0" role="region" aria-label="Teacher applications">
+                    <table class="teacher-apps-table">
+                        <thead>
+                            <tr>
+                                <th scope="col">Applicant</th>
+                                <th scope="col">Status</th>
+                                <th scope="col">Joined</th>
+                                <th scope="col" class="w-88">Decision</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @forelse ($applications as $teacher)
                                 @php
-                                    $pillVariant = match ($teacher->teacher_approval_status) {
-                                        'approved' => 'ok',
-                                        'rejected' => 'danger',
-                                        default => 'pending',
-                                    };
+                                    $isOpenReject = (int) old('rejected_teacher_id') === $teacher->id;
+                                    $hasRowError = $isOpenReject && $errors->has('reason');
                                 @endphp
-                                <span class="status-pill {{ $pillVariant }}"><span class="d"></span>{{ ucfirst($teacher->teacher_approval_status) }}</span>
-                            </td>
-                            <td>{{ $teacher->created_at->format('M j, Y') }}</td>
-                            <td>
-                                <form method="POST" action="{{ route('admin.teacher-applications.decide', $teacher) }}"
-                                    class="flex flex-col gap-2 items-end">
-                                    @csrf
-                                    <label class="form-field-label w-full">Decision note <span class="text-faint text-2xs">(required for rejection)</span>
-                                        <input name="reason" placeholder="Add a concise reason" class="settings-input w-full mt-4">
-                                    </label>
-                                    <div class="flex gap-2">
-                                        <button type="submit" name="decision" value="rejected" class="btn-sm-ghost">Reject</button>
-                                        <button type="submit" name="decision" value="approved" class="btn-sm-primary">Approve</button>
-                                    </div>
-                                </form>
-                            </td>
-                        </tr>
-                    @empty
-                        <tr><td colspan="4" class="empty-row">No pending or rejected applications.</td></tr>
-                    @endforelse
-                    </tbody>
-                </table>
+                                <tr>
+                                    <td class="min-w-56">
+                                        <div class="teacher-apps-applicant__name">{{ $teacher->name }}</div>
+                                        <div class="teacher-apps-applicant__email">{{ $teacher->email }}</div>
+                                        @if ($teacher->teacher_approval_status === 'rejected' && $teacher->teacher_rejection_reason)
+                                            <p class="teacher-apps-reason">
+                                                <strong>Rejection reason:</strong> {{ $teacher->teacher_rejection_reason }}
+                                            </p>
+                                        @endif
+                                    </td>
+                                    <td>
+                                        <x-ui.status-badge :status="$teacher->teacher_approval_status === 'rejected' ? 'danger' : 'warning'">
+                                            {{ ucfirst($teacher->teacher_approval_status) }}
+                                        </x-ui.status-badge>
+                                    </td>
+                                    <td class="teacher-apps-date">{{ $teacher->created_at->format('M j, Y') }}</td>
+                                    <td>
+                                        <form method="POST" action="{{ route('admin.teacher-applications.decide', $teacher) }}"
+                                            class="flex flex-wrap items-start gap-2">
+                                            @csrf
+                                            <input type="hidden" name="rejected_teacher_id" value="{{ $teacher->id }}">
+                                            <x-ui.button type="submit" name="decision" value="approved" formnovalidate
+                                                variant="secondary" size="sm">Approve</x-ui.button>
+
+                                            <details class="teacher-apps-reject" @if ($isOpenReject) open @endif>
+                                                <summary class="teacher-apps-reject__trigger">Reject&hellip;</summary>
+                                                <div class="teacher-apps-reject__form">
+                                                    <label for="reject-reason-{{ $teacher->id }}">Rejection reason</label>
+                                                    <textarea id="reject-reason-{{ $teacher->id }}" name="reason" rows="2" required maxlength="2000"
+                                                        placeholder="Explain why the request cannot be approved"
+                                                        @if ($hasRowError) aria-invalid="true" aria-describedby="reject-error-{{ $teacher->id }}" @endif>{{ $isOpenReject ? old('reason') : ($teacher->teacher_rejection_reason ?? '') }}</textarea>
+                                                    @if ($hasRowError)
+                                                        <p id="reject-error-{{ $teacher->id }}" class="teacher-apps-field-error" role="alert">{{ $errors->first('reason') }}</p>
+                                                    @endif
+                                                    <div class="flex justify-end">
+                                                        <x-ui.button type="submit" name="decision" value="rejected" variant="danger" size="sm">Confirm reject</x-ui.button>
+                                                    </div>
+                                                </div>
+                                            </details>
+                                        </form>
+                                    </td>
+                                </tr>
+                            @empty
+                                <tr>
+                                    <td colspan="4" class="teacher-apps-empty">{{ $emptyMessage }}</td>
+                                </tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+
+                {{ $applications->links() }}
             </div>
-            @if ($applications->hasPages())
-                <div class="mt-12">{{ $applications->links() }}</div>
-            @endif
-        </div>
-        </div>
+        </main>
     </div>
 </x-layouts.student>

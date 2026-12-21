@@ -36,7 +36,7 @@
                     'text-slate-655 hover:bg-slate-50'"
                 class="w-full text-left px-3 py-2 rounded-lg text-sm transition-colors flex items-center gap-2 cursor-pointer border-0">
                 <x-ui.icon name="file-earmark-code" class="w-4 h-4" />
-                <span>Cấu trúc File (JSON/ZIP/CSV)</span>
+                <span>Cấu trúc File (JSON / ZIP)</span>
             </button>
             <button type="button" @click="activeTab = 'prompt'"
                 :class="activeTab === 'prompt' ? 'bg-[var(--color-brand-soft)] text-brand font-bold' :
@@ -54,7 +54,7 @@
             <div x-show="activeTab === 'overview'" class="space-y-4">
                 <h4
                     class="text-base font-extrabold text-slate-800 border-b pb-1.5 flex items-center gap-2 m-0 font-sans">
-                    <x-ui.icon name="list-ol" class="w-4 h-4 text-brand" /> Quy trình Import câu hỏi (3 bước)
+                    <x-ui.icon name="list-ol" class="w-4 h-4 text-brand" /> Quy trình Import câu hỏi (2 bước)
                 </h4>
 
                 <div class="space-y-4 mt-2">
@@ -62,37 +62,25 @@
                         <span
                             class="flex items-center justify-center w-6 h-6 rounded-full bg-[var(--color-brand-soft)] text-brand font-bold shrink-0 text-sm">1</span>
                         <div>
-                            <strong class="text-slate-800 font-bold block">Chọn vị trí đích</strong>
-                            <p class="text-sm text-slate-600 mt-1">Chọn đúng Module bài thi cần import (ví dụ: R&W
-                                Module 1, Math Module 2). Nhập vị trí bắt đầu chèn câu hỏi. Hệ thống sẽ tự động dịch
-                                chuyển các câu hỏi đứng sau vị trí này xuống dưới.</p>
+                            <strong class="text-slate-800 font-bold block">Chọn phạm vi đích &amp; chế độ Import</strong>
+                            <p class="text-sm text-slate-600 mt-1">Mặc định hệ thống chọn <strong>Whole Test</strong> và
+                                chế độ <strong>Upsert</strong> (cập nhật câu đã khớp và thêm câu mới). Bạn có thể chuyển
+                                sang <strong>Single Module</strong> hoặc chế độ Insert / Replace khi cần.</p>
                         </div>
                     </div>
                     <div class="flex gap-3">
                         <span
                             class="flex items-center justify-center w-6 h-6 rounded-full bg-[var(--color-brand-soft)] text-brand font-bold shrink-0 text-sm">2</span>
                         <div>
-                            <strong class="text-slate-800 font-bold block">Chọn phương thức tải dữ liệu</strong>
+                            <strong class="text-slate-800 font-bold block">Tải file (tự nhận diện) &amp; kiểm tra trước khi lưu</strong>
                             <ul class="list-disc pl-5 text-sm text-slate-600 space-y-1.5 mt-1">
-                                <li><strong>JSON (Paste hoặc File)</strong>: Phù hợp nhất khi có dữ liệu thô đã chuyển
-                                    đổi bằng AI. Dán trực tiếp hoặc tải file <code>.json</code>.</li>
-                                <li><strong>CSV</strong>: Phù hợp khi soạn bằng Excel. Tải file mẫu <code>.csv</code> để
-                                    nhập đúng tên cột.</li>
-                                <li><strong>ZIP (Bao gồm ảnh)</strong>: Bắt buộc dùng khi câu hỏi có đồ thị hoặc hình
-                                    vẽ. Đóng gói file JSON/CSV kèm thư mục hình ảnh.</li>
+                                <li><strong>JSON (Dán hoặc tải file)</strong>: Dán trực tiếp vào trình soạn thảo hoặc
+                                    chọn file <code>.json</code> để tự điền dữ liệu.</li>
+                                <li><strong>ZIP (Bao gồm ảnh)</strong>: Dùng khi câu hỏi có đồ thị hoặc hình vẽ. Đóng gói
+                                    file <code>questions.json</code> kèm thư mục hình ảnh — hệ thống tự nhận diện khi tải lên.</li>
                             </ul>
-                        </div>
-                    </div>
-                    <div class="flex gap-3">
-                        <span
-                            class="flex items-center justify-center w-6 h-6 rounded-full bg-[var(--color-brand-soft)] text-brand font-bold shrink-0 text-sm">3</span>
-                        <div>
-                            <strong class="text-slate-800 font-bold block">Xem trước (Preview) &amp; Lưu kết
-                                quả</strong>
-                            <p class="text-sm text-slate-600 mt-1">Nhấp nút <strong>Preview</strong> để chạy trình kiểm
-                                định (Validator). Các lỗi như sai tên domain, thiếu câu trả lời đúng, thiếu passage (đối
-                                với R&W)... sẽ hiển thị dạng danh sách lỗi màu đỏ để giáo viên kịp thời chỉnh sửa trước
-                                khi chính thức lưu vào hệ thống.</p>
+                            <p class="text-sm text-slate-600 mt-2">Nhấp <strong>Preview</strong> để chạy trình kiểm
+                                định (Validator) trước khi bấm <strong>Import Questions</strong>.</p>
                         </div>
                     </div>
                 </div>
@@ -126,7 +114,7 @@
                             </li>
                             <li>
                                 <strong>Chỉ file JSON mới nhân đôi dấu <code>\</code></strong> — đó là quy tắc của định
-                                dạng JSON, không phải của hệ thống. Ô soạn thảo này và file CSV gõ y hệt quy tắc 2.
+                                dạng JSON, không phải của hệ thống. Ô soạn thảo này gõ y hệt quy tắc 2.
                             </li>
                         </ol>
                         <div
@@ -135,7 +123,7 @@
                                 <thead class="text-slate-500">
                                     <tr>
                                         <th class="pr-3 pb-1 font-semibold">Muốn hiện</th>
-                                        <th class="pr-3 pb-1 font-semibold">Gõ ở đây / CSV</th>
+                                        <th class="pr-3 pb-1 font-semibold">Gõ trong trình soạn thảo</th>
                                         <th class="pb-1 font-semibold">Trong file JSON</th>
                                     </tr>
                                 </thead>
@@ -250,8 +238,7 @@
                                 <x-ui.icon name="file-earmark-zip" class="w-4 h-4 text-brand mr-1" /> Gói ZIP chứa hình ảnh</strong>
                         <p class="text-sm text-slate-600 leading-relaxed">
                             Nếu import câu hỏi có hình ảnh, file ZIP phải chứa:
-                            <br>1. Một file dữ liệu (ví dụ: <code>questions.json</code> hoặc <code>questions.csv</code>)
-                            ở thư mục gốc.
+                            <br>1. Một file dữ liệu <code>questions.json</code> ở thư mục gốc.
                             <br>2. Các file ảnh đồ thị, nằm cùng thư mục hoặc trong thư mục con <code>images/</code>.
                         </p>
                     </div>
@@ -327,22 +314,6 @@
     }
   ]
 }</pre>
-                        </div>
-                    </div>
-
-                    <!-- CSV SECTION -->
-                    <div class="border border-slate-200 rounded-xl p-3 bg-slate-50/50 space-y-2">
-                        <strong class="text-slate-800 block text-sm font-bold uppercase tracking-wider mb-1">
-                                <x-ui.icon name="file-earmark-spreadsheet" class="w-4 h-4 text-brand mr-1" /> Định dạng CSV mẫu (Raw
-                            CSV Text)</strong>
-                        <p class="text-sm text-slate-550 leading-normal mt-0">Bạn có thể sao chép đoạn văn bản thô
-                            dưới đây, lưu vào file dạng <code>.csv</code> (mã hóa UTF-8) để mở trực tiếp trong Excel
-                            hoặc Google Sheets:</p>
-                        <div
-                            class="bg-white rounded-lg p-2.5 font-mono text-sm leading-normal border border-slate-200 max-h-48 overflow-y-auto">
-                            <pre class="m-0 text-slate-800">question_type,difficulty,skill_domain,skill_subdomain,stem,passage_content,passage_genre,choice_a_content,choice_b_content,choice_c_content,choice_d_content,correct_choice,spr_correct_answers,spr_hint,explanation,strategy_tip,common_mistakes,is_pretest,calculator_allowed,external_id
-multiple_choice,medium,craft_and_structure,words_in_context,"As used in the text, what does ""vital"" mean?","Notes were vital to the team's success.",natural_science,useless,essential,optional,secondary,B,,,Notes were essential.,Context clues.,Secondary meaning trap,0,1,RW-CSV-01
-student_produced_response,hard,algebra,linear_equations_in_one_variable,"If $$3x - 5 = 10$$, what is $$x$$?",,,,,,,,5,Enter integer.,$$3x = 15 \Rightarrow x = 5$$.,Isolate variable.,Arithmetic error.,0,1,M-CSV-02</pre>
                         </div>
                     </div>
                 </div>

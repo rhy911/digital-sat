@@ -3,7 +3,9 @@
 namespace App\Models;
 
 use App\Support\SatTaxonomy;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
+use Illuminate\Database\Eloquent\MassPrunable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -15,6 +17,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class PracticeDrill extends Model
 {
     use HasUlids;
+    use MassPrunable;
 
     protected $fillable = [
         'ulid',
@@ -46,6 +49,14 @@ class PracticeDrill extends Model
     public function getRouteKeyName(): string
     {
         return 'ulid';
+    }
+
+    /** @return Builder<static> */
+    public function prunable(): Builder
+    {
+        return static::query()
+            ->where('status', 'in_progress')
+            ->where('updated_at', '<', now()->subDays(30));
     }
 
     /** @return BelongsTo<User, $this> */

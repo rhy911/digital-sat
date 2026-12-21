@@ -26,17 +26,70 @@ class AdminTeacherApplicationTest extends TestCase
     public function test_admin_can_view_pending_teacher_applications(): void
     {
         $admin = User::factory()->create(['role' => 'admin', 'email_verified_at' => now()]);
-        $pendingTeacher = User::factory()->create([
+        User::factory()->create([
             'role' => 'teacher',
             'teacher_approval_status' => 'pending',
             'email_verified_at' => now(),
             'name' => 'Pending Applicant',
         ]);
+        User::factory()->create([
+            'role' => 'teacher',
+            'teacher_approval_status' => 'rejected',
+            'teacher_rejection_reason' => 'School email could not be verified',
+            'email_verified_at' => now(),
+            'name' => 'Rejected Applicant',
+        ]);
 
         $response = $this->actingAs($admin)->get(route('admin.teacher-applications.index'));
 
-        $response->assertOk();
-        $response->assertSee('Pending Applicant');
+        $response->assertOk()
+            ->assertSee('product-ui')
+            ->assertSee('formnovalidate', false)
+            ->assertSee('Pending Applicant')
+            ->assertDontSee('Rejected Applicant');
+
+        $this->assertSame(1, substr_count($response->getContent(), '/admin/teacher-applications/'.User::where('name', 'Pending Applicant')->value('id')));
+
+        $this->actingAs($admin)->get(route('admin.teacher-applications.index', ['status' => 'rejected']))
+            ->assertOk()
+            ->assertSee('Rejected Applicant')
+            ->assertSee('School email could not be verified')
+            ->assertDontSee('Pending Applicant');
+
+        $this->actingAs($admin)->get(route('admin.teacher-applications.index', ['status' => 'all']))
+            ->assertOk()
+            ->assertSee('Pending Applicant')
+            ->assertSee('Rejected Applicant');
+    }
+
+    public function test_rejecting_teacher_requires_a_reason(): void
+    {
+        Notification::fake();
+
+        $admin = User::factory()->create(['role' => 'admin', 'email_verified_at' => now()]);
+        $teacher = User::factory()->create([
+            'role' => 'teacher',
+            'teacher_approval_status' => 'pending',
+            'email_verified_at' => now(),
+        ]);
+
+        $response = $this->actingAs($admin)
+            ->from(route('admin.teacher-applications.index'))
+            ->post(route('admin.teacher-applications.decide', $teacher), [
+                'decision' => 'rejected',
+                'rejected_teacher_id' => $teacher->id,
+                'reason' => '',
+            ]);
+
+        $response->assertSessionHasErrors('reason');
+        $this->assertSame('pending', $teacher->fresh()->teacher_approval_status);
+        Notification::assertNothingSent();
+
+        $this->actingAs($admin)
+            ->get(route('admin.teacher-applications.index'))
+            ->assertOk()
+            ->assertSee('<details class="teacher-apps-reject"  open', false)
+            ->assertSee('id="reject-error-'.$teacher->id.'"', false);
     }
 
     public function test_admin_can_approve_verified_teacher(): void
@@ -106,13 +159,39 @@ class AdminTeacherApplicationTest extends TestCase
 
     public function test_teacher_can_view_application_status(): void
     {
-        $teacher = User::factory()->create([
+        $pending = User::factory()->create([
             'role' => 'teacher',
             'teacher_approval_status' => 'pending',
             'email_verified_at' => now(),
         ]);
 
-        $response = $this->actingAs($teacher)->get(route('teacher.application.status'));
-        $response->assertOk();
+        $this->actingAs($pending)->get(route('teacher.application.status'))
+            ->assertOk()
+            ->assertSee('Status: Pending review')
+            ->assertSee($pending->email);
+
+        $rejectedWithReason = User::factory()->create([
+            'role' => 'teacher',
+            'teacher_approval_status' => 'rejected',
+            'teacher_rejection_reason' => 'Missing institutional email',
+            'email_verified_at' => now(),
+        ]);
+
+        $this->actingAs($rejectedWithReason)->get(route('teacher.application.status'))
+            ->assertOk()
+            ->assertSee('Application not approved')
+            ->assertSee('Missing institutional email')
+            ->assertSee('support@digisat.org');
+
+        $rejectedNoReason = User::factory()->create([
+            'role' => 'teacher',
+            'teacher_approval_status' => 'rejected',
+            'teacher_rejection_reason' => null,
+            'email_verified_at' => now(),
+        ]);
+
+        $this->actingAs($rejectedNoReason)->get(route('teacher.application.status'))
+            ->assertOk()
+            ->assertSee('Please contact our support team for details on your application.');
     }
 }

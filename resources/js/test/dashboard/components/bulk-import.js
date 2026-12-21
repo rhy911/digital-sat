@@ -1,10 +1,8 @@
 import {
     BULK_PREVIEW_URL,
-    CSV_BULK_PREVIEW_URL,
     ZIP_BULK_PREVIEW_URL,
     ZIP_BULK_URL,
     BULK_STORE_URL,
-    CSV_BULK_URL,
     BASE_URL,
     SKILL_TAXONOMY,
     SKILL_DOMAINS,
@@ -37,26 +35,17 @@ export function downloadJsonFile(filename, obj) {
     URL.revokeObjectURL(url);
 }
 
-export function csvEscapeCell(val) {
-    const s = String(val);
-    if (/[",\n\r]/.test(s)) {
-        return '"' + s.replace(/"/g, '""') + '"';
+export function detectImportFileKind(file) {
+    if (!file) return null;
+    const name = String(file.name || '').trim().toLowerCase();
+    const type = String(file.type || '').trim().toLowerCase();
+    if (name.endsWith('.zip') || ['application/zip', 'application/x-zip-compressed', 'multipart/x-zip'].includes(type)) {
+        return 'zip';
     }
-    return s;
-}
-
-export function downloadCsvFile(filename, rows) {
-    const lines = rows.map(row => row.map(csvEscapeCell).join(','));
-    const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.rel = 'noopener';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    if (name.endsWith('.json') || ['application/json', 'text/json'].includes(type)) {
+        return 'json';
+    }
+    return 'unsupported';
 }
 
 function getSelectedImportScope() {
@@ -64,8 +53,8 @@ function getSelectedImportScope() {
 }
 
 function getSelectedImportMode() {
-    const mode = document.getElementById('bulkImportMode')?.value || 'insert';
-    return ['insert', 'upsert', 'replace'].includes(mode) ? mode : 'insert';
+    const mode = document.getElementById('bulkImportMode')?.value || 'upsert';
+    return ['insert', 'upsert', 'replace'].includes(mode) ? mode : 'upsert';
 }
 
 function defaultModuleSectionType() {
@@ -325,14 +314,15 @@ export function structuredToFlat(item, index) {
 }
 
 let validationGridTable = null;
+let editorDirtyAfterFileLoad = false;
 let currentPreviewMeta = {
-    target_scope: 'module',
+    target_scope: 'test',
     module_id: null,
     test_id: null,
     create_new_test: false,
     new_test_title: null,
     new_test_type: null,
-    mode: 'insert',
+    mode: 'upsert',
     start_position: 1,
     preview_token: null,
     summary: null,
@@ -694,19 +684,19 @@ export function updateGridStatusCounts() {
         statusTitle.textContent = 'Blocker Errors Found';
         statusMsg.textContent = 'Resolve blockers highlighted in red (or click Re-validate Grid after editing) before those rows can import.';
         importApprovedBtn.textContent = 'Import Approved Rows';
-        importApprovedBtn.className = 'px-6 py-3 bg-amber-700 hover:bg-amber-800 text-white font-extrabold text-sm uppercase tracking-wider rounded-xl cursor-pointer';
+        importApprovedBtn.className = 'inline-flex items-center justify-center gap-1.5 px-6 py-3 bg-amber-700 hover:bg-amber-800 text-white font-extrabold text-sm uppercase tracking-wider rounded-xl cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed';
     } else if (warningCount > 0) {
         statusAlert.className = 'p-4 rounded-xl mb-5 bg-amber-50 border border-amber-200 text-amber-800 flex items-center justify-between gap-4';
         statusTitle.textContent = 'Warnings Present';
         statusMsg.textContent = 'Grid has minor warnings in yellow. You are ready to import all rows.';
         importApprovedBtn.textContent = 'Import All Rows';
-        importApprovedBtn.className = 'px-6 py-3 bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-sm uppercase tracking-wider rounded-xl cursor-pointer';
+        importApprovedBtn.className = 'inline-flex items-center justify-center gap-1.5 px-6 py-3 bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-sm uppercase tracking-wider rounded-xl cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed';
     } else {
         statusAlert.className = 'p-4 rounded-xl mb-5 bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center justify-between gap-4';
         statusTitle.textContent = 'Validation Passed Successfully';
         statusMsg.textContent = `All rows validated (+${createCount} create, ~${updateCount} update, -${removeCount} remove).`;
         importApprovedBtn.textContent = 'Import All Rows';
-        importApprovedBtn.className = 'px-6 py-3 bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-sm uppercase tracking-wider rounded-xl cursor-pointer';
+        importApprovedBtn.className = 'inline-flex items-center justify-center gap-1.5 px-6 py-3 bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-sm uppercase tracking-wider rounded-xl cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed';
     }
 }
 
@@ -894,60 +884,135 @@ export function attachTargetToPayload(payload, target) {
     return merged;
 }
 
-export async function handlePreview(sourceType) {
+const SPINNER_SVG = '<svg class="w-4 h-4 animate-spin shrink-0" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" aria-hidden="true"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>';
+
+async function withButtonSpinner(btn, busyLabel, task, { disableAlso = [], onFinish = null } = {}) {
+    if (!btn || btn.dataset.busy === '1') return;
+    const originalHtml = btn.innerHTML;
+    const prevDisabled = btn.disabled;
+    const siblings = disableAlso.filter(Boolean).map(el => ({ el, disabled: el.disabled }));
+
+    btn.dataset.busy = '1';
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+    btn.innerHTML = `${SPINNER_SVG}<span>${escapeHtml(busyLabel)}</span>`;
+    siblings.forEach(s => { s.el.disabled = true; });
+
+    try {
+        return await task();
+    } finally {
+        delete btn.dataset.busy;
+        btn.disabled = prevDisabled;
+        btn.removeAttribute('aria-busy');
+        btn.innerHTML = originalHtml;
+        siblings.forEach(s => { s.el.disabled = s.disabled; });
+        if (typeof onFinish === 'function') onFinish();
+    }
+}
+
+function resolveImportSource() {
+    const fileInput = document.getElementById('bulkImportFile');
+    const file = fileInput?.files?.[0] || null;
+    const kind = detectImportFileKind(file);
+    if (kind === 'zip') {
+        return { kind: 'zip', file };
+    }
+    if (kind === 'json' && !editorDirtyAfterFileLoad) {
+        return { kind: 'json_file', file };
+    }
+    const text = document.getElementById('bulkQuestionsJson')?.value.trim() || '';
+    if (text) {
+        return { kind: 'json_editor', text };
+    }
+    return { kind: 'empty' };
+}
+
+function buildImportRequest(source, target) {
+    if (source.kind === 'zip' || source.kind === 'json_file') {
+        const fd = new FormData();
+        fd.append(source.kind === 'zip' ? 'zip_file' : 'json_file', source.file);
+        appendTargetToFormData(fd, target);
+        return { headers: {}, body: fd };
+    }
+    const parsed = JSON.parse(source.text);
+    const base = Array.isArray(parsed) ? { items: parsed } : { ...parsed };
+    return {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(attachTargetToPayload(base, target)),
+    };
+}
+
+function syncImportSourceUi() {
+    const fileInput = document.getElementById('bulkImportFile');
+    const file = fileInput?.files?.[0] || null;
+    const kind = detectImportFileKind(file);
+    const bar = document.getElementById('bulkDetectedFileBar');
+    const badge = document.getElementById('bulkDetectedFormatBadge');
+    const nameEl = document.getElementById('bulkDetectedFileName');
+    const zipHint = document.getElementById('bulkZipHint');
+    const isZip = kind === 'zip';
+
+    if (bar && badge && nameEl) {
+        if (file && (kind === 'json' || kind === 'zip')) {
+            bar.classList.remove('hidden');
+            badge.textContent = isZip ? 'ZIP + images' : 'JSON';
+            badge.className = isZip
+                ? 'inline-flex items-center rounded-full px-2 py-0.5 text-xs font-bold uppercase tracking-wide shrink-0 bg-amber-100 text-amber-800'
+                : 'inline-flex items-center rounded-full px-2 py-0.5 text-xs font-bold uppercase tracking-wide shrink-0 bg-[var(--color-brand-soft)] text-brand';
+            nameEl.textContent = `${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+        } else {
+            bar.classList.add('hidden');
+            nameEl.textContent = '';
+        }
+    }
+    zipHint?.classList.toggle('hidden', !isZip);
+
+    const previewBtn = document.getElementById('bulkPreviewBtn');
+    const submitBtn = document.getElementById('bulkImportSubmitBtn');
+    if (previewBtn && previewBtn.dataset.busy !== '1') {
+        const span = previewBtn.querySelector('span');
+        if (span) span.textContent = isZip ? 'Preview ZIP' : 'Preview';
+    }
+    if (submitBtn && submitBtn.dataset.busy !== '1') {
+        const span = submitBtn.querySelector('span');
+        if (span) span.textContent = isZip ? 'Import ZIP Package' : 'Import Questions';
+    }
+}
+
+function clearSelectedImportFile() {
+    const fileInput = document.getElementById('bulkImportFile');
+    if (fileInput) {
+        fileInput.value = '';
+    }
+    editorDirtyAfterFileLoad = false;
+    syncImportSourceUi();
+}
+
+export async function handlePreview() {
     const target = collectImportTargetConfig();
     if (!target.ok) {
         showAlert('danger', target.message);
         return;
     }
 
+    const source = resolveImportSource();
+    if (source.kind === 'empty') {
+        showAlert('danger', 'Upload a .json or .zip file, or paste JSON into the editor.');
+        return;
+    }
+
     const csrf = document.querySelector('meta[name="csrf-token"]').content;
-    const headers = { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrf, 'X-Requested-With': 'XMLHttpRequest' };
+    const url = source.kind === 'zip'
+        ? (ZIP_BULK_PREVIEW_URL || `${BASE_URL}/questions/bulk-zip-preview`)
+        : BULK_PREVIEW_URL;
 
     try {
-        let response;
-        if (sourceType === 'zip') {
-            const zipFile = document.getElementById('bulkZipFile')?.files?.[0];
-            if (!zipFile) {
-                showAlert('danger', 'Select a ZIP file first.');
-                return;
-            }
-            const fd = new FormData();
-            fd.append('zip_file', zipFile);
-            appendTargetToFormData(fd, target);
-            response = await fetch(ZIP_BULK_PREVIEW_URL || `${BASE_URL}/questions/bulk-zip-preview`, { method: 'POST', headers, body: fd });
-        } else if (sourceType === 'csv') {
-            const csvFile = document.getElementById('bulkCsvFile')?.files?.[0];
-            if (!csvFile) {
-                showAlert('danger', 'Select a CSV file first.');
-                return;
-            }
-            const fd = new FormData();
-            fd.append('csv_file', csvFile);
-            appendTargetToFormData(fd, target);
-            response = await fetch(CSV_BULK_PREVIEW_URL, { method: 'POST', headers, body: fd });
-        } else {
-            const jsonFile = document.getElementById('bulkJsonFile')?.files?.[0];
-            const ta = document.getElementById('bulkQuestionsJson');
-            if (jsonFile) {
-                const fd = new FormData();
-                fd.append('json_file', jsonFile);
-                appendTargetToFormData(fd, target);
-                response = await fetch(BULK_PREVIEW_URL, { method: 'POST', headers, body: fd });
-            } else if (ta?.value.trim()) {
-                const parsed = JSON.parse(ta.value.trim());
-                const base = Array.isArray(parsed) ? { items: parsed } : { ...parsed };
-                const payload = attachTargetToPayload(base, target);
-                response = await fetch(BULK_PREVIEW_URL, {
-                    method: 'POST',
-                    headers: { ...headers, 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload),
-                });
-            } else {
-                showAlert('danger', 'Select a JSON file or paste JSON content.');
-                return;
-            }
-        }
+        const req = buildImportRequest(source, target);
+        const response = await fetch(url, {
+            method: 'POST',
+            headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrf, 'X-Requested-With': 'XMLHttpRequest', ...req.headers },
+            body: req.body,
+        });
 
         const result = await parseImportResponse(response);
         if (response.ok) {
@@ -972,14 +1037,9 @@ export async function handlePreview(sourceType) {
 }
 
 export function initPremiumDropzones() {
-    const dropzones = document.querySelectorAll('.file-dropzone');
-    dropzones.forEach(zone => {
+    document.querySelectorAll('.file-dropzone').forEach(zone => {
         const input = zone.querySelector('input[type="file"]');
-        const display = zone.querySelector('.file-name-display');
-        const iconEl = zone.querySelector('.bi');
-        const instruction = zone.querySelector('.drag-instruction');
-
-        if (!input || !display) return;
+        if (!input) return;
 
         ['dragenter', 'dragover'].forEach(eventName => {
             zone.addEventListener(eventName, e => {
@@ -1002,35 +1062,16 @@ export function initPremiumDropzones() {
                 input.dispatchEvent(new Event('change'));
             }
         });
-
-        input.addEventListener('change', e => {
-            const file = e.target.files?.[0];
-            if (file) {
-                display.textContent = '✓ ' + file.name + ' (' + (file.size / 1024).toFixed(1) + ' KB)';
-                display.classList.remove('hidden');
-                if (iconEl) iconEl.classList.replace('text-slate-500', 'text-emerald-400');
-                if (instruction) instruction.classList.add('text-emerald-400');
-            } else {
-                display.classList.add('hidden');
-                display.textContent = '';
-                if (iconEl) iconEl.classList.replace('text-emerald-400', 'text-slate-500');
-                if (instruction) instruction.classList.remove('text-emerald-400');
-            }
-        });
     });
 }
 
 function resetImportInputs() {
-    ['bulkJsonFile', 'bulkCsvFile', 'bulkZipFile'].forEach(id => {
-        const inp = document.getElementById(id);
-        if (inp) inp.value = '';
-    });
+    const inp = document.getElementById('bulkImportFile');
+    if (inp) inp.value = '';
     const ta = document.getElementById('bulkQuestionsJson');
     if (ta) ta.value = '';
-    document.querySelectorAll('.file-dropzone .file-name-display').forEach(el => {
-        el.classList.add('hidden');
-        el.textContent = '';
-    });
+    editorDirtyAfterFileLoad = false;
+    syncImportSourceUi();
 }
 
 function syncImportControlVisibility() {
@@ -1056,67 +1097,82 @@ function syncImportControlVisibility() {
 export function initBulkImport() {
     initPremiumDropzones();
     syncImportControlVisibility();
+    syncImportSourceUi();
 
     document.getElementById('bulkImportScopeModule')?.addEventListener('change', syncImportControlVisibility);
     document.getElementById('bulkImportScopeTest')?.addEventListener('change', syncImportControlVisibility);
     document.getElementById('bulkImportMode')?.addEventListener('change', syncImportControlVisibility);
     document.getElementById('bulkQuestionTest')?.addEventListener('change', syncImportControlVisibility);
 
-    document.getElementById('bulkJsonFile')?.addEventListener('change', e => {
-        const f = e.target.files?.[0];
-        const ta = document.getElementById('bulkQuestionsJson');
-        if (!f || !ta) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-            try {
-                ta.value = JSON.stringify(JSON.parse(reader.result), null, 2);
-            } catch (err) {
-                showAlert('warning', 'Could not parse file for preview: ' + err.message);
-            }
-        };
-        reader.onerror = () => showAlert('danger', 'Could not read the selected file.');
-        reader.readAsText(f, 'UTF-8');
+    document.getElementById('bulkQuestionsJson')?.addEventListener('input', () => {
+        editorDirtyAfterFileLoad = true;
     });
 
-    document.getElementById('bulkLoadExampleRwBtn')?.addEventListener('click', () => setBulkQuestionsJson(window.TestDashboardExamples?.RW_JSON));
-    document.getElementById('bulkLoadExampleMathBtn')?.addEventListener('click', () => setBulkQuestionsJson(window.TestDashboardExamples?.MATH_JSON));
+    document.getElementById('bulkImportFile')?.addEventListener('change', e => {
+        const f = e.target.files?.[0];
+        if (!f) {
+            syncImportSourceUi();
+            return;
+        }
+        const kind = detectImportFileKind(f);
+        if (kind === 'unsupported') {
+            e.target.value = '';
+            syncImportSourceUi();
+            showAlert('danger', 'Unsupported file format. Please upload a .json file or a .zip package with images.');
+            return;
+        }
+        editorDirtyAfterFileLoad = false;
+        if (kind === 'json') {
+            const ta = document.getElementById('bulkQuestionsJson');
+            if (ta) {
+                const reader = new FileReader();
+                reader.onload = () => {
+                    try {
+                        ta.value = JSON.stringify(JSON.parse(reader.result), null, 2);
+                        editorDirtyAfterFileLoad = false;
+                    } catch (err) {
+                        showAlert('warning', 'Could not parse file for preview: ' + err.message);
+                    }
+                };
+                reader.onerror = () => showAlert('danger', 'Could not read the selected file.');
+                reader.readAsText(f, 'UTF-8');
+            }
+        }
+        syncImportSourceUi();
+    });
+
+    document.getElementById('bulkClearFileBtn')?.addEventListener('click', clearSelectedImportFile);
+
+    document.getElementById('bulkLoadExampleRwBtn')?.addEventListener('click', () => {
+        clearSelectedImportFile();
+        setBulkQuestionsJson(window.TestDashboardExamples?.RW_JSON);
+        syncImportSourceUi();
+    });
+    document.getElementById('bulkLoadExampleMathBtn')?.addEventListener('click', () => {
+        clearSelectedImportFile();
+        setBulkQuestionsJson(window.TestDashboardExamples?.MATH_JSON);
+        syncImportSourceUi();
+    });
     document.getElementById('bulkDownloadRwSampleBtn')?.addEventListener('click', () => downloadJsonFile('bulk-sample-reading-writing.json', window.TestDashboardExamples?.RW_JSON));
     document.getElementById('bulkDownloadMathSampleBtn')?.addEventListener('click', () => downloadJsonFile('bulk-sample-math.json', window.TestDashboardExamples?.MATH_JSON));
 
-    document.getElementById('bulkDownloadRwSampleCsvBtn')?.addEventListener('click', () => {
-        const header = [
-            'question_type', 'difficulty', 'skill_domain', 'stem', 'passage_content', 'passage_genre',
-            'correct_choice', 'choice_a_content', 'choice_b_content', 'choice_c_content', 'choice_d_content', 'explanation',
-        ];
-        const row = [
-            'multiple_choice', 'medium', 'information_and_ideas', 'Which choice best describes the **main idea** of the text?',
-            '<p>The researcher noted that early observations were incomplete, yet they shaped every later hypothesis.</p>',
-            'natural_science', 'B', 'Early observations were useless.', 'Initial incomplete work still influenced later science.',
-            'Later teams refused to use older data.', 'Hypotheses are never revised.', 'The passage stresses that early incomplete observations still shaped later hypotheses.',
-        ];
-        downloadCsvFile('bulk-sample-reading-writing.csv', [header, row]);
-    });
+    const previewBtn = document.getElementById('bulkPreviewBtn');
+    const submitBtn = document.getElementById('bulkImportSubmitBtn');
 
-    document.getElementById('bulkDownloadMathSampleCsvBtn')?.addEventListener('click', () => {
-        const header = [
-            'question_type', 'difficulty', 'skill_domain', 'stem',
-            'correct_choice', 'choice_a_content', 'choice_b_content', 'choice_c_content', 'choice_d_content', 'explanation',
-            'spr_correct_answers', 'spr_hint',
-        ];
-        downloadCsvFile('bulk-sample-math.csv', [
-            header,
-            ['multiple_choice', 'easy', 'algebra', 'What is 2 + 2?', 'B', '3', '4', '5', '6', 'Sum is 4.', '', ''],
-            ['student_produced_response', 'medium', 'advanced_math', 'If x^2 = 9, positive x?', '', '', '', '', '', '', '3|3.0', 'One positive number'],
-        ]);
+    previewBtn?.addEventListener('click', () => {
+        withButtonSpinner(previewBtn, 'Previewing...', () => handlePreview(), {
+            disableAlso: [submitBtn],
+            onFinish: syncImportSourceUi,
+        });
     });
-
-    document.getElementById('bulkPreviewBtn')?.addEventListener('click', () => handlePreview('json'));
-    document.getElementById('bulkCsvPreviewBtn')?.addEventListener('click', () => handlePreview('csv'));
-    document.getElementById('bulkZipPreviewBtn')?.addEventListener('click', () => handlePreview('zip'));
 
     document.getElementById('bulkClearEditorBtn')?.addEventListener('click', () => {
         const ta = document.getElementById('bulkQuestionsJson');
         if (ta) ta.value = '';
+        const f = document.getElementById('bulkImportFile')?.files?.[0];
+        if (detectImportFileKind(f) === 'json') {
+            clearSelectedImportFile();
+        }
     });
 
     const submitImport = async ({
@@ -1176,64 +1232,30 @@ export function initBulkImport() {
         }
     };
 
-    document.getElementById('bulkImportSubmitBtn')?.addEventListener('click', () => submitImport({
-        url: BULK_STORE_URL,
-        fallbackError: 'Bulk import failed.',
-        gridNotice: 'Import failed validation. Loaded items into the grid for fixing.',
-        buildRequest: target => {
-            const file = document.getElementById('bulkJsonFile')?.files?.[0];
-            if (file) {
-                const fd = new FormData();
-                fd.append('json_file', file);
-                appendTargetToFormData(fd, target);
-                return { body: fd };
-            }
-            const parsed = JSON.parse(document.getElementById('bulkQuestionsJson')?.value.trim() || '{}');
-            const base = Array.isArray(parsed) ? { items: parsed } : { ...parsed };
-            return {
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(attachTargetToPayload(base, target)),
-            };
-        },
-    }));
-
-    document.getElementById('bulkCsvImportSubmitBtn')?.addEventListener('click', () => submitImport({
-        url: CSV_BULK_URL,
-        fallbackError: 'CSV import failed.',
-        gridNotice: 'CSV validation errors loaded into the grid.',
-        buildRequest: target => {
-            const file = document.getElementById('bulkCsvFile')?.files?.[0];
-            if (!file) { showAlert('danger', 'Please select a CSV file.'); return null; }
-            const fd = new FormData();
-            fd.append('csv_file', file);
-            appendTargetToFormData(fd, target);
-            return { body: fd };
-        },
-    }));
-
-    document.getElementById('bulkZipImportBtn')?.addEventListener('click', async function () {
-        const btn = this;
-        const originalHtml = btn.innerHTML;
-        btn.disabled = true;
-        btn.textContent = 'Importing...';
-        try {
-            await submitImport({
-                url: ZIP_BULK_URL || `${BASE_URL}/questions/bulk-zip`,
-                fallbackError: 'ZIP import failed.',
-                openGridOnErrors: false,
-                buildRequest: target => {
-                    const file = document.getElementById('bulkZipFile')?.files?.[0];
-                    if (!file) { showAlert('danger', 'ZIP file is required.'); return null; }
-                    const fd = new FormData();
-                    fd.append('zip_file', file);
-                    appendTargetToFormData(fd, target);
-                    return { body: fd };
-                },
-            });
-        } finally {
-            btn.disabled = false;
-            btn.innerHTML = originalHtml;
+    submitBtn?.addEventListener('click', () => {
+        const source = resolveImportSource();
+        if (source.kind === 'empty') {
+            showAlert('danger', 'Upload a .json or .zip file, or paste JSON into the editor.');
+            return;
         }
+        const target = collectImportTargetConfig();
+        if (!target.ok) {
+            showAlert('danger', target.message);
+            return;
+        }
+
+        const isZip = source.kind === 'zip';
+        withButtonSpinner(submitBtn, isZip ? 'Importing ZIP...' : 'Importing...', () => submitImport({
+            url: isZip ? (ZIP_BULK_URL || `${BASE_URL}/questions/bulk-zip`) : BULK_STORE_URL,
+            fallbackError: isZip ? 'ZIP import failed.' : 'Bulk import failed.',
+            gridNotice: 'Import failed validation. Loaded items into the grid for fixing.',
+            openGridOnErrors: !isZip,
+            targetOverride: target,
+            buildRequest: t => buildImportRequest(source, t),
+        }), {
+            disableAlso: [previewBtn],
+            onFinish: syncImportSourceUi,
+        });
     });
 
     document.getElementById('gridCloseBtn')?.addEventListener('click', () => {
@@ -1254,36 +1276,40 @@ export function initBulkImport() {
         await renderGridItemsModal(rows);
     });
 
-    document.getElementById('gridRevalidateBtn')?.addEventListener('click', async () => {
+    document.getElementById('gridRevalidateBtn')?.addEventListener('click', async function () {
         if (!validationGridTable) return;
+        const btn = this;
         const items = validationGridTable.getData().map(flatToStructured);
         const payload = attachTargetToPayload({ items, preview_token: currentPreviewMeta.preview_token }, {
             ...currentPreviewMeta,
             scope: currentPreviewMeta.target_scope,
         });
 
-        try {
-            const { response, json: result } = await dashboardJsonFetch(BULK_PREVIEW_URL, 'POST', payload, { raw: true });
-            if (response.ok && result.data?.items) {
-                openValidationGrid(result.data.items, {
-                    ...currentPreviewMeta,
-                    summary: result.data.summary ?? currentPreviewMeta.summary,
-                });
-                showAlert('success', 'Grid re-validated against server SAT rules.');
-                return;
+        await withButtonSpinner(btn, 'Re-validating...', async () => {
+            try {
+                const { response, json: result } = await dashboardJsonFetch(BULK_PREVIEW_URL, 'POST', payload, { raw: true });
+                if (response.ok && result.data?.items) {
+                    openValidationGrid(result.data.items, {
+                        ...currentPreviewMeta,
+                        summary: result.data.summary ?? currentPreviewMeta.summary,
+                    });
+                    showAlert('success', 'Grid re-validated against server SAT rules.');
+                    return;
+                }
+                if (!response.ok) {
+                    showAlert('danger', importFailureMessage(result, 'Re-validation failed.'));
+                }
+            } catch (err) {
+                showAlert('danger', err.message || 'Re-validation failed.');
             }
-            if (!response.ok) {
-                showAlert('danger', importFailureMessage(result, 'Re-validation failed.'));
-            }
-        } catch (err) {
-            showAlert('danger', err.message || 'Re-validation failed.');
-        }
-        validationGridTable.redraw(true);
-        updateGridStatusCounts();
+            validationGridTable?.redraw(true);
+            updateGridStatusCounts();
+        }, { disableAlso: [document.getElementById('gridImportApprovedBtn')] });
     });
 
-    document.getElementById('gridImportApprovedBtn')?.addEventListener('click', async () => {
+    document.getElementById('gridImportApprovedBtn')?.addEventListener('click', async function () {
         if (!validationGridTable) return;
+        const btn = this;
 
         const defaultSec = defaultModuleSectionType();
         const rows = validationGridTable.getData();
@@ -1323,7 +1349,7 @@ export function initBulkImport() {
         }
 
         if (await showCustomConfirm(confirmMsg, capWarnings.length > 0 ? 'warning' : 'info', capWarnings.length > 0 ? 'Module Question Limit Warning' : 'Confirm Import')) {
-            await submitImport({
+            await withButtonSpinner(btn, 'Importing...', () => submitImport({
                 url: BULK_STORE_URL,
                 fallbackError: 'Import submission failed.',
                 openGridOnErrors: false,
@@ -1338,6 +1364,11 @@ export function initBulkImport() {
                     if (validationGridTable) validationGridTable.destroy();
                     validationGridTable = null;
                 },
+            }), {
+                disableAlso: [
+                    document.getElementById('gridRevalidateBtn'),
+                    document.getElementById('gridCancelBtn'),
+                ],
             });
         }
     });

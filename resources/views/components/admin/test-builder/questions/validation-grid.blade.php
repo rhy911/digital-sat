@@ -24,7 +24,7 @@
             <div class="flex items-center gap-2.5">
                 <span
                     class="inline-flex items-center justify-center w-6 h-6 rounded-full bg-white text-slate-500 font-extrabold text-sm border border-slate-200">1</span>
-                <span class="font-extrabold text-slate-500 text-sm uppercase tracking-wider">Select module</span>
+                <span class="font-extrabold text-slate-500 text-sm uppercase tracking-wider">Select target</span>
             </div>
             <x-ui.icon name="chevron-right" class="w-3.5 h-3.5 text-slate-300 hidden md:block" />
             <div class="flex items-center gap-2.5">
