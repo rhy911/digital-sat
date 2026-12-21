@@ -151,6 +151,10 @@ class Test extends Model
      */
     public function scopeDiscoverableTo(Builder $query, ?User $user): Builder
     {
+        if ($user?->role === 'admin') {
+            return $query;
+        }
+
         return $query->where(function (Builder $visible) use ($user): void {
             $visible->visibleTo($user);
             if (config('commerce.enabled') && $user && ! $user->is_guest) {

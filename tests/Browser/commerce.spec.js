@@ -128,8 +128,21 @@ test('administrator grants audited tokens and learner purchases lifetime access 
     await expect(admin.locator('.commerce-table')).not.toContainText('Dashboard lifetime');
     await capture(admin, testInfo, 'admin-orders', admin.locator('.commerce-filters'));
     await admin.getByRole('combobox', { name: 'Reporting period', exact: true }).selectOption('custom');
-    await admin.getByLabel('From', { exact: true }).fill('2025-01-01');
-    await admin.getByLabel('Through', { exact: true }).fill('2025-01-31');
+    await admin.getByLabel('From', { exact: true }).click();
+    const fromPopover = admin.locator('#commerce-from-popover');
+    await expect(fromPopover).toBeVisible();
+    await fromPopover.getByRole('button', { name: 'Previous month', exact: true }).click();
+    const fromDay = fromPopover.locator('.ds-datepicker__day:not(.is-outside)').first();
+    const targetIso = await fromDay.getAttribute('data-date');
+    await fromDay.click();
+    await admin.getByLabel('Through', { exact: true }).click();
+    const toPopover = admin.locator('#commerce-to-popover');
+    await expect(toPopover).toBeVisible();
+    for (let i = 0; i < 3; i++) {
+        if (await toPopover.locator(`[data-date="${targetIso}"]`).count()) break;
+        await toPopover.getByRole('button', { name: 'Previous month', exact: true }).click();
+    }
+    await toPopover.locator(`[data-date="${targetIso}"]`).click();
     await admin.getByRole('button', { name: 'Apply filters', exact: true }).click();
     await expect(admin.locator('.commerce-table')).toContainText('No orders match these filters.');
     await expect(admin.locator('.commerce-attention').getByRole('link', { name: /payments? to review/ })).toContainText(String(fixture.reviews));

@@ -1238,4 +1238,39 @@ class CommerceTest extends TestCase
             ->assertSee('Free store tests')
             ->assertSee('Never expires');
     }
+
+    public function test_admin_discovers_non_commerce_tests_and_modules_when_commerce_is_enabled(): void
+    {
+        config(['commerce.enabled' => true]);
+
+        $this->offer('Listed Commerce Test');
+
+        $plainTest = Test::create([
+            'title' => 'Plain Non-Commerce Test',
+            'test_type' => Test::TYPE_FULL,
+            'status' => 'active',
+            'is_public' => true,
+            'created_by' => $this->admin->id,
+        ]);
+        $section = Section::create([
+            'test_id' => $plainTest->id,
+            'name' => 'Math',
+            'type' => Section::TYPE_MATH,
+            'order' => 1,
+            'created_by' => $this->admin->id,
+        ]);
+        $module = Module::create([
+            'section_id' => $section->id,
+            'key' => 'PLAIN_MOD_1',
+            'module_number' => 1,
+            'difficulty_level' => Module::DIFFICULTY_STANDARD,
+            'duration_minutes' => 35,
+            'total_questions' => 1,
+            'order' => 1,
+            'created_by' => $this->admin->id,
+        ]);
+
+        $this->assertTrue(Test::discoverableTo($this->admin)->whereKey($plainTest->id)->exists());
+        $this->assertTrue(Module::discoverableTo($this->admin)->whereKey($module->id)->exists());
+    }
 }

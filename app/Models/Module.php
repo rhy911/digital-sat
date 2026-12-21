@@ -92,6 +92,10 @@ class Module extends Model
      */
     public function scopeDiscoverableTo(Builder $query, ?User $user): Builder
     {
+        if ($user?->role === 'admin') {
+            return $query;
+        }
+
         return $query->where(fn (Builder $visible) => $visible->visibleTo($user)
             ->orWhereHas('sections', fn ($section) => $section->whereIn('test_id', Test::discoverableTo($user)->select('tests.id'))));
     }

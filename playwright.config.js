@@ -18,6 +18,8 @@ const sharedEnv = {
   DB_PASSWORD: process.env.DB_PASSWORD ?? '',
   MAIL_MAILER: 'array',
   QUEUE_CONNECTION: 'database',
+  COMMERCE_ENABLED: process.env.COMMERCE_ENABLED ?? 'true',
+  COMMERCE_PAYMENTS_ENABLED: process.env.COMMERCE_PAYMENTS_ENABLED ?? 'false',
 };
 
 export default defineConfig({
