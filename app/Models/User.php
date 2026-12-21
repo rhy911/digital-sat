@@ -12,6 +12,9 @@ use Illuminate\Notifications\Notifiable;
 use Laravel\Sanctum\HasApiTokens;
 use App\Notifications\ResetPasswordNotification;
 
+/**
+ * @property ?\Illuminate\Support\Carbon $target_exam_date
+ */
 class User extends Authenticatable implements MustVerifyEmail
 {
     /** @use HasFactory<\Database\Factories\UserFactory> */
@@ -40,6 +43,7 @@ class User extends Authenticatable implements MustVerifyEmail
         'share_independent_practice',
         'is_guest',
         'target_score',
+        'target_exam_date',
     ];
 
     /**
@@ -51,6 +55,7 @@ class User extends Authenticatable implements MustVerifyEmail
         'password',
         'remember_token',
         'two_factor_code',
+        'google_id',
     ];
 
     /**
@@ -70,6 +75,7 @@ class User extends Authenticatable implements MustVerifyEmail
             'two_factor_expired_at' => 'datetime',
             'teacher_reviewed_at' => 'datetime',
             'target_score' => 'integer',
+            'target_exam_date' => 'date',
             'home_preview_opened_at' => 'datetime',
             'home_report_opened_at' => 'datetime',
         ];

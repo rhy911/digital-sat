@@ -8,6 +8,8 @@
         <p>Save your results and see your full analysis.</p>
     </div>
 
+    <x-auth.google-button id="googleSignupBlock" :hidden="$defaultRole === 'teacher'" />
+
     <form class="w-full" id="signupForm" action="{{ route('signup') }}" method="POST">
         @csrf
 
@@ -87,10 +89,15 @@
                     roleInputs.forEach(input => {
                         input.closest('.role-option-card').classList.toggle('selected', input.checked);
                     });
-                    roleNote.hidden = form.querySelector('input[name="role"]:checked')?.value !== 'teacher';
+                    const isTeacher = form.querySelector('input[name="role"]:checked')?.value === 'teacher';
+                    roleNote.hidden = !isTeacher;
+                    const googleBlock = document.getElementById('googleSignupBlock');
+                    if (googleBlock) googleBlock.hidden = isTeacher;
                 };
 
+                updateRole();
                 roleInputs.forEach(input => input.addEventListener('change', updateRole));
+                window.addEventListener('pageshow', updateRole);
                 const validateConfirmation = () => {
                     confirmation.setCustomValidity(confirmation.value && confirmation.value !== password.value
                         ? 'Passwords must match.' : '');

@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Auth\ForgotPasswordController;
+use App\Http\Controllers\Auth\GoogleAuthController;
 use App\Http\Controllers\Auth\LoginController;
 use App\Http\Controllers\Auth\LogoutController;
 use App\Http\Controllers\Auth\RegisterController;
@@ -62,6 +63,13 @@ Route::middleware([\App\Http\Middleware\HandleGuestAuthAccess::class, 'guest'])-
 
     Route::get('/signup', [PageController::class, 'showSignup'])->name('signup');
     Route::post('/signup', RegisterController::class)->middleware('throttle:5,1');
+
+    Route::get('/auth/google', [GoogleAuthController::class, 'redirect'])
+        ->middleware(app()->environment('testing') ? 'throttle:60,1' : 'throttle:15,1')
+        ->name('auth.google');
+    Route::get('/auth/google/callback', [GoogleAuthController::class, 'callback'])
+        ->middleware(app()->environment('testing') ? 'throttle:60,1' : 'throttle:20,1')
+        ->name('auth.google.callback');
 
     Route::get('/forgot', [PageController::class, 'showForgot'])->name('forgot');
     Route::post('/forgot', ForgotPasswordController::class)->middleware('throttle:5,1');
@@ -130,6 +138,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
 });
 
 Route::middleware(['auth', 'verified'])->get('/dashboard', function () {
+    session()->reflash();
     $user = auth()->user();
     return match ($user->role) {
         'teacher' => redirect()->route($user->isApprovedTeacher() ? 'home' : 'teacher.application.status'),
@@ -152,6 +161,9 @@ Route::middleware(['auth', 'verified'])->prefix('student')->group(function () {
     Route::post('/drills/{practiceDrill:ulid}/answer', [\App\Http\Controllers\Student\DrillController::class, 'answer'])->middleware('throttle:60,1')->name('student.drills.answer');
     Route::post('/drills/{practiceDrill:ulid}/complete', [\App\Http\Controllers\Student\DrillController::class, 'complete'])->name('student.drills.complete');
     Route::delete('/drills/{practiceDrill:ulid}', [\App\Http\Controllers\Student\DrillController::class, 'destroy'])->name('student.drills.destroy');
+    Route::post('/question-reports', [\App\Http\Controllers\QuestionReportController::class, 'store'])
+        ->middleware('throttle:20,1')
+        ->name('student.question-reports.store');
     Route::get('/practice/preview', [\App\Http\Controllers\Student\PracticeController::class, 'preview'])->name('test.preview');
     Route::get('/practice/{userTest:ulid}', [\App\Http\Controllers\Student\PracticeController::class, 'show'])->name('my-practice');
     Route::post('/practice/{userTest:ulid}/resume', [\App\Http\Controllers\Student\PracticeController::class, 'resume'])->name('my-practice.resume');
@@ -236,6 +248,7 @@ Route::middleware(['auth', 'verified', 'role:admin,teacher'])->prefix('teacher')
         Route::get('/assignments/{assignment}/export.csv', [\App\Http\Controllers\Teacher\AssignmentController::class, 'exportCsv'])->name('assignments.export.csv');
         Route::get('/assignments/{assignment}/export/print', [\App\Http\Controllers\Teacher\AssignmentController::class, 'exportPrint'])->name('assignments.export.print');
         Route::get('/assignments/{assignment}/analysis', [\App\Http\Controllers\Teacher\AssignmentController::class, 'analysisData'])->name('assignments.analysis');
+        Route::get('/assignments/{assignment}/analysis/export.json', [\App\Http\Controllers\Teacher\AssignmentController::class, 'exportAnalysisJson'])->name('assignments.analysis.export.json');
         Route::get('/assignments/{assignment}/questions/{question}/inspection', [\App\Http\Controllers\Teacher\AssignmentController::class, 'questionInspection'])->name('assignments.question-inspection');
         Route::get('/assignments/{assignment}/attempts/answers/{userAnswer}/preview', [\App\Http\Controllers\Teacher\AssignmentController::class, 'questionPreview'])->name('assignments.attempt-question-preview');
         Route::get('/assignments/{assignment}', [\App\Http\Controllers\Teacher\AssignmentController::class, 'show'])->name('assignments.show');
@@ -305,6 +318,9 @@ Route::middleware(['auth', 'verified', 'role:admin,teacher', 'teacher.approved']
     Route::post('/recycle-bin/{type}/{id}/restore', [\App\Http\Controllers\Admin\RecycleBinController::class, 'restore'])
         ->whereIn('type', ['test', 'section', 'module', 'question'])
         ->name('recycle-bin.restore');
+
+    Route::get('/question-reports', [\App\Http\Controllers\QuestionReportController::class, 'index'])->name('question-reports.index');
+    Route::patch('/question-reports/{questionReport}', [\App\Http\Controllers\QuestionReportController::class, 'decide'])->name('question-reports.decide');
 
     // Questions list and search
     Route::get('/questions/list', [\App\Http\Controllers\Admin\QuestionController::class, 'index'])->name('questions.list');

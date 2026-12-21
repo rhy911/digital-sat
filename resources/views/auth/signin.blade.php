@@ -21,6 +21,8 @@
         <p>Continue your practice and review your progress.</p>
     </div>
 
+    <x-auth.google-button />
+
     <form class="w-full" id="signinForm" action="{{ route('signin') }}" method="POST">
         @csrf
         <div class="auth-form-group">

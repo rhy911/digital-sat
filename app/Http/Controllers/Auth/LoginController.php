@@ -4,7 +4,6 @@ namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
-use App\Models\UserTest;
 use App\Services\ExamSessionService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -15,6 +14,8 @@ use Illuminate\Validation\ValidationException;
 
 class LoginController extends Controller
 {
+    use CompletesWebLogin;
+
     public function __construct(private ExamSessionService $examSessions) {}
 
     public function __invoke(Request $request): RedirectResponse|JsonResponse
@@ -48,25 +49,7 @@ class LoginController extends Controller
             /** @var User $user */
             $user = Auth::user();
 
-            $request->session()->regenerate();
-
-            if ($guestId = $request->session()->pull('link_guest_user_id')) {
-                $this->examSessions->mergeGuestAccount((int) $guestId, $user);
-            }
-
-            $trialUlid = $request->session()->get('link_trial_attempt_ulid');
-            if ($trialUlid && ! UserTest::ownedCompletedPublicTrial($user->id, $trialUlid)->exists()) {
-                $request->session()->forget('link_trial_attempt_ulid');
-                $trialUlid = null;
-                $request->session()->put('link_trial_expired_notice', 'Your practice trial could not be saved. Your account is signed in, but this result is no longer available.');
-            }
-            $trialNotice = $request->session()->pull('link_trial_expired_notice');
-            if ($trialUlid && $user->hasVerifiedEmail()) {
-                if (($user->role !== 'teacher' || $user->isApprovedTeacher()) && ! $request->session()->has('url.intended')) {
-                    $request->session()->put('url.intended', route('student.scores.show', ['userTest' => $trialUlid]));
-                }
-                $request->session()->forget('link_trial_attempt_ulid');
-            }
+            $trialNotice = $this->finalizeWebLoginSession($request, $user, $this->examSessions);
 
             // Check if email is verified
             if (! $user->hasVerifiedEmail()) {
@@ -102,11 +85,7 @@ class LoginController extends Controller
                 ], 200);
             }
 
-            $response = $user->role === 'teacher' && ! $user->isApprovedTeacher()
-                ? redirect()->route('dashboard')
-                : redirect()->intended($defaultTarget);
-
-            return $trialNotice ? $response->with('warning', $trialNotice) : $response;
+            return $this->webLoginRedirect($user, $trialNotice);
         } catch (\Exception $e) {
             if ($e instanceof ValidationException) {
                 $message = $e->validator->errors()->first();

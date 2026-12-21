@@ -168,7 +168,9 @@ class PublicTrialController extends Controller
 
     public function linkAccount(UserTest $userTest, string $destination): RedirectResponse
     {
-        abort_unless(in_array($destination, ['signup', 'signin'], true), 404);
+        $routes = ['signup' => 'signup', 'signin' => 'signin']
+            + (\App\Http\Controllers\Auth\GoogleAuthController::isConfigured() ? ['google' => 'auth.google'] : []);
+        abort_unless(isset($routes[$destination]), 404);
         abort_unless(Auth::check() && Auth::user()->is_guest && (int) Auth::id() === (int) $userTest->user_id
             && $userTest->is_public_trial && $userTest->status === 'completed', 403);
         if ($userTest->isGuestTrialExpired()) {
@@ -182,7 +184,7 @@ class PublicTrialController extends Controller
         Auth::logout();
         session()->regenerate();
 
-        return redirect()->route($destination === 'signup' ? 'signup' : 'signin');
+        return redirect()->route($routes[$destination]);
     }
 
     /** @return array<string, array{available: bool}> */
