@@ -214,6 +214,29 @@ class BulkQuestionImportTest extends TestCase
         );
     }
 
+    public function test_it_rejects_a_tab_inside_single_dollar_inline_math(): void
+    {
+        $corrupted = json_decode('{"stem":"Length is $5\\\\,\text{cm}$?"}', true)['stem'];
+
+        $this->assertImportRejects(
+            [$this->readingWritingItem(['stem' => $corrupted])],
+            'items.0.stem',
+            'tab inside a math formula'
+        );
+
+        $leadingTab = json_decode('{"stem":"Angle is $\tan(\theta)$."}', true)['stem'];
+        $this->assertImportRejects(
+            [$this->readingWritingItem(['stem' => $leadingTab])],
+            'items.0.stem',
+            'tab inside a math formula'
+        );
+
+        // Tabs outside math and escaped \$$ must not trigger false positives.
+        $this->importItems([
+            $this->readingWritingItem(['stem' => "Compare <table><tr><td>\$x\$</td>\t<td>\$y\$</td></tr></table> where \$a = \\$\$."]),
+        ])->assertCreated();
+    }
+
     public function test_it_rejects_exact_duplicate_questions_within_one_import(): void
     {
         $this->assertImportRejects(

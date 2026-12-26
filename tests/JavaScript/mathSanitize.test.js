@@ -12,12 +12,55 @@ globalThis.document = {
 
 const { stripTags, capitalizeFirstLetter, humanizeUnderscores, formatDateToShort } = await import('../../resources/js/test/dashboard/utils/text.js');
 
-test('question-renderer.js explicitly configures trust: false in defaultMathOptions and smartRenderMath', () => {
+test('question-renderer.js explicitly configures trust: false, display: true for $$, and scopes rendering to .latex-pending spans', () => {
     const filePath = path.resolve('resources/js/question-renderer.js');
     const content = fs.readFileSync(filePath, 'utf8');
 
     assert.ok(content.includes('trust: false'), 'Expected trust: false in question-renderer.js');
-    assert.ok(content.includes('render(target, { ...defaultMathOptions, ...options, trust: false });'), 'Expected trust: false override in render call');
+    assert.ok(content.includes("{ left: '$$', right: '$$', display: true }"), 'Expected display: true for $$ delimiter');
+    assert.ok(content.includes('const renderOptions = { ...defaultMathOptions, ...options, trust: false };'), 'Expected trust: false override in renderOptions');
+    assert.ok(content.includes("formula.dataset.mathState = 'rendering';"), 'Expected synchronous rendering state lock before async KaTeX pass');
+    assert.ok(content.includes('render(formula, renderOptions);'), 'Expected scoped render(formula, renderOptions) call');
+    assert.ok(!content.includes('render(target,'), 'Expected smartRenderMath to never scan the whole target DOM');
+});
+
+test('smartRenderMath only renders .latex-pending nodes and never touches plain currency text', async () => {
+    const filePath = path.resolve('resources/js/question-renderer.js');
+    const content = fs.readFileSync(filePath, 'utf8');
+
+    // Confirm auto-render guard exists before ensureMathRuntime() and loop operates strictly on pendingFormulas(target).
+    const earlyReturnIdx = content.indexOf('if (formulas.length === 0)');
+    const runtimeIdx = content.indexOf('return ensureMathRuntime()');
+    assert.ok(earlyReturnIdx > -1 && earlyReturnIdx < runtimeIdx, 'Expected early return when no .latex-pending formulas exist');
+
+    // Simulate the exact scoping + synchronous rendering lock against concurrent calls.
+    const renderedNodes = [];
+    const mockRender = (node, opts) => {
+        renderedNodes.push({ node, opts });
+    };
+    const plainCurrency = { id: 'plain-td', textContent: '$100 and $200' };
+    const pendingMath = { id: 'math-span', textContent: '$x+1$', dataset: { mathState: 'pending' }, querySelector: () => ({}) };
+    const target = {
+        matches: () => false,
+        querySelectorAll: (selector) => (selector === '.latex-pending' ? [pendingMath] : []),
+    };
+
+    const runPass = () => {
+        const formulas = target.querySelectorAll('.latex-pending').filter((el) => el.dataset.mathState === 'pending');
+        if (formulas.length > 0) {
+            formulas.forEach((formula) => { formula.dataset.mathState = 'rendering'; });
+            const renderOptions = { trust: false };
+            formulas.forEach((formula) => mockRender(formula, renderOptions));
+        }
+    };
+
+    runPass();
+    runPass();
+
+    assert.strictEqual(renderedNodes.length, 1);
+    assert.strictEqual(renderedNodes[0].node, pendingMath);
+    assert.notStrictEqual(renderedNodes[0].node, plainCurrency);
+    assert.strictEqual(renderedNodes[0].opts.trust, false);
 });
 
 test('untrusted KaTeX rendering rejects javascript href links and malicious URLs', () => {

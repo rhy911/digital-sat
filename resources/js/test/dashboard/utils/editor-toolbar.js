@@ -45,16 +45,19 @@ export function getPremiumToolbar(activeEditorKey, changeCallback) {
                 const cm = editor.codemirror;
                 const selection = cm.getSelection();
                 if (selection) {
-                    cm.replaceSelection(`$$ ${selection} $$`);
+                    cm.replaceSelection(`$${selection.trim()}$`);
                 } else {
                     const cursor = cm.getCursor();
-                    cm.replaceRange("$$  $$", cursor);
-                    cm.setCursor(cursor.line, cursor.ch + 3);
+                    cm.replaceRange("$x$", cursor);
+                    cm.setSelection(
+                        { line: cursor.line, ch: cursor.ch + 1 },
+                        { line: cursor.line, ch: cursor.ch + 2 }
+                    );
                 }
                 if (changeCallback) changeCallback();
             },
             className: "bi bi-plus-circle",
-            title: "Insert LaTeX ($$)"
+            title: "Insert LaTeX ($)"
         },
         {
             name: "upload-image",

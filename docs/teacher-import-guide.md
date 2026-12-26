@@ -31,36 +31,38 @@ Tài liệu này hướng dẫn chi tiết các bước nhập liệu câu hỏi
 
 Chỉ có **ba quy tắc**. Không cần đếm dấu gạch chéo ngược.
 
-#### Quy tắc 1 — Bọc mọi công thức trong `$$...$$`
+#### Quy tắc 1 — Dùng `$...$` cho công thức nội dòng và `$$...$$` cho công thức khối (display block)
 
-Kể cả một biến đơn lẻ nằm giữa câu văn.
+Kể cả một biến đơn lẻ nằm giữa câu văn thì bọc trong `$...$`; dùng `$$...$$` trên dòng riêng cho phương trình đứng độc lập.
 
-* *Đúng*: `Tìm giá trị của $$x$$ trong phương trình $$x^2 + 5x = 6$$.`
+* *Đúng*: `Tìm giá trị của $x$ trong phương trình $x^2 + 5x = 6$.`
 * *Sai*: `Tìm giá trị của x trong phương trình x^2 + 5x = 6.`
+* *Giá tiền thuần (trong văn bản hoặc bảng HTML)*: gõ `\$100` (hoặc `$100` ở ô bảng đơn lẻ) — hệ thống unescape `\$` ngoài công thức và KaTeX chỉ xử lý vùng công thức do server đánh dấu, nên không bao giờ bị biến thành phương trình.
 
-#### Quy tắc 2 — Bên trong `$$...$$`, viết LaTeX bình thường
+#### Quy tắc 2 — Bên trong `$...$` / `$$...$$`, viết LaTeX bình thường
 
 Một dấu gạch chéo ngược, đúng như khi gõ trong bất kỳ tài liệu LaTeX nào. Hệ thống không cho Markdown động vào vùng công thức, nên không có ký hiệu nào cần "escape thêm".
 
 | Muốn hiện | Gõ |
 | :--- | :--- |
-| $ (đô-la) | `$$\$45$$` |
-| % (phần trăm) | `$$50\%$$` |
-| Phân số | `$$\frac{a}{b}$$` |
-| Căn thức | `$$\sqrt{x}$$` |
-| Số mũ | `$$x^2$$` |
-| Độ | `$$18^\circ$$` |
-| Chữ Hy Lạp | `$$\pi$$`, `$$\theta$$`, `$$\omega$$` |
-| So sánh | `$$\le$$`, `$$\ge$$`, `$$\neq$$` |
-| Tập hợp | `$$\{1, 2, 3\}$$` |
-| Đơn vị kèm số | `$$5\,\text{cm}$$` |
-| Phép nhân | `$$3 \times 4$$` hoặc `$$3 \cdot 4$$` |
+| $ (đô-la trong toán) | `$\$45$` |
+| $ (giá tiền thuần trong chữ/bảng) | `\$100` |
+| % (phần trăm) | `$50\%$` |
+| Phân số | `$\frac{a}{b}$` |
+| Căn thức | `$\sqrt{x}$` |
+| Số mũ | `$x^2$` |
+| Độ | `$18^\circ$` |
+| Chữ Hy Lạp | `$\pi$`, `$\theta$`, `$\omega$` |
+| So sánh | `$\le$`, `$\ge$`, `$\neq$` |
+| Tập hợp | `$\{1, 2, 3\}$` |
+| Đơn vị kèm số | `$5\,\text{cm}$` |
+| Phép nhân | `$3 \times 4$` hoặc `$3 \cdot 4$` |
 
 Ba lưu ý nhỏ:
 
 * **Không cần gõ `\displaystyle`.** Hệ thống tự thêm khi thấy `\frac`. Gõ thêm cũng không sao, không bị lặp.
 * **Không dùng dấu `*` để nhân** — dùng `\times` hoặc `\cdot`. Dấu `*` bị hiểu là cú pháp in nghiêng.
-* **Hệ phương trình**: nên tách thành hai khối `$$` đặt trên hai đoạn (cách nhau một dòng trống), vừa giống Bluebook vừa tránh rắc rối với `\\`:
+* **Hệ phương trình**: dùng khối `$$\begin{aligned}...\end{aligned}$$` đứng riêng dòng hoặc tách thành hai khối `$$` đặt trên hai đoạn (cách nhau một dòng trống), vừa giống Bluebook vừa tránh rắc rối với `\\`:
 
   ```text
   $$3x + 4y = 26$$
@@ -74,14 +76,15 @@ Ba lưu ý nhỏ:
 
 | Trong ô soạn thảo / file CSV | Trong file JSON |
 | :--- | :--- |
-| `$$50\%$$` | `"$$50\\%$$"` |
-| `$$\$45$$` | `"$$\\$45$$"` |
-| `$$\frac{a}{b}$$` | `"$$\\frac{a}{b}$$"` |
-| `$$\pi$$` | `"$$\\pi$$"` |
+| `$50\%$` | `"$50\\%$"` |
+| `$\$45$` | `"$\\$45$"` |
+| `\$100` (giá tiền thuần) | `"\\$100"` |
+| `$\frac{a}{b}$` | `"$\\frac{a}{b}$"` |
+| `$\pi$` | `"$\\pi$"` |
 
 > **Cảnh báo quan trọng.** Nếu quên nhân đôi trong file JSON, phần lớn công thức **hỏng âm thầm chứ không báo lỗi**: `\frac` bị JSON đọc thành ký tự điều khiển form-feed, `\text` thành dấu Tab, `\neq` thành ký tự xuống dòng. Hệ thống nay đã tự phát hiện và chặn ở bước Preview, nhưng cách chắc chắn nhất vẫn là bảo AI *"output valid JSON"* — khi đó AI tự escape đúng.
 
-*Ghi chú tương thích*: nội dung cũ viết theo lối nhân đôi (`$$\\%$$`, `$$\\$45$$`) vẫn hiển thị đúng, không cần sửa lại.
+*Ghi chú tương thích*: nội dung cũ viết theo lối nhân đôi (`\\%`, `\\$45`) vẫn hiển thị đúng, không cần sửa lại. Để chuyển đổi nội dung cũ dùng `$$...$$` nội dòng sang `$...$`, chạy `php artisan content:normalize-latex --inline-delimiters` (mặc định dry-run; thêm `--include-snapshots` hoặc `--include-community` nếu cần).
 
 ### 2.2. Bảng dữ liệu (HTML Table)
 Nếu câu hỏi hoặc bài đọc chứa bảng biểu có thể đọc được, hãy chuyển đổi nó thành định dạng HTML dạng bảng:
@@ -95,7 +98,7 @@ Nếu câu hỏi hoặc bài đọc chứa bảng biểu có thể đọc đư�
   </thead>
   <tbody>
     <tr>
-      <td>$$x = 1$$</td>
+      <td>$x = 1$</td>
       <td>12</td>
     </tr>
   </tbody>
@@ -173,18 +176,18 @@ File JSON chứa một mảng các đối tượng câu hỏi dưới khóa `ite
     {
       "question_number": 2,
       "question_type": "multiple_choice",
-      "stem": "The table below displays the values of variables $$x$$ and $$y$$. If the relationship is linear, what is the slope of the line?\n\n<table class=\"min-w-full divide-y divide-slate-200\"><thead><tr><th>$$x$$</th><th>$$y$$</th></tr></thead><tbody><tr><td>$$1$$</td><td>$$5$$</td></tr><tr><td>$$3$$</td><td>$$11$$</td></tr></tbody></table>",
+      "stem": "The table below displays the values of variables $x$ and $y$. If the relationship is linear, what is the slope of the line?\n\n<table class=\"min-w-full divide-y divide-slate-200\"><thead><tr><th>$x$</th><th>$y$</th></tr></thead><tbody><tr><td>1</td><td>5</td></tr><tr><td>3</td><td>11</td></tr></tbody></table>",
       "difficulty": "easy",
       "skill_domain": "algebra",
       "skill_subdomain": "linear_functions",
       "choices": {
-        "A": "$$2$$",
-        "B": "$$3$$",
-        "C": "$$5$$",
-        "D": "$$6$$"
+        "A": "$2$",
+        "B": "$3$",
+        "C": "$5$",
+        "D": "$6$"
       },
       "correct_choice": "B",
-      "explanation": "Using the slope formula $$m = \\frac{y_2 - y_1}{x_2 - x_1}$$, we get $$m = \\frac{11 - 5}{3 - 1} = \\frac{6}{2} = 3$$.",
+      "explanation": "Using the slope formula $m = \\frac{y_2 - y_1}{x_2 - x_1}$, we get $m = \\frac{11 - 5}{3 - 1} = \\frac{6}{2} = 3$.",
       "strategy_tip": "Select two coordinates from the HTML table to compute the slope.",
       "is_pretest": false,
       "calculator_allowed": true,
@@ -193,14 +196,14 @@ File JSON chứa một mảng các đối tượng câu hỏi dưới khóa `ite
     {
       "question_number": 3,
       "question_type": "student_produced_response",
-      "stem": "In the triangle shown, what is the value of $$\\tan(\\theta)$$?\n\n[Media:q03_triangle.png]",
+      "stem": "In the triangle shown, what is the value of $\\tan(\\theta)$?\n\n[Media:q03_triangle.png]",
       "difficulty": "hard",
       "skill_domain": "geometry_trigonometry",
       "skill_subdomain": "right_triangles_and_trigonometry",
       "spr_correct_answers": ["4/3", "1.33", "1.333"],
       "spr_hint": "Enter your answer as a fraction or decimal.",
-      "explanation": "In a right triangle, $$\\tan(\\theta) = \\frac{\\text{Opposite}}{\\text{Adjacent}} = \\frac{4}{3} \\approx 1.333$$.",
-      "strategy_tip": "Identify opposite and adjacent sides relative to angle $$\\theta$$ from the graph.",
+      "explanation": "In a right triangle, $\\tan(\\theta) = \\frac{\\text{Opposite}}{\\text{Adjacent}} = \\frac{4}{3} \\approx 1.333$.",
+      "strategy_tip": "Identify opposite and adjacent sides relative to angle $\\theta$ from the graph.",
       "is_pretest": false,
       "calculator_allowed": true,
       "external_id": "M-03-T1"
@@ -247,11 +250,11 @@ Dưới đây là nội dung thô của một file `.csv` chuẩn. Bạn có th�
 ```csv
 question_type,difficulty,skill_domain,skill_subdomain,stem,passage_content,passage_genre,choice_a_content,choice_b_content,choice_c_content,choice_d_content,correct_choice,spr_correct_answers,spr_hint,explanation,strategy_tip,common_mistakes,is_pretest,calculator_allowed,external_id
 multiple_choice,medium,craft_and_structure,words_in_context,"As used in the text, what does the word ""vital"" most nearly mean?","The researcher's notes were vital to the team's success.",natural_science,useless,essential,optional,secondary,B,,,The passage states that the notes were vital, which means essential.,Read context clues.,Do not pick secondary definitions if they don't fit.,0,1,RW-CSV-01
-student_produced_response,hard,algebra,linear_equations_in_one_variable,"If $$3x - 5 = 10$$, what is the value of $$x$$?",,,,,,,,5,Enter an integer.,Add 5 to both sides: $$3x = 15$$. Divide by 3: $$x = 5$$. ,Isolate the variable.,Check arithmetic carefully.,0,1,M-CSV-02
+student_produced_response,hard,algebra,linear_equations_in_one_variable,"If $3x - 5 = 10$, what is the value of $x$?",,,,,,,,5,Enter an integer.,Add 5 to both sides: $3x = 15$. Divide by 3: $x = 5$. ,Isolate the variable.,Check arithmetic carefully.,0,1,M-CSV-02
 ```
 *Lưu ý khi mở và lưu CSV bằng Excel*:
 
-- **LaTeX trong CSV viết y hệt như trong ô soạn thảo trên web**: một dấu gạch chéo ngược. `$$50\%$$`, `$$\$45$$`, `$$\frac{a}{b}$$`. **Không** nhân đôi — quy tắc nhân đôi chỉ áp dụng cho file JSON (xem mục 2.1, Quy tắc 3).
+- **LaTeX trong CSV viết y hệt như trong ô soạn thảo trên web**: một dấu gạch chéo ngược. `$50\%$`, `$\$45$`, `$\frac{a}{b}$`. **Không** nhân đôi — quy tắc nhân đôi chỉ áp dụng cho file JSON (xem mục 2.1, Quy tắc 3).
 - Đảm bảo lưu dưới định dạng **CSV UTF-8 (Comma delimited) (\*.csv)** để không bị lỗi hiển thị tiếng Việt hoặc các ký hiệu LaTeX.
 - Toàn bộ nội dung chứa dấu phẩy `,` hoặc dấu xuống dòng bắt buộc phải bọc trong cặp dấu nháy kép `""...""`. Dấu nháy kép nằm bên trong nội dung phải được nhân đôi thành `""""`.
 
@@ -307,60 +310,4 @@ student_produced_response,hard,algebra,linear_equations_in_one_variable,"If $$3x
 
 ## 5. PROMPT CHUYỂN ĐỔI DỮ LIỆU BẰNG AI (AI CONVERSION PROMPT)
 
-Giáo viên sao chép toàn bộ prompt dưới đây, dán vào ChatGPT hoặc Claude để chuyển đổi file tài liệu Word/PDF đề thi thô thành file JSON sẵn sàng import.
-
-> Bản prompt này được sinh ra từ `resources/views/components/admin/test-builder/questions/ai-conversion-prompt.blade.php`, và danh mục kỹ năng trong đó lấy thẳng từ `config/sat_taxonomy.php`. Bản trong ứng dụng (nút **Copy AI Prompt** ở màn hình Bulk Import) luôn là bản mới nhất.
-
-```text
-Convert a Digital SAT exam (Word/Google Doc) into import JSON. You transcribe; you never author.
-
-Overriding rules:
-- Output only what the document contains. Never invent, rephrase, translate, reorder, or rebalance the answer key.
-- Copy passages, stems and choices verbatim; fix only conversion typos.
-- A field not in the document is omitted, never guessed.
-- Output ONLY valid JSON: no code fences, no commentary.
-
-Shape: {"items": [ ... ]}
-
-multiple_choice:
-{"question_number":1,"question_type":"multiple_choice","passage":"Reading and Writing only; omit for Math","stem":"...","difficulty":"easy|medium|hard","skill_domain":"...","skill_subdomain":"...","choices":{"A":"...","B":"...","C":"...","D":"..."},"correct_choice":"B"}
-
-student_produced_response (Math grid-ins only):
-{"question_number":1,"question_type":"student_produced_response","stem":"...","difficulty":"...","skill_domain":"...","skill_subdomain":"...","spr_correct_answers":["4/3","1.33","1.333"]}
-
-Add ONLY when the document contains it: explanation, rationale_a/b/c/d, strategy_tip, common_mistakes, spr_hint (answer format only, never revealing the answer), is_pretest:true (unscored trial item), expected_time (estimated seconds to answer). No other keys — the system fills the rest.
-
-Field notes:
-- question_number: as printed, restarts at 1 per module; emit items in that order.
-- correct_choice: from the answer key, exactly one of A/B/C/D.
-- spr_correct_answers: every accepted form of the answer.
-- difficulty: the document's label if it has one, otherwise judge it.
-- skill_domain / skill_subdomain: copy exactly from the list below and keep the subdomain inside its own domain. The importer rejects anything else.
-
-Allowed skills:
-Reading and Writing
-  information_and_ideas: central_ideas_and_details, command_of_evidence, inferences
-  craft_and_structure: words_in_context, text_structure_and_purpose, cross_text_connections
-  expression_of_ideas: rhetorical_synthesis, transitions
-  standard_english_conventions: boundaries, form_structure_and_sense
-Math
-  algebra: linear_equations_in_one_variable, linear_functions, linear_equations_in_two_variables, systems_of_two_linear_equations_in_two_variables, linear_inequalities_in_one_or_two_variables
-  advanced_math: nonlinear_functions, nonlinear_equations_in_one_variable, systems_of_equations_in_two_variables, equivalent_expressions
-  problem_solving_data_analysis: ratios_rates_proportional_relationships_and_units, percentages, one_variable_data_distributions_and_measures_of_center_and_spread, two_variable_data_models_and_scatterplots, probability_and_conditional_probability, inference_from_sample_statistics_and_margin_of_error, evaluating_statistical_claims_observational_studies_and_experiments
-  geometry_trigonometry: area_and_volume, lines_angles_and_triangles, right_triangles_and_trigonometry, circles
-
-LaTeX and formatting:
-- Wrap every formula, variable, unit and symbol in $$...$$, even a lone variable: $$x^2$$, $$18^\circ$$.
-- Inside $$...$$ use plain LaTeX with ONE backslash: $$50\%$$, $$\$45$$, $$\frac{a}{b}$$, $$\pi$$, $$\{1,2\}$$, $$5\,\text{cm}$$.
-- Never write \displaystyle (added automatically). Never use a bare * to multiply — use \times or \cdot.
-- Systems of equations: two separate $$...$$ blocks split by a blank line, not \begin{cases}.
-- JSON escaping: double every backslash — "$$50\\%$$", "$$\\frac{a}{b}$$". A lone backslash corrupts silently instead of erroring, because \f \t \n \b are valid JSON escapes, so \frac \text \neq \beta turn into control characters.
-- \n\n starts a new paragraph; a single \n is only a space.
-- **bold**, *italic*, <u>underline</u>. Never start a line with "- " or "| " unless you mean a list or table.
-- Readable table: HTML <table class="min-w-full divide-y divide-slate-200">.
-- Any graph, figure, chart or picture-only table: put [Media:q##_description.png] at its exact spot (q05_graph.png, q12_triangle.png — never a generic name) and export that image under that filename.
-
-Check before output: every field traceable to the document; stem, choices and explanation describe the same question; correct_choice matches the key; domain and subdomain are on the list and belong together; the count of $$ is even in every field; no repeated stem; question_number gapless; optional fields present only if the document had them; valid JSON with every backslash doubled.
-
-Do not convert yet and do not ask for the document yet. First reply, under 100 words and in your own words: what you may take from the source versus never invent, which fields you omit, how you write and escape LaTeX, what you check before output. Then wait.
-```
+Bản prompt chuẩn (và luôn mới nhất, tự động đồng bộ danh mục kỹ năng từ `config/sat_taxonomy.php`) nằm tại `resources/views/components/admin/test-builder/questions/ai-conversion-prompt.blade.php`. Dùng nút **Copy AI Prompt** trong modal **Import Guide** ở màn hình Bulk Import để sao chép và dán vào ChatGPT hoặc Claude.

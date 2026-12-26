@@ -104,11 +104,11 @@
                         </p>
                         <ol class="list-decimal pl-5 text-sm text-slate-600 space-y-1.5 mt-1">
                             <li>
-                                <strong>Bọc mọi công thức trong <code>$$...$$</code></strong> — kể cả một biến đơn lẻ
-                                giữa câu văn: <code class="text-rose-600">Tìm $$x$$ biết $$x^2 + 5x = 6$$.</code>
+                                <strong>Dùng <code>$...$</code> cho công thức nội dòng và <code>$$...$$</code> cho công thức khối (display block)</strong> — kể cả một biến đơn lẻ
+                                giữa câu văn dùng <code>$...$</code>: <code class="text-rose-600">Tìm $x$ biết $x^2 + 5x = 6$.</code> Giá tiền thuần (ví dụ <code>\$100</code> trong văn bản hoặc bảng HTML) được hiển thị thành <code>$100</code>, không bị mở thành công thức.
                             </li>
                             <li>
-                                <strong>Bên trong <code>$$...$$</code>, viết LaTeX bình thường</strong> — một dấu gạch
+                                <strong>Bên trong <code>$...$</code> / <code>$$...$$</code>, viết LaTeX bình thường</strong> — một dấu gạch
                                 chéo ngược, đúng như mọi tài liệu LaTeX. Hệ thống không cho Markdown động vào vùng công
                                 thức nên không ký hiệu nào cần escape thêm.
                             </li>
@@ -128,20 +128,21 @@
                                     </tr>
                                 </thead>
                                 <tbody class="align-top">
-                                    <tr><td class="pr-3">Phần trăm</td><td class="pr-3"><code class="text-rose-600">$$50\%$$</code></td><td><code>"$$50\\%$$"</code></td></tr>
-                                    <tr><td class="pr-3">Đô-la</td><td class="pr-3"><code class="text-rose-600">$$\$45$$</code></td><td><code>"$$\\$45$$"</code></td></tr>
-                                    <tr><td class="pr-3">Phân số</td><td class="pr-3"><code class="text-rose-600">$$\frac{a}{b}$$</code></td><td><code>"$$\\frac{a}{b}$$"</code></td></tr>
-                                    <tr><td class="pr-3">Chữ Hy Lạp</td><td class="pr-3"><code class="text-rose-600">$$\pi$$</code></td><td><code>"$$\\pi$$"</code></td></tr>
-                                    <tr><td class="pr-3">Tập hợp</td><td class="pr-3"><code class="text-rose-600">$$\{1,2\}$$</code></td><td><code>"$$\\{1,2\\}$$"</code></td></tr>
-                                    <tr><td class="pr-3">Đơn vị</td><td class="pr-3"><code class="text-rose-600">$$5\,\text{cm}$$</code></td><td><code>"$$5\\,\\text{cm}$$"</code></td></tr>
+                                    <tr><td class="pr-3">Phần trăm</td><td class="pr-3"><code class="text-rose-600">$50\%$</code></td><td><code>"$50\\%$"</code></td></tr>
+                                    <tr><td class="pr-3">Đô-la (toán)</td><td class="pr-3"><code class="text-rose-600">$\$45$</code></td><td><code>"$\\$45$"</code></td></tr>
+                                    <tr><td class="pr-3">Giá tiền (chữ/bảng)</td><td class="pr-3"><code class="text-rose-600">\$100</code></td><td><code>"\\$100"</code></td></tr>
+                                    <tr><td class="pr-3">Phân số</td><td class="pr-3"><code class="text-rose-600">$\frac{a}{b}$</code></td><td><code>"$\\frac{a}{b}$"</code></td></tr>
+                                    <tr><td class="pr-3">Chữ Hy Lạp</td><td class="pr-3"><code class="text-rose-600">$\pi$</code></td><td><code>"$\\pi$"</code></td></tr>
+                                    <tr><td class="pr-3">Tập hợp</td><td class="pr-3"><code class="text-rose-600">$\{1,2\}$</code></td><td><code>"$\\{1,2\\}$"</code></td></tr>
+                                    <tr><td class="pr-3">Đơn vị</td><td class="pr-3"><code class="text-rose-600">$5\,\text{cm}$</code></td><td><code>"$5\\,\\text{cm}$"</code></td></tr>
                                 </tbody>
                             </table>
                         </div>
                         <ul class="list-disc pl-5 text-sm text-slate-600 space-y-1 mt-1.5">
                             <li><strong>Không cần gõ <code>\displaystyle</code></strong> — hệ thống tự thêm khi thấy <code>\frac</code>.</li>
                             <li><strong>Không dùng <code>*</code> để nhân</strong> — dùng <code>\times</code> hoặc <code>\cdot</code>, vì <code>*</code> bị hiểu là in nghiêng.</li>
-                            <li><strong>Hệ phương trình</strong>: tách thành hai khối <code>$$</code> cách nhau một dòng trống, thay cho <code>\begin{cases}</code>.</li>
-                            <li><strong>Xuống đoạn</strong>: để một dòng trống. Một lần xuống dòng đơn chỉ hiện thành dấu cách.</li>
+                            <li><strong>Hệ phương trình</strong>: đặt trong khối <code>$$\begin{aligned}...\end{aligned}$$</code> đứng riêng dòng, hoặc tách thành hai khối <code>$$</code> cách nhau một dòng trống, thay cho <code>\begin{cases}</code>.</li>
+                            <li><strong>Xuống đoạn</strong>: để một dòng trống. Một lần xuống dòng đơn sẽ hiển thị thành xuống dòng thật trong đoạn.</li>
                         </ul>
                         <p class="text-sm text-rose-700 leading-normal mt-1.5 bg-rose-50 border border-rose-200 rounded-lg p-2">
                             <strong>Cảnh báo:</strong> quên nhân đôi trong file JSON thì phần lớn công thức
@@ -150,8 +151,8 @@
                             tự phát hiện và chặn, nhưng cách chắc nhất là bảo AI <em>“output valid JSON”</em>.
                         </p>
                         <p class="text-sm text-slate-500 leading-normal">
-                            Nội dung cũ viết theo lối nhân đôi (<code>$$\\%$$</code>, <code>$$\\$45$$</code>) vẫn hiển
-                            thị đúng, không cần sửa lại.
+                            Nội dung cũ viết theo lối nhân đôi (<code>\\%</code>, <code>\\$45</code>) vẫn hiển
+                            thị đúng, không cần sửa lại. Khi cần chuyển dữ liệu cũ từ <code>$$...$$</code> nội dòng sang <code>$...$</code>, chạy <code>php artisan content:normalize-latex --inline-delimiters</code> (mặc định dry-run; thêm <code>--include-snapshots</code> hoặc <code>--include-community</code> nếu cần).
                         </p>
                     </div>
 
@@ -284,31 +285,31 @@
     {
       "question_number": 2,
       "question_type": "multiple_choice",
-      "stem": "Determine the slope of the linear relationship below:\n\n<table class=\"min-w-full divide-y divide-slate-200\"><thead><tr><th>$$x$$</th><th>$$y$$</th></tr></thead><tbody><tr><td>$$1$$</td><td>$$5$$</td></tr><tr><td>$$3$$</td><td>$$11$$</td></tr></tbody></table>",
+      "stem": "Determine the slope of the linear relationship below:\n\n<table class=\"min-w-full divide-y divide-slate-200\"><thead><tr><th>$x$</th><th>$y$</th></tr></thead><tbody><tr><td>1</td><td>5</td></tr><tr><td>3</td><td>11</td></tr></tbody></table>",
       "difficulty": "easy",
       "skill_domain": "algebra",
       "skill_subdomain": "linear_functions",
       "choices": {
-        "A": "$$2$$",
-        "B": "$$3$$",
-        "C": "$$5$$",
-        "D": "$$6$$"
+        "A": "$2$",
+        "B": "$3$",
+        "C": "$5$",
+        "D": "$6$"
       },
       "correct_choice": "B",
-      "explanation": "Slope formula gives $$(11 - 5)/(3 - 1) = 3$$.",
+      "explanation": "Slope formula gives $(11 - 5)/(3 - 1) = 3$.",
       "is_pretest": false,
       "calculator_allowed": true
     },
     {
       "question_number": 3,
       "question_type": "student_produced_response",
-      "stem": "In the triangle shown, what is the value of $$\\tan(\\theta)$$?\n\n[Media:q03_triangle.png]",
+      "stem": "In the triangle shown, what is the value of $\\tan(\\theta)$?\n\n[Media:q03_triangle.png]",
       "difficulty": "hard",
       "skill_domain": "geometry_trigonometry",
       "skill_subdomain": "right_triangles_and_trigonometry",
       "spr_correct_answers": ["4/3", "1.33", "1.333"],
       "spr_hint": "Enter your answer as a fraction or decimal.",
-      "explanation": "$$\\tan(\\theta) = \\text{Opposite}/\\text{Adjacent} = 4/3$$.",
+      "explanation": "$\\tan(\\theta) = \\text{Opposite}/\\text{Adjacent} = 4/3$.",
       "is_pretest": false,
       "calculator_allowed": true
     }

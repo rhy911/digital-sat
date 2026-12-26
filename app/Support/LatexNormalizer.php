@@ -21,8 +21,6 @@ namespace App\Support;
  */
 class LatexNormalizer
 {
-    private const MATH_SPAN = '/\$\$(.*?)\$\$/s';
-
     /**
      * ASCII punctuation CommonMark would have swallowed, minus `[`.
      *
@@ -42,7 +40,8 @@ class LatexNormalizer
 
     /**
      * Rewrite stored content from the legacy double-backslash convention to
-     * plain LaTeX, leaving prose outside `$$...$$` untouched.
+     * plain LaTeX inside both `$$...$$` and single `$...$` spans, leaving
+     * prose and Markdown code blocks untouched.
      *
      * Deliberately does NOT add `\displaystyle`: the renderer supplies that on
      * the fly, so writing it back would churn rows without changing output.
@@ -50,14 +49,85 @@ class LatexNormalizer
      */
     public static function rewriteStoredContent(?string $content): string
     {
-        if ($content === null || $content === '') {
+        if ($content === null || $content === '' || ! str_contains($content, '$')) {
             return (string) $content;
         }
 
+        $pattern = '/'
+            .QuestionContentRenderer::MARKDOWN_CODE_PATTERN
+            .'|(?<![\\\\$])\$\$(?P<dd>.*?)\$\$'
+            .'|(?<![\\\\$])\$(?!\$|\s)(?P<sd>(?:\\\\\\\\|\\\\\$|\\\\(?![\\\\$])|(?!\r?\n\s*\r?\n|'.QuestionContentRenderer::HTML_TAG_PATTERN.')[^$\\\\])+?)(?<!\s)\$(?!\$|\d)'
+            .'/is';
+
         return preg_replace_callback(
-            self::MATH_SPAN,
-            fn (array $matches): string => '$$'.self::collapseLegacyEscapes($matches[1]).'$$',
+            $pattern,
+            function (array $matches): string {
+                if (($matches['code_fence'] ?? '') !== '' || ($matches['code_tick'] ?? '') !== '') {
+                    return $matches[0];
+                }
+
+                if (isset($matches['dd']) && $matches['dd'] !== '') {
+                    return '$$'.self::collapseLegacyEscapes($matches['dd']).'$$';
+                }
+
+                return '$'.self::collapseLegacyEscapes($matches['sd'] ?? '').'$';
+            },
             $content
+        ) ?? $content;
+    }
+
+    /**
+     * Convert legacy inline `$$...$$` spans to single `$...$` while leaving
+     * code blocks, genuine display blocks, and unsafe edge cases untouched.
+     */
+    public static function convertInlineDoubleDollars(?string $content, bool $forceInlineSingleLine = false): string
+    {
+        if ($content === null || $content === '' || ! str_contains($content, '$$')) {
+            return (string) $content;
+        }
+
+        $displayEnvPattern = '/\\\\begin\{(?:aligned|align\*?|cases|array|p?b?v?B?V?matrix|gather\*?|equation\*?|split)\}/';
+        $pattern = '/'.QuestionContentRenderer::MARKDOWN_CODE_PATTERN.'|(?<![\\\\$])\$\$(?P<dd>.*?)\$\$/is';
+
+        return preg_replace_callback(
+            $pattern,
+            function (array $matches) use ($content, $forceInlineSingleLine, $displayEnvPattern): string {
+                $fullMatch = $matches[0][0];
+                if (($matches['code_fence'][0] ?? '') !== '' || ($matches['code_tick'][0] ?? '') !== '') {
+                    return $fullMatch;
+                }
+
+                $offset = (int) $matches[0][1];
+                $body = (string) $matches['dd'][0];
+                $trimmed = trim($body);
+                $endOffset = $offset + strlen($fullMatch);
+
+                if (
+                    $trimmed === ''
+                    || preg_match('/[\r\n]/', $body) === 1
+                    || preg_match($displayEnvPattern, $trimmed) === 1
+                    || preg_match('/(?<!\\\\)(?:\\\\\\\\)*\\\\$/', $trimmed) === 1
+                    || preg_match('/(?<!\\\\)(?:\\\\\\\\)*\$/', $trimmed) === 1
+                    || preg_match('/'.QuestionContentRenderer::HTML_TAG_PATTERN.'/i', $trimmed) === 1
+                    || ($endOffset < strlen($content) && ctype_digit($content[$endOffset]))
+                ) {
+                    return $fullMatch;
+                }
+
+                if (
+                    ! $forceInlineSingleLine
+                    && preg_match('/(?:^|\n)[ \t]*\z/', substr($content, 0, $offset)) === 1
+                    && preg_match('/\A[ \t.,;:]*(\r?\n|\z)/', substr($content, $endOffset)) === 1
+                ) {
+                    return $fullMatch;
+                }
+
+                return '$'.$trimmed.'$';
+            },
+            $content,
+            -1,
+            $count,
+            PREG_OFFSET_CAPTURE
         ) ?? $content;
     }
 

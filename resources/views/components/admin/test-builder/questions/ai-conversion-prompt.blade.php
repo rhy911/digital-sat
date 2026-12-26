@@ -37,16 +37,17 @@ Allowed skills:
 @endforeach
 
 LaTeX and formatting:
-- Wrap every formula, variable, unit and symbol in $$...$$, even a lone variable: $$x^2$$, $$18^\circ$$.
-- Inside $$...$$ use plain LaTeX with ONE backslash: $$50\%$$, $$\$45$$, $$\frac{a}{b}$$, $$\pi$$, $$\{1,2\}$$, $$5\,\text{cm}$$.
+- Use single $...$ for inline math (including lone variables: $x^2$, $18^\circ$) and reserve $$...$$ for standalone display blocks on their own line.
+- Inside $...$ / $$...$$ use plain LaTeX with ONE backslash: $50\%$, $\$45$, $\frac{a}{b}$, $\pi$, $\{1,2\}$, $5\,\text{cm}$.
+- Literal currency in prose and HTML tables: write \$100 (or plain $100 in single-value table cells); server unescapes \$ outside math and code blocks and KaTeX never scans outside math spans.
 - Never write \displaystyle (added automatically). Never use a bare * to multiply — use \times or \cdot.
-- Systems of equations: two separate $$...$$ blocks split by a blank line, not \begin{cases}.
-- JSON escaping: double every backslash — "$$50\\%$$", "$$\\frac{a}{b}$$". A lone backslash corrupts silently instead of erroring, because \f \t \n \b are valid JSON escapes, so \frac \text \neq \beta turn into control characters.
-- \n\n starts a new paragraph; a single \n is only a space.
+- Systems of equations: use a standalone $$\begin{aligned}...\end{aligned}$$ display block (or two separate $$...$$ blocks split by a blank line), not \begin{cases}.
+- JSON escaping: double every backslash — "$50\\%$", "$\\frac{a}{b}$", "\\$100". A lone backslash corrupts silently instead of erroring, because \f \t \n \b are valid JSON escapes, so \frac \text \neq \beta turn into control characters.
+- \n\n starts a new paragraph; a single \n renders as a line break inside the paragraph.
 - **bold**, *italic*, <u>underline</u>. Never start a line with "- " or "| " unless you mean a list or table.
 - Readable table: HTML <table class="min-w-full divide-y divide-slate-200">.
 - Any graph, figure, chart or picture-only table: put [Media:q##_description.png] at its exact spot (q05_graph.png, q12_triangle.png — never a generic name) and export that image under that filename.
 
-Check before output: every field traceable to the document; stem, choices and explanation describe the same question; correct_choice matches the key; domain and subdomain are on the list and belong together; the count of $$ is even in every field; no repeated stem; question_number gapless; optional fields present only if the document had them; valid JSON with every backslash doubled.
+Check before output: every field traceable to the document; stem, choices and explanation describe the same question; correct_choice matches the key; domain and subdomain are on the list and belong together; the count of $$ is even and every inline $...$ is properly paired in every field; no repeated stem; question_number gapless; optional fields present only if the document had them; valid JSON with every backslash doubled.
 
 Do not convert yet and do not ask for the document yet. First reply, under 100 words and in your own words: what you may take from the source versus never invent, which fields you omit, how you write and escape LaTeX, what you check before output. Then wait.

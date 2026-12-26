@@ -8,13 +8,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 /**
- * Rewrites stored question content from the legacy "double every backslash"
- * spelling to plain LaTeX.
- *
- * This is a clean-up, not a requirement: QuestionContentRenderer accepts both
- * conventions, so nothing breaks if this never runs. Running it lets the
- * database settle on one convention, which is what makes it safe to eventually
- * drop the compatibility shim in LatexNormalizer.
+ * Rewrites stored question content from legacy double-backslash LaTeX to plain
+ * LaTeX, and optionally converts legacy inline `$$...$$` spans to `$...$`.
  *
  * Writes go through the query builder rather than Eloquent on purpose: this
  * changes how content is spelled, not what it says, so content lock
@@ -24,9 +19,12 @@ class NormalizeStoredLatex extends Command
 {
     protected $signature = 'content:normalize-latex
                             {--apply : Write the changes (default is a dry run)}
+                            {--inline-delimiters : Also convert legacy inline $$...$$ spans to $...$}
+                            {--include-snapshots : Include published snapshot rows (default skips snapshots)}
+                            {--include-community : Also scan forum threads/replies and markdown blog posts}
                             {--samples=5 : How many before/after examples to print}';
 
-    protected $description = 'Rewrite legacy double-backslash LaTeX in question content to plain LaTeX';
+    protected $description = 'Rewrite legacy double-backslash LaTeX (and optionally inline $$...$$ delimiters) in stored content';
 
     /**
      * @var array<string, list<string>>
@@ -47,60 +45,102 @@ class NormalizeStoredLatex extends Command
     ];
 
     /**
-     * @var list<array{table: string, id: int, updates: array<string, string>}>
+     * @var array<string, list<string>>
      */
-    private array $pending = [];
+    private const COMMUNITY_TARGETS = [
+        'forum_threads' => ['body'],
+        'forum_replies' => ['body'],
+        'blog_posts' => ['body'],
+    ];
 
     public function handle(): int
     {
         $apply = (bool) $this->option('apply');
+        $inlineDelimiters = (bool) $this->option('inline-delimiters');
+        $includeSnapshots = (bool) $this->option('include-snapshots');
+        $includeCommunity = (bool) $this->option('include-community');
         $sampleBudget = max(0, (int) $this->option('samples'));
+
+        $targets = $includeCommunity ? array_merge(self::TARGETS, self::COMMUNITY_TARGETS) : self::TARGETS;
 
         $changes = [];
         $rowsScanned = 0;
+        $rowsUpdated = 0;
         $samples = [];
+        $backupHandle = null;
+        $backupPath = null;
 
-        foreach (self::TARGETS as $table => $columns) {
-            $query = DB::table($table)
-                ->select(array_merge(['id'], $columns));
+        try {
+            foreach ($targets as $table => $columns) {
+                $query = DB::table($table)->select(array_merge(['id'], $columns));
 
-            // Maintenance normalization must never rewrite published version snapshots
-            if ($table === 'questions') {
-                $query->where('is_snapshot', false);
-            } elseif ($table === 'answer_choices' || $table === 'question_explanations') {
-                $query->whereNotExists(function ($sub) use ($table) {
-                    $sub->select(DB::raw(1))
-                        ->from('questions')
-                        ->whereColumn('questions.id', "{$table}.question_id")
-                        ->where('questions.is_snapshot', true);
-                });
-            } elseif ($table === 'passages') {
-                $query->whereNotExists(function ($sub) {
-                    $sub->select(DB::raw(1))
-                        ->from('questions')
-                        ->whereColumn('questions.passage_id', 'passages.id')
-                        ->where('questions.is_snapshot', true);
-                });
-            }
+                if ($table === 'blog_posts') {
+                    $query->where('body_format', 'markdown');
+                } elseif (! $includeSnapshots) {
+                    // Maintenance normalization skips published snapshots unless explicitly opted in.
+                    if ($table === 'questions') {
+                        $query->where('is_snapshot', false);
+                    } elseif ($table === 'answer_choices' || $table === 'question_explanations') {
+                        $query->whereNotExists(function ($sub) use ($table): void {
+                            $sub->select(DB::raw(1))
+                                ->from('questions')
+                                ->whereColumn('questions.id', "{$table}.question_id")
+                                ->where('questions.is_snapshot', true);
+                        });
+                    } elseif ($table === 'passages') {
+                        $query->whereNotExists(function ($sub): void {
+                            $sub->select(DB::raw(1))
+                                ->from('questions')
+                                ->where(function ($match): void {
+                                    $match->whereColumn('questions.passage_id', 'passages.id')
+                                        ->orWhereColumn('questions.paired_passage_id', 'passages.id');
+                                })
+                                ->where('questions.is_snapshot', true);
+                        });
+                    }
+                }
 
-            $query->orderBy('id')
-                ->chunk(500, function ($rows) use ($table, $columns, &$changes, &$rowsScanned, &$samples, $sampleBudget) {
+                $forceInlineSingleLine = $table === 'answer_choices';
+
+                $query->chunkById(500, function ($rows) use (
+                    $table,
+                    $columns,
+                    $apply,
+                    $inlineDelimiters,
+                    $forceInlineSingleLine,
+                    $sampleBudget,
+                    &$changes,
+                    &$rowsScanned,
+                    &$rowsUpdated,
+                    &$samples,
+                    &$backupHandle,
+                    &$backupPath
+                ): void {
+                    $chunkUpdates = [];
+                    $chunkBackups = [];
+
                     foreach ($rows as $row) {
                         $rowsScanned++;
                         $updates = [];
+                        $originals = [];
 
                         foreach ($columns as $column) {
                             $original = $row->$column;
-                            if (! is_string($original) || ! str_contains($original, '$$')) {
+                            if (! is_string($original) || ! str_contains($original, '$')) {
                                 continue;
                             }
 
                             $rewritten = LatexNormalizer::rewriteStoredContent($original);
+                            if ($inlineDelimiters) {
+                                $rewritten = LatexNormalizer::convertInlineDoubleDollars($rewritten, $forceInlineSingleLine);
+                            }
+
                             if ($rewritten === $original) {
                                 continue;
                             }
 
                             $updates[$column] = $rewritten;
+                            $originals[$column] = $original;
                             $changes["{$table}.{$column}"] = ($changes["{$table}.{$column}"] ?? 0) + 1;
 
                             if (count($samples) < $sampleBudget) {
@@ -113,16 +153,44 @@ class NormalizeStoredLatex extends Command
                         }
 
                         if ($updates !== []) {
-                            $this->pending[] = ['table' => $table, 'id' => $row->id, 'updates' => $updates];
+                            $rowsUpdated++;
+                            $chunkUpdates[] = ['id' => $row->id, 'updates' => $updates];
+                            $chunkBackups[] = ['table' => $table, 'id' => $row->id, 'original' => $originals];
                         }
                     }
+
+                    if (! $apply || $chunkUpdates === []) {
+                        return;
+                    }
+
+                    if ($backupHandle === null) {
+                        [$backupHandle, $backupPath] = $this->openBackupStream($inlineDelimiters);
+                    }
+
+                    foreach ($chunkBackups as $entry) {
+                        fwrite($backupHandle, json_encode($entry, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)."\n");
+                    }
+                    fflush($backupHandle);
+
+                    DB::transaction(function () use ($table, $chunkUpdates): void {
+                        foreach ($chunkUpdates as $change) {
+                            DB::table($table)
+                                ->where('id', $change['id'])
+                                ->update($change['updates']);
+                        }
+                    });
                 });
+            }
+        } finally {
+            if (is_resource($backupHandle)) {
+                fclose($backupHandle);
+            }
         }
 
         $this->reportPlan($rowsScanned, $changes, $samples);
 
-        if ($this->pending === []) {
-            $this->info('Nothing to rewrite — stored content is already plain LaTeX.');
+        if ($rowsUpdated === 0) {
+            $this->info('Nothing to rewrite — stored content is already normalized.');
 
             return self::SUCCESS;
         }
@@ -134,18 +202,10 @@ class NormalizeStoredLatex extends Command
             return self::SUCCESS;
         }
 
-        $backupPath = $this->writeBackup();
-        $this->line("Backup written to: {$backupPath}");
-
-        DB::transaction(function () {
-            foreach ($this->pending as $change) {
-                DB::table($change['table'])
-                    ->where('id', $change['id'])
-                    ->update($change['updates']);
-            }
-        });
-
-        $this->info(count($this->pending).' row(s) rewritten.');
+        if ($backupPath !== null) {
+            $this->line("Backup written to: {$backupPath}");
+        }
+        $this->info("{$rowsUpdated} row(s) rewritten.");
 
         return self::SUCCESS;
     }
@@ -183,21 +243,25 @@ class NormalizeStoredLatex extends Command
         return mb_strimwidth($collapsed, 0, 160, '…');
     }
 
-    private function writeBackup(): string
+    /**
+     * Open a JSONL backup stream on the local disk so chunks flush incrementally
+     * without buffering the whole database in memory.
+     *
+     * @return array{0: resource, 1: string}
+     */
+    private function openBackupStream(bool $inlineDelimiters): array
     {
-        $rows = [];
-        foreach ($this->pending as $change) {
-            $original = DB::table($change['table'])->where('id', $change['id'])->first(array_keys($change['updates']));
-            $rows[] = [
-                'table' => $change['table'],
-                'id' => $change['id'],
-                'original' => (array) $original,
-            ];
+        $disk = Storage::disk('local');
+        $disk->makeDirectory('latex-normalization');
+        $prefix = $inlineDelimiters ? 'inline-delimiters-' : '';
+        $relativePath = 'latex-normalization/'.$prefix.now()->format('Y-m-d_His').'.jsonl';
+        $absolutePath = $disk->path($relativePath);
+
+        $handle = fopen($absolutePath, 'wb');
+        if ($handle === false) {
+            throw new \RuntimeException("Unable to open backup file for writing: {$absolutePath}");
         }
 
-        $path = 'latex-normalization/'.now()->format('Y-m-d_His').'.json';
-        Storage::disk('local')->put($path, json_encode($rows, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
-
-        return Storage::disk('local')->path($path);
+        return [$handle, $absolutePath];
     }
 }

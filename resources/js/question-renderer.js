@@ -7,7 +7,7 @@ window.renderMathInElement = renderMathInElement;
 
 export const defaultMathOptions = {
     delimiters: [
-        { left: '$$', right: '$$', display: false },
+        { left: '$$', right: '$$', display: true },
         { left: '$', right: '$', display: false },
         { left: '\\(', right: '\\)', display: false },
         { left: '\\[', right: '\\]', display: true },
@@ -87,10 +87,15 @@ export function smartRenderMath(element, options = {}) {
     if (!target) return Promise.resolve();
 
     const formulas = pendingFormulas(target);
+    if (formulas.length === 0) {
+        return Promise.resolve();
+    }
+
     const containers = new Set();
 
     formulas.forEach((formula) => {
         formula.dataset.latexSource ??= formula.textContent;
+        formula.dataset.mathState = 'rendering';
         const container = getMathContainer(formula);
         if (container) {
             container.dataset.mathContainerState = 'pending';
@@ -99,7 +104,10 @@ export function smartRenderMath(element, options = {}) {
     });
 
     return ensureMathRuntime().then(({ renderMathInElement: render }) => {
-        render(target, { ...defaultMathOptions, ...options, trust: false });
+        const renderOptions = { ...defaultMathOptions, ...options, trust: false };
+        formulas.forEach((formula) => {
+            render(formula, renderOptions);
+        });
 
         return new Promise((resolve) => {
             requestAnimationFrame(() => {
@@ -113,7 +121,7 @@ export function smartRenderMath(element, options = {}) {
                 });
 
                 containers.forEach((container) => {
-                    const stillPending = container.querySelector('.latex-pending[data-math-state="pending"]');
+                    const stillPending = container.querySelector('.latex-pending[data-math-state="pending"], .latex-pending[data-math-state="rendering"]');
                     if (!stillPending) {
                         delete container.dataset.mathContainerState;
                     }

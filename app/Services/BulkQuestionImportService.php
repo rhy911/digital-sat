@@ -9,6 +9,7 @@ use App\Models\Question;
 use App\Models\QuestionExplanation;
 use App\Models\Section;
 use App\Models\Test;
+use App\Support\QuestionContentRenderer;
 use App\Support\QuestionMediaUrl;
 use App\Support\SatTaxonomy;
 use Illuminate\Http\Request;
@@ -2251,18 +2252,19 @@ class BulkQuestionImportService
                 ]);
             }
 
-            if (preg_match('/\$\$[^$]*\t/', $value)) {
+            if (QuestionContentRenderer::hasTabInsideMath($value)) {
                 throw ValidationException::withMessages([
                     $path.'.'.$field => [
-                        "{$where} contains a tab inside a \$\$...\$\$ formula, which usually means \"\\text\" was written with a single backslash in the JSON file.",
+                        "{$where} contains a tab inside a math formula, which usually means \"\\text\" was written with a single backslash in the JSON file.",
                     ],
                 ]);
             }
 
-            if (substr_count($value, '$$') % 2 !== 0) {
+            $displayDelimiterCount = preg_match_all('/(?<!\\\\)(?:\\\\\\\\)*\$\$/', $value);
+            if ($displayDelimiterCount % 2 !== 0) {
                 throw ValidationException::withMessages([
                     $path.'.'.$field => [
-                        "{$where} has unbalanced \$\$ delimiters — ".substr_count($value, '$$').' found, and every formula must open and close with $$.',
+                        "{$where} has unbalanced \$\$ delimiters — {$displayDelimiterCount} found, and every display formula must open and close with \$\$.",
                     ],
                 ]);
             }

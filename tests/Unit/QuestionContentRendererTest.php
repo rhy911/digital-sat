@@ -80,10 +80,11 @@ MARKDOWN);
         $html = QuestionContentRenderer::markdown('$$x$$ and $y$ and \\(z\\) and \\[w\\]');
 
         $this->assertSame(4, substr_count($html, 'class="latex-pending'));
-        $this->assertSame(1, substr_count($html, 'latex-pending--display'));
-        $this->assertStringContainsString('data-math-state="pending">$$x$$</span>', $html);
-        $this->assertStringContainsString('data-math-state="pending">$y$</span>', $html);
-        $this->assertStringContainsString('data-math-state="pending">\\[w\\]</span>', $html);
+        $this->assertSame(2, substr_count($html, 'latex-pending--display'));
+        $this->assertStringContainsString('class="latex-pending latex-pending--display" data-math-state="pending">$$x$$</span>', $html);
+        $this->assertStringContainsString('class="latex-pending" data-math-state="pending">$y$</span>', $html);
+        $this->assertStringContainsString('class="latex-pending" data-math-state="pending">$z$</span>', $html);
+        $this->assertStringContainsString('class="latex-pending latex-pending--display" data-math-state="pending">\\[w\\]</span>', $html);
     }
 
     /**
@@ -161,11 +162,116 @@ MARKDOWN);
     public function test_it_renders_math_inside_html_tables(): void
     {
         $html = QuestionContentRenderer::markdown(
-            '<table><tbody><tr><td>$$\frac{1}{2}$$</td><td>$$50\%$$</td></tr></tbody></table>'
+            '<table><tbody><tr><td>$$\frac{1}{2}$$</td><td>$$50\%$$</td><td>$\frac{3}{4}$</td><td>$25\%$</td></tr></tbody></table>'
         );
 
-        $this->assertStringContainsString('<td><span class="latex-pending" data-math-state="pending">$$\displaystyle \frac{1}{2}$$</span></td>', $html);
-        $this->assertStringContainsString('<td><span class="latex-pending" data-math-state="pending">$$50\%$$</span></td>', $html);
+        $this->assertStringContainsString('<td><span class="latex-pending latex-pending--display" data-math-state="pending">$$\displaystyle \frac{1}{2}$$</span></td>', $html);
+        $this->assertStringContainsString('<td><span class="latex-pending latex-pending--display" data-math-state="pending">$$50\%$$</span></td>', $html);
+        $this->assertStringContainsString('<td><span class="latex-pending" data-math-state="pending">$\displaystyle \frac{3}{4}$</span></td>', $html);
+        $this->assertStringContainsString('<td><span class="latex-pending" data-math-state="pending">$25\%$</span></td>', $html);
+    }
+
+    public function test_it_unescapes_literal_dollars_and_stops_math_from_crossing_table_or_paragraph_boundaries(): void
+    {
+        $cases = [
+            'table escaped dollars' => [
+                '<table><tbody><tr><td>\$100</td><td>\$200</td></tr></tbody></table>',
+                '<table><tbody><tr><td>$100</td><td>$200</td></tr></tbody></table>',
+            ],
+            'table raw dollars in adjacent cells' => [
+                '<table><tbody><tr><td>$100</td><td>$200</td></tr></tbody></table>',
+                '<table><tbody><tr><td>$100</td><td>$200</td></tr></tbody></table>',
+            ],
+            'table escaped dollar range' => [
+                '<table><tbody><tr><td>\$100 to \$200</td></tr></tbody></table>',
+                '<table><tbody><tr><td>$100 to $200</td></tr></tbody></table>',
+            ],
+            'table raw dollar range' => [
+                '<table><tbody><tr><td>$100–$200</td></tr></tbody></table>',
+                '<table><tbody><tr><td>$100–$200</td></tr></tbody></table>',
+            ],
+            'prose escaped dollars' => [
+                'Cost is \$100 and \$200.',
+                '<p>Cost is $100 and $200.</p>',
+            ],
+            'prose raw dollars' => [
+                'Cost is $100 and $200.',
+                '<p>Cost is $100 and $200.</p>',
+            ],
+        ];
+
+        foreach ($cases as $label => [$input, $expected]) {
+            $html = QuestionContentRenderer::markdown($input);
+            $this->assertStringContainsString($expected, $html, $label);
+            $this->assertStringNotContainsString('latex-pending', $html, $label);
+        }
+
+        $twoParagraphs = QuestionContentRenderer::markdown("Price is \$100.\n\nTax is \$20.");
+        $this->assertStringNotContainsString('latex-pending', $twoParagraphs);
+        $this->assertSame(2, substr_count($twoParagraphs, '<p>'));
+
+        $twoRawParagraphs = QuestionContentRenderer::markdown("Price is $100.\n\nTax is $20.");
+        $this->assertStringNotContainsString('latex-pending', $twoRawParagraphs);
+        $this->assertSame(2, substr_count($twoRawParagraphs, '<p>'));
+    }
+
+    public function test_it_preserves_inline_math_alongside_literal_currency_and_code_blocks(): void
+    {
+        $mixed = QuestionContentRenderer::markdown('A \$100 jacket is discounted by $x\%$ to $\$100 - \$x$.');
+        $this->assertStringContainsString('A $100 jacket is discounted by <span class="latex-pending" data-math-state="pending">$x\%$</span> to <span class="latex-pending" data-math-state="pending">$\$100 - \$x$</span>.', $mixed);
+
+        foreach (['"$30$"', '"$-4$"', '"$2,688$"', '$180$ gallons', '$x < 5$', '$a<b$'] as $snippet) {
+            $rendered = QuestionContentRenderer::markdown($snippet);
+            $this->assertStringContainsString('class="latex-pending"', $rendered, $snippet);
+        }
+
+        $inlineCode = QuestionContentRenderer::markdown('Use `\$100` in code.');
+        $this->assertStringContainsString('<code>\$100</code>', $inlineCode);
+
+        $htmlPreCode = QuestionContentRenderer::markdown('<pre><code>\$100</code></pre>');
+        $this->assertStringContainsString('<pre><code>\$100</code></pre>', $htmlPreCode);
+    }
+
+    public function test_it_handles_inequalities_self_closing_tags_parens_code_spans_attributes_and_tab_detection(): void
+    {
+        // Valid SAT inequalities must never be misidentified as HTML tags.
+        foreach (['$0 <x \text{ and } x> 1$', '$a<b \text{ and } c>d$'] as $ineq) {
+            $rendered = QuestionContentRenderer::markdown($ineq);
+            $this->assertStringContainsString('class="latex-pending"', $rendered, $ineq);
+        }
+
+        // Self-closing <br/> must not bridge separate currency values.
+        $withBr = QuestionContentRenderer::markdown('<td>$100<br/>$200</td>');
+        $this->assertStringNotContainsString('latex-pending', $withBr);
+
+        // \(...\) supports inner spaces and trailing digits without Pandoc single-$ restrictions.
+        $parens = QuestionContentRenderer::markdown('Value \( x + 1 \) and \(x\)2.');
+        $this->assertStringContainsString('class="latex-pending" data-math-state="pending">$ x + 1 $</span>', $parens);
+        $this->assertStringContainsString('class="latex-pending" data-math-state="pending">$x$</span>2', $parens);
+
+        // Code blocks and inline code spans preserve delimiters and escapes verbatim.
+        $this->assertStringContainsString('<code>\(foo\)</code>', QuestionContentRenderer::markdown('`\(foo\)`'));
+        $codeAndMath = QuestionContentRenderer::markdown('`$` and $x = 1$');
+        $this->assertStringContainsString('<code>$</code>', $codeAndMath);
+        $this->assertStringContainsString('class="latex-pending" data-math-state="pending">$x = 1$</span>', $codeAndMath);
+        $this->assertStringContainsString('<code>\$100</code>', QuestionContentRenderer::markdown('``\$100``'));
+        $this->assertStringContainsString("<pre><code>\\\$100\n</code></pre>", QuestionContentRenderer::markdown("````\n\\\$100\n````"));
+        $this->assertStringContainsString("<pre><code>\\\$100\n</code></pre>", QuestionContentRenderer::markdown("    \\\$100"));
+        $this->assertStringContainsString('<td>\$100</td>', QuestionContentRenderer::markdown('<td>\\\\\$100</td>'));
+
+        // Math inside HTML attributes is restored as raw text, never injected as <span>.
+        $img = QuestionContentRenderer::markdown('![$x$](/a.png)');
+        $this->assertStringContainsString('alt="$x$"', $img);
+        $this->assertStringNotContainsString('latex-pending', $img);
+
+        // Tab-in-math detector catches leading/inner tabs and skips adjacent separate formulas.
+        $this->assertTrue(QuestionContentRenderer::hasTabInsideMath("$\tan(\\theta)$"));
+        $this->assertTrue(QuestionContentRenderer::hasTabInsideMath("$\theta$"));
+        $this->assertTrue(QuestionContentRenderer::hasTabInsideMath("$\text{cm}$"));
+        $this->assertTrue(QuestionContentRenderer::hasTabInsideMath("\$\\$45\text{ each}\$"));
+        $this->assertFalse(QuestionContentRenderer::hasTabInsideMath("<td>\$x\$</td>\t<td>\$y\$</td>"));
+        $this->assertFalse(QuestionContentRenderer::hasTabInsideMath("\$\$x=1\$\$\t\$\$y=2\$\$"));
+        $this->assertFalse(QuestionContentRenderer::hasTabInsideMath("<td>\$100</td>\t<td>\$x\$</td>"));
     }
 
     public function test_it_leaves_an_unmatched_delimiter_alone(): void
@@ -248,7 +354,7 @@ MARKDOWN);
 | --- | --- |
 | Value $$x$$ | Fraction $$\frac{1}{2}$$ |
 TABLE,
-                ['<table>', '<th>Column 1</th>', '<td>Value <span class="latex-pending" data-math-state="pending">$$x$$</span></td>', '<td>Fraction <span class="latex-pending" data-math-state="pending">$$\displaystyle \frac{1}{2}$$</span></td>'],
+                ['<table>', '<th>Column 1</th>', '<td>Value <span class="latex-pending latex-pending--display" data-math-state="pending">$$x$$</span></td>', '<td>Fraction <span class="latex-pending latex-pending--display" data-math-state="pending">$$\displaystyle \frac{1}{2}$$</span></td>'],
             ],
             'unsafe HTML sanitized' => [
                 '<div onclick="evil()">Safe text</div><script>bad()</script><iframe src="javascript:alert(1)"></iframe>',

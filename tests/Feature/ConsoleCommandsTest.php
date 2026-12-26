@@ -2,11 +2,15 @@
 
 namespace Tests\Feature;
 
+use App\Models\AnswerChoice;
+use App\Models\BlogPost;
+use App\Models\Question;
 use App\Models\Test;
 use App\Models\User;
 use App\Support\PdfDocument;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class ConsoleCommandsTest extends TestCase
@@ -66,6 +70,85 @@ class ConsoleCommandsTest extends TestCase
     {
         $this->artisan('content:normalize-latex')
             ->assertExitCode(0);
+    }
+
+    public function test_normalize_latex_command_inline_delimiters_and_flags(): void
+    {
+        Storage::fake('local');
+
+        $draftQuestion = Question::create([
+            'stem' => "Find \$\$x\$\$ given:\n\n\$\$x + 1 = 2\$\$",
+            'question_type' => Question::TYPE_MCQ,
+            'difficulty' => 'easy',
+            'skill_domain' => 'algebra',
+            'is_snapshot' => false,
+        ]);
+        $draftChoice = AnswerChoice::create([
+            'question_id' => $draftQuestion->id,
+            'label' => 'A',
+            'content' => '$$1$$',
+            'is_correct' => true,
+            'order' => 1,
+        ]);
+
+        $snapshotQuestion = Question::create([
+            'stem' => 'Find $$y$$ in snapshot.',
+            'question_type' => Question::TYPE_MCQ,
+            'difficulty' => 'easy',
+            'skill_domain' => 'algebra',
+            'is_snapshot' => true,
+        ]);
+        $snapshotChoice = AnswerChoice::create([
+            'question_id' => $snapshotQuestion->id,
+            'label' => 'A',
+            'content' => '$$3$$',
+            'is_correct' => true,
+            'order' => 1,
+        ]);
+
+        $author = User::factory()->teacher()->create();
+        $mdPost = BlogPost::create([
+            'teacher_id' => $author->id,
+            'title' => 'Markdown Post',
+            'category' => 'Math',
+            'body' => 'Check $$z = 0$$ here.',
+            'body_format' => 'markdown',
+            'published_at' => now(),
+        ]);
+
+        // Dry run must leave rows unchanged.
+        $this->artisan('content:normalize-latex', ['--inline-delimiters' => true])
+            ->expectsOutputToContain('Dry run.')
+            ->assertExitCode(0);
+
+        $this->assertSame("Find \$\$x\$\$ given:\n\n\$\$x + 1 = 2\$\$", $draftQuestion->fresh()->stem);
+        $this->assertSame('$$1$$', $draftChoice->fresh()->content);
+
+        // --apply in the SAME process must not leak dry-run pending state or touch snapshots/community.
+        $this->artisan('content:normalize-latex', ['--inline-delimiters' => true, '--apply' => true])
+            ->expectsOutputToContain('2 row(s) rewritten.')
+            ->assertExitCode(0);
+
+        $this->assertSame("Find \$x\$ given:\n\n\$\$x + 1 = 2\$\$", $draftQuestion->fresh()->stem);
+        $this->assertSame('$1$', $draftChoice->fresh()->content);
+        $this->assertSame('Find $$y$$ in snapshot.', $snapshotQuestion->fresh()->stem);
+        $this->assertSame('$$3$$', $snapshotChoice->fresh()->content);
+        $this->assertSame('Check $$z = 0$$ here.', $mdPost->fresh()->body);
+        $this->assertCount(1, Storage::disk('local')->files('latex-normalization'));
+
+        // Explicit opt-in converts snapshots and markdown community posts.
+        $this->artisan('content:normalize-latex', [
+            '--inline-delimiters' => true,
+            '--include-snapshots' => true,
+            '--include-community' => true,
+            '--apply' => true,
+        ])
+            ->expectsOutputToContain('3 row(s) rewritten.')
+            ->assertExitCode(0);
+
+        $this->assertSame('Find $y$ in snapshot.', $snapshotQuestion->fresh()->stem);
+        $this->assertSame('$3$', $snapshotChoice->fresh()->content);
+        $this->assertSame('Check $z = 0$ here.', $mdPost->fresh()->body);
     }
 
     public function test_audit_score_candidates_command(): void
