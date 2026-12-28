@@ -45,7 +45,7 @@
                                 @endphp
                                 <div class="flex items-start gap-3 rounded-lg border p-3 text-sm {{ $isCorrectChoice ? 'border-emerald-300 bg-emerald-50 text-emerald-950 font-medium' : ($isStudentChoice ? 'border-rose-300 bg-rose-50 text-rose-950' : 'border-slate-200 bg-white text-slate-800') }}">
                                     <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-bold {{ $isCorrectChoice ? 'bg-emerald-600 text-white' : ($isStudentChoice ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-700') }}">{{ $choice['label'] }}</span>
-                                    <div class="prose prose-slate max-w-none flex-1 leading-normal">{!! $choice['content'] !!}</div>
+                                    <div class="prose prose-slate max-w-none flex-1 leading-normal choice-content">{!! $choice['content'] !!}</div>
                                     @if ($isCorrectChoice)
                                         <span class="text-xs font-bold text-emerald-700 uppercase tracking-wide shrink-0">Correct</span>
                                     @elseif ($isStudentChoice)

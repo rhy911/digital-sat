@@ -152,7 +152,7 @@
                         </p>
                         <p class="text-sm text-slate-500 leading-normal">
                             Nội dung cũ viết theo lối nhân đôi (<code>\\%</code>, <code>\\$45</code>) vẫn hiển
-                            thị đúng, không cần sửa lại. Khi cần chuyển dữ liệu cũ từ <code>$$...$$</code> nội dòng sang <code>$...$</code>, chạy <code>php artisan content:normalize-latex --inline-delimiters</code> (mặc định dry-run; thêm <code>--include-snapshots</code> hoặc <code>--include-community</code> nếu cần).
+                            thị đúng, không cần sửa lại.
                         </p>
                     </div>
 

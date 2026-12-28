@@ -96,6 +96,13 @@ class QuestionContentRenderer
      */
     public const MARKDOWN_CODE_PATTERN = '(?P<code_fence>`{3,}|~{3,})[\s\S]*?(?P=code_fence)|(?P<code_tick>`+)(?!`)(?:(?!\r?\n\s*\r?\n).)+?(?<!`)(?P=code_tick)(?!`)';
 
+    /**
+     * Single-`$` inline math span (shared with `LatexNormalizer`). Guards prevent
+     * crossing blank lines/HTML tags or bridging currency into adjacent math
+     * (e.g. `Costs $5 ($x$).`, `$5-$x$`, `$5/$x$`).
+     */
+    public const INLINE_MATH_PATTERN = '(?<![\\\\$])\$(?!\$|\s|\d[\d,.]*[\-\/–—]\$)(?P<sd>(?:\\\\\\\\|\\\\\$|\\\\(?![\\\\$])|(?!\r?\n\s*\r?\n|'.self::HTML_TAG_PATTERN.')[^$\\\\])+?)(?<![\s(\[{])\$(?!\$|\d)';
+
     public static function markdown(?string $content): string
     {
         // Math is pulled out before CommonMark runs: CommonMark treats `\` +
@@ -107,6 +114,9 @@ class QuestionContentRenderer
         $html = Str::markdown(QuestionMediaUrl::normalizeMarkdown($source), [
             'html_input' => 'allow',
             'allow_unsafe_links' => false,
+            'renderer' => [
+                'soft_break' => "<br>\n",
+            ],
         ]);
 
         return self::sanitizeDom($html, false, 2, $mathSpans);
@@ -160,7 +170,7 @@ class QuestionContentRenderer
      * Rebuild untrusted Blog HTML into a fresh DOM. Media URLs come only from
      * authorized records supplied by the caller, never from author HTML.
      *
-     * @param array<string, array{url: string, width: int, height: int}> $media
+     * @param  array<string, array{url: string, width: int, height: int}>  $media
      */
     public static function blogHtml(?string $html, array $media = []): string
     {
@@ -249,7 +259,9 @@ class QuestionContentRenderer
 
                 continue;
             }
-            $tag = match ($tag) { 'h1' => 'h2', 'b' => 'strong', 'i' => 'em', default => $tag };
+            $tag = match ($tag) {
+                'h1' => 'h2', 'b' => 'strong', 'i' => 'em', default => $tag
+            };
             $element = $document->createElement($tag);
             if (in_array($tag, ['p', 'h2', 'h3', 'h4', 'h5', 'h6'], true) && in_array($child->getAttribute('data-blog-align'), ['center', 'right'], true)) {
                 $element->setAttribute('data-blog-align', $child->getAttribute('data-blog-align'));
@@ -312,7 +324,7 @@ class QuestionContentRenderer
      * Swap supported math spans for inert tokens so CommonMark cannot reinterpret
      * their delimiters, keeping normalized LaTeX aside for restoration.
      *
-     * @return array{0: string, 1: array<string, array{open: string, close: string, math: string, display: bool, raw: string}>}
+     * @return array{0: string, 1: array<string, array{rendered: string, display: bool, raw: string}>}
      */
     private static function extractMathSpans(string $content): array
     {
@@ -326,10 +338,10 @@ class QuestionContentRenderer
 
         $pattern = '/'
             .self::MARKDOWN_CODE_PATTERN
-            .'|(?<![\\\\$])\$\$(?P<dd>.*?)\$\$'
-            .'|(?<![\\\\$])\\\\\[(?P<br>.*?)\\\\\]'
-            .'|(?<![\\\\$])\\\\\((?P<pr>.*?)\\\\\)'
-            .'|(?<![\\\\$])\$(?!\$|\s)(?P<sd>(?:\\\\\\\\|\\\\\$|\\\\(?![\\\\$])|(?!\r?\n\s*\r?\n|'.self::HTML_TAG_PATTERN.')[^$\\\\])+?)(?<!\s)\$(?!\$|\d)'
+            .'|(?<![\\\\$])\$\$(?P<dd>.+?)\$\$'
+            .'|(?<![\\\\$])\\\\\[(?P<br>.+?)\\\\\]'
+            .'|(?<![\\\\$])\\\\\((?P<pr>.+?)\\\\\)'
+            .'|'.self::INLINE_MATH_PATTERN
             .'/is';
 
         $replaced = preg_replace_callback(
@@ -342,32 +354,15 @@ class QuestionContentRenderer
                 $token = 'mathspan'.$nonce.'i'.$index.'end';
                 $index++;
 
-                if (isset($matches['dd']) && $matches['dd'] !== '') {
-                    $open = '$$';
-                    $close = '$$';
-                    $body = $matches['dd'];
-                    $display = true;
-                } elseif (isset($matches['br']) && $matches['br'] !== '') {
-                    $open = '\\[';
-                    $close = '\\]';
-                    $body = $matches['br'];
-                    $display = true;
-                } elseif (isset($matches['pr']) && $matches['pr'] !== '') {
-                    $open = '$';
-                    $close = '$';
-                    $body = $matches['pr'];
-                    $display = false;
-                } else {
-                    $open = '$';
-                    $close = '$';
-                    $body = $matches['sd'] ?? '';
-                    $display = false;
-                }
+                [$open, $close, $body, $display] = match (true) {
+                    ($matches['dd'] ?? '') !== '' => ['$$', '$$', $matches['dd'], true],
+                    ($matches['br'] ?? '') !== '' => ['\\[', '\\]', $matches['br'], true],
+                    ($matches['pr'] ?? '') !== '' => ['$', '$', $matches['pr'], false],
+                    default => ['$', '$', $matches['sd'] ?? '', false],
+                };
 
                 $spans[$token] = [
-                    'open' => $open,
-                    'close' => $close,
-                    'math' => LatexNormalizer::normalizeMath($body),
+                    'rendered' => $open.LatexNormalizer::normalizeMath($body).$close,
                     'display' => $display,
                     'raw' => $matches[0],
                 ];
@@ -387,11 +382,7 @@ class QuestionContentRenderer
      */
     public static function hasTabInsideMath(string $content): bool
     {
-        if (! str_contains($content, "\t")) {
-            return false;
-        }
-
-        if (! str_contains($content, '$') && ! str_contains($content, '\\[') && ! str_contains($content, '\\(')) {
+        if (! str_contains($content, "\t") || (! str_contains($content, '$') && ! str_contains($content, '\\[') && ! str_contains($content, '\\('))) {
             return false;
         }
 
@@ -399,14 +390,13 @@ class QuestionContentRenderer
         // created by unescaped JSON \t escapes are caught as inside math.
         $pattern = '/'
             .self::MARKDOWN_CODE_PATTERN
-            .'|(?<!\\\\)(?:\\\\\\\\)*\$\$(?P<dd>.*?)\$\$'
-            .'|(?<!\\\\)(?:\\\\\\\\)*\\\\\[(?P<br>.*?)\\\\\]'
-            .'|(?<!\\\\)(?:\\\\\\\\)*\\\\\((?P<pr>.*?)\\\\\)'
-            .'|(?<![\\\\$])\$(?!\$| )(?P<sd>(?:\\\\\\\\|\\\\\$|\\\\(?![\\\\$])|(?!\r?\n\s*\r?\n|'.self::HTML_TAG_PATTERN.')[^$\\\\])+?)(?<! )\$(?!\$|\d)'
+            .'|(?<!\\\\)(?:\\\\\\\\)*\$\$.+?\$\$'
+            .'|(?<!\\\\)(?:\\\\\\\\)*\\\\\[.+?\\\\\]'
+            .'|(?<!\\\\)(?:\\\\\\\\)*\\\\\(.+?\\\\\)'
+            .'|(?<![\\\\$])\$(?!\$| )(?:\\\\\\\\|\\\\\$|\\\\(?![\\\\$])|(?!\r?\n\s*\r?\n|'.self::HTML_TAG_PATTERN.')[^$\\\\])+?(?<![ (\[{])\$(?!\$|\d)'
             .'/is';
 
-        $matched = preg_match_all($pattern, $content, $matches, PREG_SET_ORDER);
-        if (! $matched) {
+        if (! preg_match_all($pattern, $content, $matches, PREG_SET_ORDER)) {
             return false;
         }
 
@@ -415,11 +405,8 @@ class QuestionContentRenderer
                 continue;
             }
 
-            foreach (['dd', 'br', 'pr', 'sd'] as $group) {
-                $body = $match[$group] ?? '';
-                if ($body !== '' && str_contains($body, "\t")) {
-                    return true;
-                }
+            if (str_contains($match[0], "\t")) {
+                return true;
             }
         }
 
@@ -427,7 +414,7 @@ class QuestionContentRenderer
     }
 
     /**
-     * @param  array<string, array{open: string, close: string, math: string, display: bool, raw: string}>  $mathSpans
+     * @param  array<string, array{rendered: string, display: bool, raw: string}>  $mathSpans
      */
     private static function sanitizeDom(
         string $html,
@@ -468,6 +455,9 @@ class QuestionContentRenderer
         }
 
         self::sanitizeChildren($document, $root, $community, $headingShift, $mathSpans);
+        if (! $community) {
+            self::stripBreaksAroundBlockInlineElements($root);
+        }
 
         $clean = '';
         foreach ($root->childNodes as $child) {
@@ -478,6 +468,67 @@ class QuestionContentRenderer
         libxml_use_internal_errors($previous);
 
         return $clean;
+    }
+
+    private static function isBlockInlineElement(?DOMNode $node): bool
+    {
+        if (! $node instanceof DOMElement) {
+            return false;
+        }
+
+        $tag = strtolower($node->tagName);
+
+        return $tag === 'img' || ($tag === 'span' && str_contains($node->getAttribute('class'), 'latex-pending--display'));
+    }
+
+    /**
+     * Remove a single CommonMark soft-break `<br>` (and surrounding whitespace
+     * nodes) immediately before or after display math / images so block-like
+     * elements never produce a blank "ghost" line underneath or above them.
+     */
+    private static function stripBreaksAroundBlockInlineElements(DOMNode $node): void
+    {
+        foreach (iterator_to_array($node->childNodes) as $child) {
+            if (! $child instanceof DOMElement) {
+                continue;
+            }
+
+            if (in_array(strtolower($child->tagName), ['code', 'pre'], true)) {
+                continue;
+            }
+
+            if (! self::isBlockInlineElement($child)) {
+                self::stripBreaksAroundBlockInlineElements($child);
+
+                continue;
+            }
+
+            foreach (['previousSibling', 'nextSibling'] as $dir) {
+                $wsNodes = [];
+                $cursor = $child->$dir;
+                while ($cursor instanceof DOMText && trim($cursor->nodeValue ?? '') === '') {
+                    $wsNodes[] = $cursor;
+                    $cursor = $cursor->$dir;
+                }
+
+                if ($cursor instanceof DOMElement && strtolower($cursor->tagName) === 'br') {
+                    foreach ($wsNodes as $ws) {
+                        $ws->parentNode?->removeChild($ws);
+                    }
+                    $pastBr = $cursor->$dir;
+                    $cursor->parentNode?->removeChild($cursor);
+                    if ($pastBr instanceof DOMText) {
+                        $pastBr->nodeValue = $dir === 'previousSibling'
+                            ? rtrim($pastBr->nodeValue ?? '', "\r\n")
+                            : ltrim($pastBr->nodeValue ?? '', "\r\n");
+                    }
+                } elseif ($dir === 'nextSibling' && self::isBlockInlineElement($cursor)) {
+                    foreach ($wsNodes as $ws) {
+                        $ws->parentNode?->removeChild($ws);
+                    }
+                }
+            }
+        }
     }
 
     private static function findMinHeadingLevel(DOMNode $node): ?int
@@ -501,7 +552,7 @@ class QuestionContentRenderer
     }
 
     /**
-     * @param  array<string, array{open: string, close: string, math: string, display: bool, raw: string}>  $mathSpans
+     * @param  array<string, array{rendered: string, display: bool, raw: string}>  $mathSpans
      */
     private static function sanitizeChildren(
         DOMDocument $document,
@@ -510,6 +561,7 @@ class QuestionContentRenderer
         int $headingShift,
         array $mathSpans,
         bool $insideCode = false,
+        bool $insideHtmlCell = false,
     ): void {
         $allowedElements = $community
             ? array_values(array_diff(self::ALLOWED_ELEMENTS, ['img', 'div', 'span']))
@@ -517,7 +569,7 @@ class QuestionContentRenderer
 
         foreach (iterator_to_array($node->childNodes) as $child) {
             if ($child instanceof DOMText) {
-                if (! $insideCode && str_contains($child->nodeValue ?? '', '\\$')) {
+                if (! $insideCode && $insideHtmlCell && str_contains($child->nodeValue ?? '', '\\$')) {
                     $child->nodeValue = preg_replace_callback(
                         '/(\\\\*\\\\)\$/',
                         fn (array $m): string => str_repeat('\\', intdiv(strlen($m[1]), 2)).'$',
@@ -544,9 +596,10 @@ class QuestionContentRenderer
             }
 
             $childInsideCode = $insideCode || in_array($tagName, ['code', 'pre'], true);
+            $childInsideHtmlCell = $insideHtmlCell || in_array($tagName, ['table', 'td', 'th', 'caption'], true);
 
             if (! in_array($tagName, $allowedElements, true)) {
-                self::sanitizeChildren($document, $child, $community, $headingShift, $mathSpans, $childInsideCode);
+                self::sanitizeChildren($document, $child, $community, $headingShift, $mathSpans, $childInsideCode, $childInsideHtmlCell);
                 self::unwrapElement($child);
 
                 continue;
@@ -564,12 +617,12 @@ class QuestionContentRenderer
             }
 
             self::sanitizeAttributes($child, $community, $mathSpans);
-            self::sanitizeChildren($document, $child, $community, $headingShift, $mathSpans, $childInsideCode);
+            self::sanitizeChildren($document, $child, $community, $headingShift, $mathSpans, $childInsideCode, $childInsideHtmlCell);
         }
     }
 
     /**
-     * @param  array<string, array{open: string, close: string, math: string, display: bool, raw: string}>  $mathSpans
+     * @param  array<string, array{rendered: string, display: bool, raw: string}>  $mathSpans
      */
     private static function replaceMathTokensInTextNode(
         DOMDocument $document,
@@ -602,7 +655,7 @@ class QuestionContentRenderer
                     $span = $document->createElement('span');
                     $span->setAttribute('class', $spanData['display'] ? 'latex-pending latex-pending--display' : 'latex-pending');
                     $span->setAttribute('data-math-state', 'pending');
-                    $span->appendChild($document->createTextNode($spanData['open'].$spanData['math'].$spanData['close']));
+                    $span->appendChild($document->createTextNode($spanData['rendered']));
                     $textNode->parentNode->insertBefore($span, $textNode);
                 }
             } else {
@@ -614,7 +667,7 @@ class QuestionContentRenderer
     }
 
     /**
-     * @param  array<string, array{open: string, close: string, math: string, display: bool, raw: string}>  $mathSpans
+     * @param  array<string, array{rendered: string, display: bool, raw: string}>  $mathSpans
      */
     private static function restoreMathText(string $value, array $mathSpans): string
     {
@@ -640,7 +693,7 @@ class QuestionContentRenderer
     }
 
     /**
-     * @param  array<string, array{open: string, close: string, math: string, display: bool, raw: string}>  $mathSpans
+     * @param  array<string, array{rendered: string, display: bool, raw: string}>  $mathSpans
      */
     private static function sanitizeAttributes(DOMElement $element, bool $community, array $mathSpans): void
     {

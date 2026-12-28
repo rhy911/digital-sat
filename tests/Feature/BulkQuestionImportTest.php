@@ -237,6 +237,13 @@ class BulkQuestionImportTest extends TestCase
         ])->assertCreated();
     }
 
+    public function test_it_ignores_unbalanced_double_dollars_inside_code_spans(): void
+    {
+        $this->importItems([
+            $this->readingWritingItem(['stem' => 'Use `$$` for display math in Markdown.']),
+        ])->assertCreated();
+    }
+
     public function test_it_rejects_exact_duplicate_questions_within_one_import(): void
     {
         $this->assertImportRejects(

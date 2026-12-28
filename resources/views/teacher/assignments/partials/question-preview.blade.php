@@ -159,7 +159,7 @@
         @if($userAnswer->question?->passage?->content)
             <div class="p-4 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-700 leading-relaxed max-h-60 overflow-y-auto shadow-inner">
                 <span class="text-sm font-bold text-slate-400 uppercase tracking-wider block mb-2">Passage</span>
-                <div class="prose prose-sm max-w-none text-slate-800">
+                <div class="prose prose-sm max-w-none text-slate-800 math-content">
                     {!! \App\Support\QuestionContentRenderer::markdown($userAnswer->question->passage->content) !!}
                 </div>
             </div>
@@ -168,7 +168,7 @@
         <!-- Question Stem -->
         <div class="text-sm text-slate-900 font-medium leading-relaxed">
             <span class="text-sm font-bold text-slate-400 uppercase tracking-wider block mb-1">Question Prompt</span>
-            <div class="prose prose-sm max-w-none text-slate-900">
+            <div class="prose prose-sm max-w-none text-slate-900 math-content">
                 {!! \App\Support\QuestionContentRenderer::markdown($userAnswer->question?->stem) !!}
             </div>
         </div>
@@ -189,7 +189,7 @@
                                 {{ $isCorrectChoice ? 'bg-emerald-500 border-emerald-600 text-white shadow-sm' : ($isStudentChoice && !$isCorrectChoice ? 'bg-rose-500 border-rose-600 text-white shadow-sm' : 'bg-slate-100 border-slate-300 text-slate-600') }}">
                                 {{ $choice->label }}
                             </div>
-                            <div class="text-sm leading-normal flex-1 prose prose-sm max-w-none {{ $isCorrectChoice ? 'text-emerald-950 font-medium' : ($isStudentChoice && !$isCorrectChoice ? 'text-rose-950 font-medium' : 'text-slate-800') }}">
+                            <div class="text-sm leading-normal flex-1 prose prose-sm max-w-none choice-content {{ $isCorrectChoice ? 'text-emerald-950 font-medium' : ($isStudentChoice && !$isCorrectChoice ? 'text-rose-950 font-medium' : 'text-slate-800') }}">
                                 {!! \App\Support\QuestionContentRenderer::markdown($choice->content) !!}
                             </div>
 
@@ -244,7 +244,7 @@
                 <div>
                     <span class="text-sm font-bold text-indigo-800 uppercase tracking-wider block mb-2">Explanation</span>
                     @if ($hasExplText)
-                        <div class="text-sm text-indigo-900 leading-relaxed prose prose-sm max-w-none">
+                        <div class="text-sm text-indigo-900 leading-relaxed prose prose-sm max-w-none math-content">
                             {!! \App\Support\QuestionContentRenderer::markdown($userAnswer->question->explanation->explanation) !!}
                         </div>
                     @else
@@ -271,7 +271,7 @@
                                             <span class="inline-block text-sm font-bold uppercase tracking-wider text-rose-800 mb-0.5">Student choice</span>
                                         @endif
                                         @if ($rationaleHtml)
-                                            <div class="leading-relaxed prose prose-sm max-w-none">{!! $rationaleHtml !!}</div>
+                                            <div class="leading-relaxed prose prose-sm max-w-none math-content">{!! $rationaleHtml !!}</div>
                                         @elseif ($isCorrectChoice && $hasExplText)
                                             <p class="m-0 italic text-slate-500">Correct answer — see the explanation above.</p>
                                         @else

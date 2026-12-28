@@ -1625,6 +1625,63 @@ body.product-ui,
     }
 }
 
+:is(.product-ui, .public-site) {
+    & :is(
+            .question-content,
+            .math-content,
+            .sd-passage-content,
+            .sd-modal-question-box,
+            .sd-modal-expl-box,
+            .sd-rationale-item__body
+        ) {
+        & p + p {
+            margin-top: 0.75rem;
+        }
+
+        & .latex-pending--display {
+            margin: 0.5rem 0;
+            max-width: 100%;
+            overflow-x: auto;
+            overflow-y: hidden;
+
+            &:has(+ .latex-pending--display) {
+                margin-bottom: 0;
+            }
+
+            & + .latex-pending--display {
+                margin-top: 0.35rem;
+            }
+
+            & .katex-display {
+                margin: 0;
+            }
+        }
+    }
+
+    & :is(.drill-choice, .sd-choice-text, .choice-content) {
+        & p {
+            margin: 0;
+        }
+
+        & .latex-pending--display {
+            margin: 0.25rem 0;
+            max-width: 100%;
+            overflow-x: auto;
+            overflow-y: hidden;
+
+            & + .latex-pending--display {
+                margin-top: 0.25rem;
+            }
+
+            & .katex-display,
+            & .katex-display > .katex {
+                margin: 0;
+                text-align: left;
+            }
+        }
+    }
+}
+
 @media (forced-colors: active) {
     .product-ui
         :is(

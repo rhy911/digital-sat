@@ -478,7 +478,7 @@ export async function renderLivePreviewCard(block) {
                     <div class="rounded-full flex items-center justify-center font-bold text-white shrink-0 ${isCorrect ? 'bg-emerald-600' : 'bg-slate-400'}" style="width: 20px; height: 20px; font-size: 10px;">
                         ${label}
                     </div>
-                    <div class="grow question-content">${content}</div>
+                    <div class="grow question-content choice-content">${content}</div>
                 </div>
             `;
         });

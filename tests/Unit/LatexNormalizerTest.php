@@ -81,4 +81,46 @@ class LatexNormalizerTest extends TestCase
         $this->assertSame('Find $x$ and $y$.', $once);
         $this->assertSame($once, LatexNormalizer::convertInlineDoubleDollars($once));
     }
+
+    public function test_it_preserves_row_breaks_before_signed_terms_and_alignment_tabs(): void
+    {
+        $legacy = <<<'LATEX'
+$$\begin{cases}kx-6y=18\\\-4x+3y=9\end{cases}$$
+LATEX;
+        $expected = <<<'LATEX'
+$$\begin{cases}kx-6y=18\\-4x+3y=9\end{cases}$$
+LATEX;
+
+        $once = LatexNormalizer::rewriteStoredContent($legacy);
+
+        $this->assertSame($expected, $once);
+        $this->assertSame($once, LatexNormalizer::rewriteStoredContent($once));
+
+        foreach ([
+            <<<'LATEX'
+\begin{cases}kx-6y=18\\-4x+3y=9\end{cases}
+LATEX,
+            <<<'LATEX'
+\begin{cases}x=1\\+2y=4\end{cases}
+LATEX,
+            <<<'LATEX'
+\begin{aligned}a=1\\(x+1)=0\end{aligned}
+LATEX,
+            <<<'LATEX'
+\begin{aligned}a=1\\*b=2\end{aligned}
+LATEX,
+            <<<'LATEX'
+\begin{aligned}x=1\\&y=2\end{aligned}
+LATEX,
+        ] as $math) {
+            $this->assertSame($math, LatexNormalizer::normalizeMath($math), $math);
+        }
+    }
+
+    public function test_it_preserves_empty_double_dollars_and_adjacent_currency_dollars(): void
+    {
+        $this->assertSame('$$$$', LatexNormalizer::rewriteStoredContent('$$$$'));
+        $this->assertSame('Cost $$x$$$5', LatexNormalizer::convertInlineDoubleDollars('Cost $$x$$$5'));
+        $this->assertSame('$5$$x$$', LatexNormalizer::convertInlineDoubleDollars('$5$$x$$'));
+    }
 }

@@ -84,7 +84,7 @@ Ba lưu ý nhỏ:
 
 > **Cảnh báo quan trọng.** Nếu quên nhân đôi trong file JSON, phần lớn công thức **hỏng âm thầm chứ không báo lỗi**: `\frac` bị JSON đọc thành ký tự điều khiển form-feed, `\text` thành dấu Tab, `\neq` thành ký tự xuống dòng. Hệ thống nay đã tự phát hiện và chặn ở bước Preview, nhưng cách chắc chắn nhất vẫn là bảo AI *"output valid JSON"* — khi đó AI tự escape đúng.
 
-*Ghi chú tương thích*: nội dung cũ viết theo lối nhân đôi (`\\%`, `\\$45`) vẫn hiển thị đúng, không cần sửa lại. Để chuyển đổi nội dung cũ dùng `$$...$$` nội dòng sang `$...$`, chạy `php artisan content:normalize-latex --inline-delimiters` (mặc định dry-run; thêm `--include-snapshots` hoặc `--include-community` nếu cần).
+*Ghi chú tương thích*: nội dung cũ viết theo lối nhân đôi (`\\%`, `\\$45`) vẫn hiển thị đúng, không cần sửa lại.
 
 ### 2.2. Bảng dữ liệu (HTML Table)
 Nếu câu hỏi hoặc bài đọc chứa bảng biểu có thể đọc được, hãy chuyển đổi nó thành định dạng HTML dạng bảng:

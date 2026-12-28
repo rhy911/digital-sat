@@ -22,13 +22,15 @@ namespace App\Support;
 class LatexNormalizer
 {
     /**
-     * ASCII punctuation CommonMark would have swallowed, minus `[`.
+     * Genuine single-backslash LaTeX math punctuation escapes and spacing
+     * commands (`\%`, `\$`, `\{`, `\}`, `\_`, `\#`, `\,`, `\;`, `\:`, `\!`,
+     * `\|`) that legacy CommonMark content doubled.
      *
-     * `\\[` is excluded because `\\[6pt]` is a genuine LaTeX row break with
-     * spacing, so collapsing it to `\[` would turn it into a display-math
-     * delimiter.
+     * Excludes characters like `-`, `+`, `(`, `[`, `*`, `&` that legitimately
+     * follow a LaTeX row break (`\\-4x`, `\\[6pt]`, `\\*`, `\\&`) so row
+     * breaks are never collapsed to a single backslash.
      */
-    private const LEGACY_ESCAPED_PUNCTUATION = '!"#$%&\'()*+,-./:;<=>?@]^_`{|}~';
+    private const LEGACY_ESCAPED_PUNCTUATION = '%${}_#,;:!|';
 
     /**
      * Render-time normalization of a single math span (delimiters stripped).
@@ -55,8 +57,8 @@ class LatexNormalizer
 
         $pattern = '/'
             .QuestionContentRenderer::MARKDOWN_CODE_PATTERN
-            .'|(?<![\\\\$])\$\$(?P<dd>.*?)\$\$'
-            .'|(?<![\\\\$])\$(?!\$|\s)(?P<sd>(?:\\\\\\\\|\\\\\$|\\\\(?![\\\\$])|(?!\r?\n\s*\r?\n|'.QuestionContentRenderer::HTML_TAG_PATTERN.')[^$\\\\])+?)(?<!\s)\$(?!\$|\d)'
+            .'|(?<![\\\\$])\$\$(?P<dd>.+?)\$\$'
+            .'|'.QuestionContentRenderer::INLINE_MATH_PATTERN
             .'/is';
 
         return preg_replace_callback(
@@ -86,12 +88,12 @@ class LatexNormalizer
             return (string) $content;
         }
 
-        $displayEnvPattern = '/\\\\begin\{(?:aligned|align\*?|cases|array|p?b?v?B?V?matrix|gather\*?|equation\*?|split)\}/';
+        $unsafeBodyPattern = '/\\\\begin\{(?:aligned|align\*?|cases|array|p?b?v?B?V?matrix|gather\*?|equation\*?|split)\}|(?<!\\\\)(?:\\\\\\\\)*\\\\$|(?<!\\\\)(?:\\\\\\\\)*\$|'.QuestionContentRenderer::HTML_TAG_PATTERN.'/i';
         $pattern = '/'.QuestionContentRenderer::MARKDOWN_CODE_PATTERN.'|(?<![\\\\$])\$\$(?P<dd>.*?)\$\$/is';
 
         return preg_replace_callback(
             $pattern,
-            function (array $matches) use ($content, $forceInlineSingleLine, $displayEnvPattern): string {
+            function (array $matches) use ($content, $forceInlineSingleLine, $unsafeBodyPattern): string {
                 $fullMatch = $matches[0][0];
                 if (($matches['code_fence'][0] ?? '') !== '' || ($matches['code_tick'][0] ?? '') !== '') {
                     return $fullMatch;
@@ -101,22 +103,23 @@ class LatexNormalizer
                 $body = (string) $matches['dd'][0];
                 $trimmed = trim($body);
                 $endOffset = $offset + strlen($fullMatch);
+                $beforeSlice = substr($content, 0, $offset);
+                $lineStart = strrpos($beforeSlice, "\n");
+                $beforeLine = $lineStart === false ? $beforeSlice : substr($beforeSlice, $lineStart + 1);
 
                 if (
                     $trimmed === ''
-                    || preg_match('/[\r\n]/', $body) === 1
-                    || preg_match($displayEnvPattern, $trimmed) === 1
-                    || preg_match('/(?<!\\\\)(?:\\\\\\\\)*\\\\$/', $trimmed) === 1
-                    || preg_match('/(?<!\\\\)(?:\\\\\\\\)*\$/', $trimmed) === 1
-                    || preg_match('/'.QuestionContentRenderer::HTML_TAG_PATTERN.'/i', $trimmed) === 1
-                    || ($endOffset < strlen($content) && ctype_digit($content[$endOffset]))
+                    || strpbrk($body, "\r\n") !== false
+                    || preg_match($unsafeBodyPattern, $trimmed) === 1
+                    || ($endOffset < strlen($content) && (ctype_digit($content[$endOffset]) || $content[$endOffset] === '$'))
+                    || (preg_match_all('/(?<![\\\\$])\$(?!\$)/', $beforeLine) % 2) === 1
                 ) {
                     return $fullMatch;
                 }
 
                 if (
                     ! $forceInlineSingleLine
-                    && preg_match('/(?:^|\n)[ \t]*\z/', substr($content, 0, $offset)) === 1
+                    && preg_match('/(?:^|\n)[ \t]*\z/', $beforeSlice) === 1
                     && preg_match('/\A[ \t.,;:]*(\r?\n|\z)/', substr($content, $endOffset)) === 1
                 ) {
                     return $fullMatch;

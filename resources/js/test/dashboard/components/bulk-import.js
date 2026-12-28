@@ -718,9 +718,9 @@ export function renderPreview(items) {
             const title = (typeof item.passage === 'object' && item.passage?.source_title) || '';
             if (content.trim()) {
                 passageHtml = `
-                    <div class="p-3.5 mb-3 bg-slate-50 border-l-4 border-brand rounded-r-lg">
+                    <div class="p-3.5 mb-3 bg-slate-50 border border-slate-200 rounded-xl">
                         <h6 class="text-brand text-sm font-bold mb-1.5 flex items-center gap-1">${icon('justify-left', 'w-4 h-4')} Passage</h6>
-                        <div class="passage-content text-slate-700 text-sm leading-relaxed max-h-44 overflow-y-auto">
+                        <div class="passage-content question-content text-slate-700 text-sm leading-relaxed max-h-44 overflow-y-auto">
                             ${content}
                         </div>
                         ${title ? `<div class="mt-2 text-slate-500 text-sm">Source: ${escapeHtml(title)}</div>` : ''}
@@ -748,7 +748,7 @@ export function renderPreview(items) {
                             <div class="p-3 border rounded-xl ${c.is_correct ? 'bg-emerald-50 border-emerald-300' : 'bg-white border-slate-200'}">
                                 <div class="flex items-center gap-2">
                                     <strong class="flex items-center justify-center w-6 h-6 rounded-full bg-slate-100 border border-slate-200 text-sm text-slate-700">${escapeHtml(c.label)}</strong>
-                                    <div class="grow text-sm text-slate-800">${content}</div>
+                                    <div class="grow question-content choice-content text-sm text-slate-800">${content}</div>
                                     ${c.is_correct ? icon('check-circle-fill', 'w-4 h-4 text-emerald-600 shrink-0') : ''}
                                 </div>
                             </div>
@@ -776,7 +776,7 @@ export function renderPreview(items) {
             expHtml = `
                 <div class="mt-3 p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm">
                     <h6 class="font-bold text-slate-700 mb-1 flex items-center gap-1">${icon('info-circle', 'w-4 h-4 text-brand')} Explanation</h6>
-                    <div class="text-slate-700 leading-relaxed">${item.explanation_html || escapeHtml(item.explanation)}</div>
+                    <div class="question-content text-slate-700 leading-relaxed">${item.explanation_html || escapeHtml(item.explanation)}</div>
                 </div>
             `;
         }
@@ -801,7 +801,7 @@ export function renderPreview(items) {
                     ${passageHtml}
                     <div>
                         <h6 class="text-sm font-bold text-slate-500 uppercase tracking-wider mb-1.5">Question Stem</h6>
-                        <div class="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm leading-relaxed">${stemProcessed}</div>
+                        <div class="p-3.5 bg-slate-50 border border-slate-200 rounded-xl question-content text-slate-900 text-sm leading-relaxed">${stemProcessed}</div>
                     </div>
                     ${choicesHtml}
                     ${sprHtml}

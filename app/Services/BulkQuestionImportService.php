@@ -2260,7 +2260,8 @@ class BulkQuestionImportService
                 ]);
             }
 
-            $displayDelimiterCount = preg_match_all('/(?<!\\\\)(?:\\\\\\\\)*\$\$/', $value);
+            $outsideCode = preg_replace('/'.QuestionContentRenderer::MARKDOWN_CODE_PATTERN.'/is', '', $value) ?? $value;
+            $displayDelimiterCount = preg_match_all('/(?<!\\\\)(?:\\\\\\\\)*\$\$/', $outsideCode);
             if ($displayDelimiterCount % 2 !== 0) {
                 throw ValidationException::withMessages([
                     $path.'.'.$field => [

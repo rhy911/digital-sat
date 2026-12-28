@@ -58,14 +58,15 @@ MARKDOWN);
     public static function plainLatexProvider(): array
     {
         return [
-            'percent'        => ['$$50\%$$', '$$50\%$$'],
-            'dollar'         => ['$$\$45$$', '$$\$45$$'],
-            'set braces'     => ['$$\{1,2\}$$', '$$\{1,2\}$$'],
-            'thin space'     => ['$$5\,\text{cm}$$', '$$5\,\text{cm}$$'],
-            'norm bars'      => ['$$\|v\|$$', '$$\|v\|$$'],
-            'hash'           => ['$$\#S$$', '$$\#S$$'],
+            'percent' => ['$$50\%$$', '$$50\%$$'],
+            'dollar' => ['$$\$45$$', '$$\$45$$'],
+            'set braces' => ['$$\{1,2\}$$', '$$\{1,2\}$$'],
+            'thin space' => ['$$5\,\text{cm}$$', '$$5\,\text{cm}$$'],
+            'norm bars' => ['$$\|v\|$$', '$$\|v\|$$'],
+            'hash' => ['$$\#S$$', '$$\#S$$'],
             'letter command' => ['$$\pi\theta\sqrt{2}$$', '$$\pi\theta\sqrt{2}$$'],
-            'row break'      => ['$$\begin{cases}a\\\\b\end{cases}$$', '$$\begin{cases}a\\\\b\end{cases}$$'],
+            'row break' => ['$$\begin{cases}a\\\\b\end{cases}$$', '$$\begin{cases}a\\\\b\end{cases}$$'],
+            'row break before negative term' => ['$$\begin{cases}kx-6y=18\\\\-4x+3y=9\end{cases}$$', '$$\begin{cases}kx-6y=18\\\\-4x+3y=9\end{cases}$$'],
         ];
     }
 
@@ -96,10 +97,10 @@ MARKDOWN);
     public static function legacyEscapedLatexProvider(): array
     {
         return [
-            'percent'    => ['$$50\\\%$$', '$$50\%$$'],
-            'dollar'     => ['$$\\\$45$$', '$$\$45$$'],
+            'percent' => ['$$50\\\%$$', '$$50\%$$'],
+            'dollar' => ['$$\\\$45$$', '$$\$45$$'],
             'set braces' => ['$$\\\{1,2\\\}$$', '$$\{1,2\}$$'],
-            'row break'  => ['$$\begin{cases}a\\\\\b\end{cases}$$', '$$\begin{cases}a\\\\b\end{cases}$$'],
+            'row break' => ['$$\begin{cases}a\\\\\b\end{cases}$$', '$$\begin{cases}a\\\\b\end{cases}$$'],
         ];
     }
 
@@ -256,7 +257,7 @@ MARKDOWN);
         $this->assertStringContainsString('class="latex-pending" data-math-state="pending">$x = 1$</span>', $codeAndMath);
         $this->assertStringContainsString('<code>\$100</code>', QuestionContentRenderer::markdown('``\$100``'));
         $this->assertStringContainsString("<pre><code>\\\$100\n</code></pre>", QuestionContentRenderer::markdown("````\n\\\$100\n````"));
-        $this->assertStringContainsString("<pre><code>\\\$100\n</code></pre>", QuestionContentRenderer::markdown("    \\\$100"));
+        $this->assertStringContainsString("<pre><code>\\\$100\n</code></pre>", QuestionContentRenderer::markdown('    \\$100'));
         $this->assertStringContainsString('<td>\$100</td>', QuestionContentRenderer::markdown('<td>\\\\\$100</td>'));
 
         // Math inside HTML attributes is restored as raw text, never injected as <span>.
@@ -301,8 +302,8 @@ MARKDOWN);
     }
 
     /**
-     * @param list<string> $expectedSubstrings
-     * @param list<string> $unexpectedSubstrings
+     * @param  list<string>  $expectedSubstrings
+     * @param  list<string>  $unexpectedSubstrings
      */
     #[DataProvider('fixturesProvider')]
     public function test_fixtures_across_delimiters_and_markup(string $input, array $expectedSubstrings, array $unexpectedSubstrings = []): void
@@ -397,5 +398,62 @@ TABLE,
             $scoreOutput = QuestionContentRenderer::markdown($source);
             $this->assertSame($canonical, $scoreOutput);
         }
+    }
+
+    public function test_it_converts_prose_single_newlines_to_br_while_stripping_breaks_around_display_math_and_images(): void
+    {
+        // Single newlines in prose, poetry, Text 1 labels, and inline math render <br>.
+        $this->assertStringContainsString("<strong>Text 1</strong><br>\nFor decades", QuestionContentRenderer::markdown("**Text 1**\nFor decades..."));
+        $this->assertStringContainsString("Line 1,<br>\nLine 2.", QuestionContentRenderer::markdown("Line 1,\nLine 2."));
+        $this->assertStringContainsString("notes:<br>\n• Item 1", QuestionContentRenderer::markdown("notes:\n• Item 1"));
+        $this->assertStringContainsString('</span><br>', QuestionContentRenderer::markdown("Line is \$y=x+1\$\nIf \$x=2\$..."));
+
+        // No ghost <br> after display math.
+        $afterDisplay = QuestionContentRenderer::markdown("\$\$3(x+5)=24\$\$\nIf \$x\$ satisfies the equation");
+        $this->assertStringContainsString('</span>If <span class="latex-pending"', $afterDisplay);
+        $this->assertStringNotContainsString('<br>', $afterDisplay);
+
+        // No ghost <br> before display math.
+        $beforeDisplay = QuestionContentRenderer::markdown("Given:\n\$\$3(x+5)=24\$\$");
+        $this->assertStringContainsString('Given:<span class="latex-pending latex-pending--display"', $beforeDisplay);
+        $this->assertStringNotContainsString('<br>', $beforeDisplay);
+
+        // Consecutive display equations have no <br> or stray newline text between them,
+        // while blank line (\n\n) still separates into a second <p>.
+        $system = QuestionContentRenderer::markdown("\$\$y = 45\$\$\n\$\$y = 5x^2\$\$\n\nFind \$x\$.");
+        $this->assertStringContainsString('$$y = 45$$</span><span class="latex-pending latex-pending--display"', $system);
+        $this->assertStringNotContainsString('<br>', $system);
+        $this->assertSame(2, substr_count($system, '<p>'));
+
+        // No ghost <br> after standalone image followed by stem text.
+        $img = QuestionContentRenderer::markdown("![](/media/diagram.png)\nTriangle \$ABC\$ is right.");
+        $this->assertStringContainsString('<img src="/media/diagram.png" alt="">Triangle <span class="latex-pending"', $img);
+        $this->assertStringNotContainsString('<br>', $img);
+
+        // Community Markdown (Blog & Forum) stays untouched (no <br> on single newline).
+        $community = QuestionContentRenderer::communityMarkdown("Line 1\nLine 2");
+        $this->assertStringNotContainsString('<br>', $community);
+    }
+
+    public function test_it_guards_adjacent_currency_empty_delimiters_and_prose_double_backslash_dollar(): void
+    {
+        foreach ([
+            'Costs $5 ($x$).',
+            'Change is $5-$x$.',
+            'Rate is $5/$x$.',
+        ] as $input) {
+            $html = QuestionContentRenderer::markdown($input);
+            $this->assertSame(1, substr_count($html, 'class="latex-pending"'), $input.' => '.$html);
+            $this->assertStringContainsString('data-math-state="pending">$x$</span>', $html, $input);
+        }
+
+        foreach (['$$$$', '\[\]', '\(\)'] as $empty) {
+            $this->assertStringNotContainsString('latex-pending', QuestionContentRenderer::markdown($empty), $empty);
+        }
+
+        $this->assertStringContainsString('Cost is \$100.', QuestionContentRenderer::markdown('Cost is \\\\$100.'));
+        $this->assertStringContainsString('Cost is $100.', QuestionContentRenderer::markdown('Cost is \\$100.'));
+        $this->assertStringContainsString('<td>$100</td>', QuestionContentRenderer::markdown('<td>\\$100</td>'));
+        $this->assertStringContainsString('<td>\$100</td>', QuestionContentRenderer::markdown('<td>\\\\$100</td>'));
     }
 }

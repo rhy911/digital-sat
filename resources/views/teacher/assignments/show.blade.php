@@ -830,7 +830,7 @@
                                                                     <span class="w-6 h-6 rounded-full flex items-center justify-center font-mono font-bold text-sm shrink-0 shadow-2xs"
                                                                           :class="c.is_correct ? 'bg-emerald-800 text-white' : 'bg-slate-100 text-slate-700 border border-slate-300'"
                                                                           x-text="c.label"></span>
-                                                                    <div class="text-sm pt-0.5 leading-relaxed flex-1 math-content"
+                                                                    <div class="text-sm pt-0.5 leading-relaxed flex-1 math-content choice-content"
                                                                          :class="c.is_correct ? 'text-emerald-950 font-medium' : 'text-slate-800'"
                                                                          x-html="c.content"></div>
                                                                     <div class="flex items-center gap-2 shrink-0 ml-2">
@@ -913,7 +913,7 @@
                                                             </svg>
                                                             <span>Test-Taking Strategy Tip</span>
                                                         </div>
-                                                        <div class="leading-relaxed" x-html="activeQuestion.explanation.strategy_tip"></div>
+                                                        <div class="leading-relaxed math-content" x-html="activeQuestion.explanation.strategy_tip"></div>
                                                     </div>
                                                 </template>
                                             </div>

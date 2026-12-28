@@ -53,13 +53,6 @@
     display: list-item !important;
 }
 
-/* Single newlines inside a paragraph are meaningful in exam prose. */
-.question-content p,
-.stem-text p,
-.passage-container p {
-    white-space: pre-wrap;
-}
-
 .question-content table,
 .stem-text table,
 .passage-container table,
@@ -121,10 +114,58 @@
 .passage-container img,
 .question-media {
     display: block;
-    margin: 0px auto;
+    margin: 0.5rem auto;
     width: auto;
     max-width: min(100%, 720px);
     max-height: min(52vh, 520px);
     height: auto;
     object-fit: contain;
+}
+
+:is(.question-content, .stem-text, .passage-container) {
+    & p + p {
+        margin-top: 0.75rem;
+    }
+
+    & .latex-pending--display {
+        margin: 0.5rem 0;
+        max-width: 100%;
+        overflow-x: auto;
+        overflow-y: hidden;
+
+        &:has(+ .latex-pending--display) {
+            margin-bottom: 0;
+        }
+
+        & + .latex-pending--display {
+            margin-top: 0.35rem;
+        }
+
+        & .katex-display {
+            margin: 0;
+        }
+    }
+}
+
+:is(.answer-option label, .choice-content) {
+    & p {
+        margin: 0;
+    }
+
+    & .latex-pending--display {
+        margin: 0.25rem 0;
+        max-width: 100%;
+        overflow-x: auto;
+        overflow-y: hidden;
+
+        & + .latex-pending--display {
+            margin-top: 0.25rem;
+        }
+
+        & .katex-display,
+        & .katex-display > .katex {
+            margin: 0;
+            text-align: left;
+        }
+    }
 }

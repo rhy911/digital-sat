@@ -155,7 +155,7 @@ export async function updateEditQuestionPreview() {
                     <div class="rounded-full flex items-center justify-center ${isCorrect ? 'text-emerald-900 bg-emerald-100' : 'text-slate-700 bg-slate-100'} fw-bold" style="width: 24px; height: 24px; font-size: 12px; flex-shrink: 0;">
                         ${label}
                     </div>
-                    <div class="grow question-content">${content}</div>
+                    <div class="grow question-content choice-content">${content}</div>
                 </div>
             `;
         });
