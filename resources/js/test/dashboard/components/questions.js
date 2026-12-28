@@ -458,7 +458,7 @@ export function renderQuestionsPagination(meta, refreshCallback) {
     }
 }
 
-export async function openEditQuestionModal(id) {
+export async function openEditQuestionModal(id, focusTarget = null) {
     try {
         const response = await fetch(`${BASE_URL}/questions/${id}`);
         if (!response.ok) throw new Error('Failed to fetch question data');
@@ -566,6 +566,7 @@ export async function openEditQuestionModal(id) {
             document.getElementById('editRationaleD').value = '';
         }
 
+        window.__editQuestionFocusTarget = focusTarget || null;
         window.dispatchEvent(new CustomEvent('open-modal', { detail: 'editQuestionModal' }));
     } catch (error) {
         showAlert('danger', error.message);

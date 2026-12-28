@@ -2,9 +2,12 @@
 
 namespace App\Services;
 
+use App\Models\CommerceOffer;
 use App\Models\Module;
+use App\Models\Question;
 use App\Models\Section;
 use App\Models\Test;
+use App\Support\SatTaxonomy;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
 
@@ -17,10 +20,24 @@ class TestStructureService
     public const FLOW_SINGLE = 'single';
 
     /**
+     * @var array{kind: 'question'|'module', question_id?: ?int, is_snapshot: bool, draft_already_ready?: bool, focus?: ?string, module_id?: ?int}|null
+     */
+    private ?array $lastFailureContext = null;
+
+    /**
+     * @return array{kind: 'question'|'module', question_id?: ?int, is_snapshot: bool, draft_already_ready?: bool, focus?: ?string, module_id?: ?int}|null
+     */
+    public function lastFailureContext(): ?array
+    {
+        return $this->lastFailureContext;
+    }
+
+    /**
      * @return array{sections: \Illuminate\Database\Eloquent\Collection<int, Section>, flows: Collection<int, string>}
      */
     public function validate(Test $test, bool $requireQuestions = true): array
     {
+        $this->lastFailureContext = null;
         // loadMissing (not load): callers on the module-submit hot path already eager-load
         // this shape, so this only queries when it's genuinely missing.
         $test->loadMissing('sections.modules.questions');
@@ -47,7 +64,7 @@ class TestStructureService
             foreach ($sections as $section) {
                 foreach ($section->modules as $module) {
                     if ($module->questions->isEmpty()) {
-                        $this->fail("{$section->name}, Module {$module->module_number} must contain at least one question.");
+                        $this->failModule($test, $section, $module, "{$section->name}, Module {$module->module_number} must contain at least one question.");
                     }
                 }
             }
@@ -68,7 +85,7 @@ class TestStructureService
             foreach ($section->modules as $module) {
                 $module->loadMissing(['questions.answerChoices', 'questions.sprCorrectAnswers', 'questions.passage']);
                 foreach ($module->questions as $question) {
-                    $this->validateQuestionReadiness($question, $section);
+                    $this->validateQuestionReadiness($question, $section, $module, $test);
                 }
             }
         }
@@ -82,15 +99,15 @@ class TestStructureService
             $expectedDuration = $section->type === Section::TYPE_RW ? Module::RW_DURATION : Module::MATH_DURATION;
             foreach ($section->modules as $module) {
                 if ($module->questions->count() !== $expectedCount || (int) $module->total_questions !== $expectedCount) {
-                    $this->fail("{$section->name}, Module {$module->module_number} requires exactly {$expectedCount} presented questions.");
+                    $this->failModule($test, $section, $module, "{$section->name}, Module {$module->module_number} requires exactly {$expectedCount} presented questions.");
                 }
                 if ((int) $module->duration_minutes !== $expectedDuration) {
-                    $this->fail("{$section->name}, Module {$module->module_number} requires {$expectedDuration} minutes.");
+                    $this->failModule($test, $section, $module, "{$section->name}, Module {$module->module_number} requires {$expectedDuration} minutes.");
                 }
             }
 
             if ($test->test_type === Test::TYPE_ADAPTIVE_FULL) {
-                $this->validateAdaptiveMeasurement($section);
+                $this->validateAdaptiveMeasurement($section, $test);
             }
         }
 
@@ -104,66 +121,82 @@ class TestStructureService
             foreach ($section->modules as $module) {
                 $module->loadMissing('questions.explanation');
                 foreach ($module->questions as $question) {
-                    if (trim(strip_tags((string) $question->explanation?->explanation)) === '') {
-                        $this->fail("Question #{$question->id} needs an explanation before it can be offered for practice.");
+                    if (trim(strip_tags((string) $question->explanation?->explanation)) !== '') {
+                        continue;
                     }
+
+                    $resolved = $this->resolveEditableQuestion($question);
+                    if ($resolved['is_snapshot'] && $resolved['editable'] && trim(strip_tags((string) $resolved['question']?->explanation?->explanation)) !== '') {
+                        $location = $this->questionLocation($section, $module, $question);
+                        $locSuffix = $location !== '' ? " ({$location})" : '';
+                        $this->fail(
+                            "Published version of Question #{$resolved['id']}{$locSuffix} is missing an explanation. The draft already has one — republish the test in Test Builder.",
+                            [
+                                'kind' => 'question',
+                                'question_id' => $resolved['id'],
+                                'is_snapshot' => true,
+                                'draft_already_ready' => true,
+                                'focus' => 'explanation',
+                            ]
+                        );
+                    }
+
+                    $this->failQuestion($question, $section, $module, 'explanation', 'needs an explanation before it can be offered for practice.');
                 }
             }
         }
     }
 
-    public function validateQuestionReadiness(\App\Models\Question $question, Section $section): void
+    public function validateQuestionReadiness(Question $question, Section $section, ?Module $module = null, ?Test $test = null): void
     {
-        $label = "Question #{$question->id}";
-
         if (empty(trim(strip_tags((string) $question->stem)))) {
-            $this->fail("{$label} must have a non-empty stem.");
+            $this->failQuestion($question, $section, $module, 'stem', 'must have a non-empty stem.');
         }
 
         if (! $question->is_complete) {
-            $this->fail("{$label} is marked as incomplete.");
+            $this->failQuestion($question, $section, $module, 'meta', 'is marked as incomplete.');
         }
 
         if ($question->section_type !== $section->type) {
-            $this->fail("{$label} subject ({$question->section_type}) does not match section subject ({$section->type}).");
+            $this->failQuestion($question, $section, $module, 'meta', "subject ({$question->section_type}) does not match section subject ({$section->type}).");
         }
 
-        if (! \App\Support\SatTaxonomy::isValidDomain($question->skill_domain)) {
-            $this->fail("{$label} has an invalid skill domain '{$question->skill_domain}'.");
+        if (! SatTaxonomy::isValidDomain($question->skill_domain)) {
+            $this->failQuestion($question, $section, $module, 'meta', "has an invalid skill domain '{$question->skill_domain}'.");
         }
 
-        if (! empty($question->skill_subdomain) && ! \App\Support\SatTaxonomy::isValidSubdomain($question->skill_domain, $question->skill_subdomain)) {
-            $this->fail("{$label} has an invalid skill subdomain '{$question->skill_subdomain}'.");
+        if (! empty($question->skill_subdomain) && ! SatTaxonomy::isValidSubdomain($question->skill_domain, $question->skill_subdomain)) {
+            $this->failQuestion($question, $section, $module, 'meta', "has an invalid skill subdomain '{$question->skill_subdomain}'.");
         }
 
         if ($section->type === Section::TYPE_RW) {
             if (! $question->passage || empty(trim(strip_tags((string) $question->passage->content)))) {
-                $this->fail("{$label} is a Reading & Writing question and must include a passage with content.");
+                $this->failQuestion($question, $section, $module, 'passage', 'is a Reading & Writing question and must include a passage with content.');
             }
         }
 
-        if ($question->question_type === \App\Models\Question::TYPE_SPR) {
+        if ($question->question_type === Question::TYPE_SPR) {
             if ($section->type !== Section::TYPE_MATH) {
-                $this->fail("{$label} is a Student Produced Response question, which is only allowed in Math.");
+                $this->failQuestion($question, $section, $module, 'meta', 'is a Student Produced Response question, which is only allowed in Math.');
             }
             $answers = $question->sprCorrectAnswers;
             if ($answers->isEmpty() || $answers->every(fn ($a) => trim((string) $a->answer) === '')) {
-                $this->fail("{$label} is a Student Produced Response question and requires at least one accepted answer.");
+                $this->failQuestion($question, $section, $module, 'spr', 'is a Student Produced Response question and requires at least one accepted answer.');
             }
-        } elseif ($question->question_type === \App\Models\Question::TYPE_MCQ) {
+        } elseif ($question->question_type === Question::TYPE_MCQ) {
             $inspection = self::inspectMcqChoices($question->answerChoices);
             if ($inspection['count'] !== 4) {
-                $this->fail("{$label} requires exactly 4 answer choices (A, B, C, D).");
+                $this->failQuestion($question, $section, $module, 'choices', 'requires exactly 4 answer choices (A, B, C, D).');
             }
             if (! $inspection['is_valid_abcd']) {
-                $this->fail("{$label} must have four distinct answer choices (A, B, C, D).");
+                $this->failQuestion($question, $section, $module, 'choices', 'must have four distinct answer choices (A, B, C, D).');
             }
             if ($inspection['has_empty_content']) {
-                $this->fail("{$label} has empty answer choice content.");
+                $this->failQuestion($question, $section, $module, 'choices', 'has empty answer choice content.');
             }
             $correctCount = count($inspection['correct_labels']);
             if ($correctCount !== 1) {
-                $this->fail("{$label} must have exactly one correct answer choice, found {$correctCount}.");
+                $this->failQuestion($question, $section, $module, 'choices', "must have exactly one correct answer choice, found {$correctCount}.");
             }
         }
     }
@@ -238,7 +271,7 @@ class TestStructureService
     public function validatePublicTrial(Test $test, ?string $key = null): array
     {
         if (config('commerce.enabled')) {
-            $offer = \App\Models\CommerceOffer::forTest($test);
+            $offer = CommerceOffer::forTest($test);
             if (! $offer?->isFreeLive() || (int) $offer->liveTest()?->id !== (int) $test->id) {
                 $this->fail('This test is not currently available for free practice.');
             }
@@ -520,17 +553,17 @@ class TestStructureService
             && $modules->where('module_number', 2)->count() === 1;
     }
 
-    private function validateAdaptiveMeasurement(Section $section): void
+    private function validateAdaptiveMeasurement(Section $section, Test $test): void
     {
         foreach ($section->modules as $module) {
             if ($module->questions->where('is_pretest', true)->count() !== Module::PRETEST_QUESTIONS_PER_MODULE) {
-                $this->fail("{$section->name}, Module {$module->module_number} requires exactly ".Module::PRETEST_QUESTIONS_PER_MODULE.' pretest questions for Adaptive Full.');
+                $this->failModule($test, $section, $module, "{$section->name}, Module {$module->module_number} requires exactly ".Module::PRETEST_QUESTIONS_PER_MODULE.' pretest questions for Adaptive Full.');
             }
             foreach ($module->questions->where('is_pretest', false) as $question) {
                 if ((float) $question->irt_a <= 0.0 || (float) $question->irt_a > 4.0
                     || (float) $question->irt_b < -6.0 || (float) $question->irt_b > 6.0
                     || (float) $question->irt_c < 0.0 || (float) $question->irt_c >= 1.0) {
-                    $this->fail("Question {$question->id} has invalid IRT parameters for Adaptive Full.");
+                    $this->failQuestion($question, $section, $module, 'irt', 'has invalid IRT parameters for Adaptive Full.');
                 }
             }
         }
@@ -549,8 +582,125 @@ class TestStructureService
         return $numbers->all() === range(1, $modules->count());
     }
 
-    private function fail(string $message): never
+    /**
+     * @return array{id: int, editable: bool, is_snapshot: bool, question: ?Question}
+     */
+    private function resolveEditableQuestion(Question $question): array
     {
+        if (! $question->is_snapshot) {
+            return [
+                'id' => (int) $question->id,
+                'editable' => true,
+                'is_snapshot' => false,
+                'question' => $question,
+            ];
+        }
+
+        if ($question->exists && $question->canonical_question_id) {
+            $canonical = Question::with('explanation')
+                ->whereKey($question->canonical_question_id)
+                ->where('is_snapshot', false)
+                ->first();
+            if ($canonical !== null) {
+                return [
+                    'id' => (int) $canonical->id,
+                    'editable' => true,
+                    'is_snapshot' => true,
+                    'question' => $canonical,
+                ];
+            }
+        }
+
+        return [
+            'id' => (int) $question->id,
+            'editable' => false,
+            'is_snapshot' => true,
+            'question' => null,
+        ];
+    }
+
+    private function findDraftModule(?Test $test, ?Section $section, ?Module $module): ?Module
+    {
+        if (! $test || ! $section || ! $module || ! $test->exists) {
+            return null;
+        }
+        if ($test->version_number === null) {
+            return $module;
+        }
+
+        $draft = $test->family?->draftTest;
+        if (! $draft || $draft->trashed()) {
+            return null;
+        }
+
+        $draftSection = $draft->sections()->where('type', $section->type)->first();
+        if (! $draftSection) {
+            return null;
+        }
+
+        return $draftSection->modules()
+            ->where('module_number', $module->module_number)
+            ->where('difficulty_level', $module->difficulty_level)
+            ->first();
+    }
+
+    private function questionLocation(?Section $section, ?Module $module, Question $question): string
+    {
+        $parts = [];
+        if ($section !== null) {
+            $parts[] = $section->type === Section::TYPE_RW ? 'Reading & Writing' : ($section->type === Section::TYPE_MATH ? 'Math' : $section->name);
+        }
+        if ($module !== null) {
+            $modLabel = "Module {$module->module_number}";
+            if ($module->difficulty_level !== Module::DIFFICULTY_STANDARD) {
+                $modLabel .= ' ('.ucfirst($module->difficulty_level).')';
+            }
+            $parts[] = $modLabel;
+        }
+        $position = $question->pivot?->position;
+        if ($position !== null) {
+            $parts[] = "Q{$position}";
+        }
+
+        return implode(' · ', $parts);
+    }
+
+    private function failQuestion(Question $question, ?Section $section, ?Module $module, ?string $focus, string $reason): never
+    {
+        $resolved = $this->resolveEditableQuestion($question);
+        $location = $this->questionLocation($section, $module, $question);
+        $locSuffix = $location !== '' ? " ({$location})" : '';
+        $label = ($resolved['editable'] ? "Question #{$resolved['id']}" : "Published snapshot question #{$question->id}").$locSuffix;
+        $message = "{$label} {$reason}";
+        if ($resolved['is_snapshot']) {
+            $message .= ' Update it in Test Builder and republish the test.';
+        }
+
+        $this->fail($message, [
+            'kind' => 'question',
+            'question_id' => $resolved['editable'] ? $resolved['id'] : null,
+            'is_snapshot' => $resolved['is_snapshot'],
+            'focus' => $focus,
+        ]);
+    }
+
+    private function failModule(Test $test, Section $section, Module $module, string $message): never
+    {
+        $draftModule = $this->findDraftModule($test, $section, $module);
+        $this->fail($message, [
+            'kind' => 'module',
+            'module_id' => $draftModule?->id,
+            'is_snapshot' => $test->version_number !== null,
+        ]);
+    }
+
+    /**
+     * @param  array{kind: 'question'|'module', question_id?: ?int, is_snapshot: bool, draft_already_ready?: bool, focus?: ?string, module_id?: ?int}|null  $context
+     */
+    private function fail(string $message, ?array $context = null): never
+    {
+        $this->lastFailureContext = $context;
+
         throw ValidationException::withMessages(['test_structure' => $message]);
     }
 }

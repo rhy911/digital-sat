@@ -508,7 +508,7 @@ class CommerceController extends Controller
         $offer->is_free = $request->boolean('is_free');
         if ($offer->listed || $offer->is_free) {
             $liveTest = $this->commerce->availableTest($offer);
-            app(TestStructureService::class)->validateForCommerce($liveTest);
+            $this->validateTestForCommerce($liveTest);
         }
         $offer->save();
 
@@ -537,7 +537,7 @@ class CommerceController extends Controller
             abort_if($offer->is_free, 422, 'A paid release must contain paid tests.');
             $test = $this->commerce->availableTest($offer);
             abort_unless(in_array($test->test_type, [Test::TYPE_FULL, Test::TYPE_ADAPTIVE_FULL], true), 422, 'Plan releases must contain full tests.');
-            app(TestStructureService::class)->validateForCommerce($test);
+            $this->validateTestForCommerce($test);
         }
         CommerceRelease::updateOrCreate(['month' => $data['month']], ['offer_ids' => array_map('intval', $data['offer_ids']), 'replacement_offer_ids' => array_map('intval', $replacements), 'published' => $request->boolean('published')]);
 
@@ -580,6 +580,60 @@ class CommerceController extends Controller
         abort_unless(config('commerce.enabled') && $user && ! $user->is_guest && $user->hasVerifiedEmail(), 403);
 
         return $user;
+    }
+
+    private function validateTestForCommerce(Test $test): void
+    {
+        $structures = app(TestStructureService::class);
+        try {
+            $structures->validateForCommerce($test);
+        } catch (ValidationException $exception) {
+            session()->flash('commerce_error_links', $this->quickNavigateLinks($test, $structures->lastFailureContext()));
+            throw $exception;
+        }
+    }
+
+    /**
+     * @param  array{kind: 'question'|'module', question_id?: ?int, is_snapshot: bool, draft_already_ready?: bool, focus?: ?string, module_id?: ?int}|null  $context
+     * @return list<array{label: string, href: string}>
+     */
+    private function quickNavigateLinks(Test $test, ?array $context): array
+    {
+        $draft = $test->family?->draftTest;
+        $draftTitle = ($draft && ! $draft->trashed()) ? $draft->title : $test->title;
+        $isSnapshot = $context['is_snapshot'] ?? ($test->version_number !== null);
+        $testLink = [
+            'label' => $isSnapshot ? 'Open test to republish' : 'Open test in Test Builder',
+            'href' => route('home-dashboard.index', ['test_search' => $draftTitle]).'#tests',
+        ];
+
+        if (($context['kind'] ?? null) === 'question' && ! empty($context['question_id'])) {
+            $params = array_filter([
+                'edit_question' => $context['question_id'],
+                'focus' => $context['focus'] ?? null,
+            ]);
+            $editLink = [
+                'label' => 'Edit Question #'.$context['question_id'],
+                'href' => route('home-dashboard.index', $params).'#questions',
+            ];
+
+            if (! empty($context['draft_already_ready'])) {
+                return [$testLink, $editLink];
+            }
+
+            return $isSnapshot ? [$editLink, $testLink] : [$editLink];
+        }
+
+        if (($context['kind'] ?? null) === 'module' && ! empty($context['module_id'])) {
+            $modLink = [
+                'label' => 'Open module in Question Bank',
+                'href' => route('home-dashboard.index', ['module_id' => $context['module_id']]).'#questions',
+            ];
+
+            return $isSnapshot ? [$modLink, $testLink] : [$modLink];
+        }
+
+        return [$testLink];
     }
 
     private function safeReturnUrl(mixed $url): ?string

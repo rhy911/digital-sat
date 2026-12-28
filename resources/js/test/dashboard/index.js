@@ -5,7 +5,7 @@ import { captureTomSelectPreservation, initTomSelectOn } from './utils/tomselect
 import { loadHeavyDependencies } from './utils/script-loader.js';
 import { removeMediaFromEditModal } from './ui/editors.js';
 import { initModulesSearch } from './components/modules.js';
-import { initQuestionsBatchActions } from './components/questions.js';
+import { initQuestionsBatchActions, openEditQuestionModal } from './components/questions.js';
 import {
     addBuilderBlock, clearBuilderWorkspace, fetchModuleQuestions, submitBuilderQuestions,
     handleClearBuilder, restoreBuilderDraft, clearUnchangedQuestions, hasUnsavedChanges
@@ -359,8 +359,33 @@ document.addEventListener('DOMContentLoaded', async function () {
         });
     });
 
+    // Apply quick-navigate deep links before the initial dashboard fetch.
+    const urlParams = new URLSearchParams(window.location.search);
+    const digits = (k) => (/^\d+$/.test(urlParams.get(k) || '') ? urlParams.get(k) : '');
+    const editQuestionId = digits('edit_question');
+    const moduleIdParam = !editQuestionId ? digits('module_id') : '';
+    const testSearchParam = urlParams.get('test_search') || '';
+    const focusParam = urlParams.get('focus') || '';
+
+    const preserve = captureTomSelectPreservation(null);
+    if (editQuestionId) {
+        const filterInput = document.getElementById('questionsTableFilter');
+        if (filterInput) filterInput.value = editQuestionId;
+        updateQuestionsFilter({ query: editQuestionId, page: 1 });
+    } else if (moduleIdParam) {
+        updateQuestionsFilter({ module: moduleIdParam, page: 1 });
+        preserve.questionsTableModuleFilter = moduleIdParam;
+    }
+    if (testSearchParam) {
+        const testSearchInput = document.getElementById('testsTableSearch');
+        if (testSearchInput) testSearchInput.value = testSearchParam;
+    }
+    if (editQuestionId || moduleIdParam || testSearchParam || focusParam) {
+        history.replaceState(null, '', window.location.pathname + window.location.hash);
+    }
+
     // Start data fetch
-    refreshTestDashboardData(captureTomSelectPreservation(null))
+    refreshTestDashboardData(preserve)
         .then(async () => {
             await restoreBuilderDraft();
             syncCachedBuilderModuleId();
@@ -372,6 +397,10 @@ document.addEventListener('DOMContentLoaded', async function () {
                 if (modId && (!window.__builderExistingQuestions || window.__builderExistingQuestions.length === 0)) {
                     fetchModuleQuestions(modId);
                 }
+            }
+
+            if (editQuestionId) {
+                await openEditQuestionModal(editQuestionId, focusParam);
             }
         })
         .catch(err => console.error('Initial dashboard load failed:', err));

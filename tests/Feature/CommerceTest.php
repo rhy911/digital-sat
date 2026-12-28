@@ -834,8 +834,139 @@ class CommerceTest extends TestCase
     public function test_listing_requires_explanations_and_published_content_quality(): void
     {
         $offer = $this->offer();
+        $firstQuestionId = $offer->test->sections()->with('modules.questions')->get()->sortBy('order')->first()->modules->first()->questions->first()->id;
         DB::table('question_explanations')->delete();
-        $this->actingAs($this->admin)->post(route('commerce.offers.save'), ['test_id' => $offer->test_id, 'listed' => 1, 'lifetime_tokens' => 49, 'first_attempt_tokens' => 20, 'retake_tokens' => 10, 'upgrade_discount_percent' => 30])->assertRedirect()->assertSessionHasErrors('test_structure');
+
+        $response = $this->actingAs($this->admin)
+            ->from(route('commerce.admin', ['section' => 'offers']))
+            ->post(route('commerce.offers.save'), [
+                'test_id' => $offer->test_id,
+                'listed' => 1,
+                'lifetime_tokens' => 49,
+                'first_attempt_tokens' => 20,
+                'retake_tokens' => 10,
+                'upgrade_discount_percent' => 30,
+            ]);
+
+        $response->assertRedirect(route('commerce.admin', ['section' => 'offers']))
+            ->assertSessionHasErrors('test_structure');
+
+        $message = session('errors')->first('test_structure');
+        $this->assertStringContainsString("Question #{$firstQuestionId}", $message);
+
+        $links = session('commerce_error_links');
+        $this->assertIsArray($links);
+        $this->assertCount(1, $links);
+        $this->assertSame("Edit Question #{$firstQuestionId}", $links[0]['label']);
+        $this->assertStringContainsString("edit_question={$firstQuestionId}", $links[0]['href']);
+        $this->assertStringContainsString('focus=explanation', $links[0]['href']);
+    }
+
+    public function test_listing_published_snapshot_reports_canonical_question_id_and_quick_navigate_links(): void
+    {
+        $draft = ScoringFormBuilder::normalFull('Official Mock Test Nov');
+        $draft->forceFill(['created_by' => $this->admin->id, 'is_public' => true])->save();
+        $ids = $draft->sections()->with('modules.questions')->get()->flatMap->modules->flatMap->questions->pluck('id')->unique();
+        $passage = Passage::create(['content' => 'A short source passage for the Reading and Writing fixture.']);
+        DB::table('questions')->whereIn('id', $ids)->update(['is_complete' => true, 'skill_domain' => 'algebra']);
+        DB::table('questions')->whereIn('id', $ids)->where('section_type', 'reading_writing')->update(['passage_id' => $passage->id, 'skill_domain' => 'craft_and_structure']);
+        DB::table('question_explanations')->insert($ids->map(fn ($id) => ['question_id' => $id, 'explanation' => 'Worked explanation.', 'created_at' => now(), 'updated_at' => now()])->all());
+
+        $published = app(TestManagementService::class)->publishTest($draft, $this->admin);
+        $snapshotQuestion = $published->sections()->with('modules.questions')->get()->sortBy('order')->first()->modules->sortBy('module_number')->first()->questions->first();
+        $canonicalId = (int) $snapshotQuestion->canonical_question_id;
+        $this->assertNotSame($canonicalId, (int) $snapshotQuestion->id);
+
+        // Remove explanation from BOTH snapshot and draft canonical question
+        DB::table('question_explanations')->whereIn('question_id', [$snapshotQuestion->id, $canonicalId])->delete();
+
+        $response = $this->actingAs($this->admin)
+            ->from(route('commerce.admin', ['section' => 'offers']))
+            ->post(route('commerce.offers.save'), [
+                'test_id' => $published->id,
+                'listed' => 1,
+                'lifetime_tokens' => 49,
+                'first_attempt_tokens' => 20,
+                'retake_tokens' => 10,
+                'upgrade_discount_percent' => 30,
+            ]);
+
+        $response->assertRedirect(route('commerce.admin', ['section' => 'offers']))
+            ->assertSessionHasErrors('test_structure');
+
+        $message = session('errors')->first('test_structure');
+        $this->assertStringContainsString("Question #{$canonicalId}", $message);
+        $this->assertStringNotContainsString("#{$snapshotQuestion->id}", $message);
+        $this->assertStringContainsString('Reading & Writing · Module 1 · Q1', $message);
+
+        $links = session('commerce_error_links');
+        $this->assertCount(2, $links);
+        $this->assertSame("Edit Question #{$canonicalId}", $links[0]['label']);
+        $this->assertStringContainsString("edit_question={$canonicalId}", $links[0]['href']);
+        $this->assertStringContainsString('focus=explanation', $links[0]['href']);
+        $this->assertStringEndsWith('#questions', $links[0]['href']);
+        $this->assertSame('Open test to republish', $links[1]['label']);
+        $this->assertStringContainsString('test_search=Official%20Mock%20Test%20Nov', $links[1]['href']);
+        $this->assertStringEndsWith('#tests', $links[1]['href']);
+
+        $page = $this->actingAs($this->admin)
+            ->get(route('commerce.admin', ['section' => 'offers']))
+            ->assertOk();
+        $page->assertSee('commerce-notice__actions', false);
+        $page->assertSee("Edit Question #{$canonicalId}");
+        $page->assertSee('Open test to republish');
+    }
+
+    public function test_listing_published_snapshot_warns_to_republish_when_draft_already_has_explanation(): void
+    {
+        $draft = ScoringFormBuilder::normalFull('Draft Ready Test');
+        $draft->forceFill(['created_by' => $this->admin->id, 'is_public' => true])->save();
+        $ids = $draft->sections()->with('modules.questions')->get()->flatMap->modules->flatMap->questions->pluck('id')->unique();
+        $passage = Passage::create(['content' => 'A short source passage for the Reading and Writing fixture.']);
+        DB::table('questions')->whereIn('id', $ids)->update(['is_complete' => true, 'skill_domain' => 'algebra']);
+        DB::table('questions')->whereIn('id', $ids)->where('section_type', 'reading_writing')->update(['passage_id' => $passage->id, 'skill_domain' => 'craft_and_structure']);
+        DB::table('question_explanations')->insert($ids->map(fn ($id) => ['question_id' => $id, 'explanation' => 'Worked explanation.', 'created_at' => now(), 'updated_at' => now()])->all());
+
+        $published = app(TestManagementService::class)->publishTest($draft, $this->admin);
+        $snapshotQuestion = $published->sections()->with('modules.questions')->get()->sortBy('order')->first()->modules->sortBy('module_number')->first()->questions->first();
+        $canonicalId = (int) $snapshotQuestion->canonical_question_id;
+
+        // Only remove explanation from snapshot; draft still has its explanation
+        DB::table('question_explanations')->where('question_id', $snapshotQuestion->id)->delete();
+
+        $this->actingAs($this->admin)
+            ->from(route('commerce.admin', ['section' => 'offers']))
+            ->post(route('commerce.offers.save'), [
+                'test_id' => $published->id,
+                'listed' => 1,
+                'lifetime_tokens' => 49,
+                'first_attempt_tokens' => 20,
+                'retake_tokens' => 10,
+                'upgrade_discount_percent' => 30,
+            ])
+            ->assertRedirect()
+            ->assertSessionHasErrors('test_structure');
+
+        $message = session('errors')->first('test_structure');
+        $this->assertStringContainsString("Published version of Question #{$canonicalId}", $message);
+        $this->assertStringContainsString('draft already has one', $message);
+
+        $links = session('commerce_error_links');
+        $this->assertCount(2, $links);
+        $this->assertSame('Open test to republish', $links[0]['label']);
+        $this->assertSame("Edit Question #{$canonicalId}", $links[1]['label']);
+    }
+
+    public function test_question_bank_search_supports_hash_prefixed_id(): void
+    {
+        $offer = $this->offer();
+        $question = $offer->test->sections()->with('modules.questions')->firstOrFail()->modules->first()->questions->first();
+
+        $this->actingAs($this->admin)
+            ->getJson(route('home-dashboard.questions.list', ['q' => '#'.$question->id]))
+            ->assertOk()
+            ->assertJsonPath('total', 1)
+            ->assertJsonPath('data.0.id', $question->id);
     }
 
     /** @return list<CommerceOffer> */

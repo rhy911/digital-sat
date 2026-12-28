@@ -86,14 +86,7 @@ class QuestionController extends Controller
             'questions.passage_id',
         ]);
 
-        if ($q !== '') {
-            if (ctype_digit($q)) {
-                $query->where('questions.id', (int) $q);
-            } else {
-                $like = '%'.str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $q).'%';
-                $query->where('questions.stem', 'like', $like);
-            }
-        }
+        $this->applySearchFilter($query, $q, 'questions.');
 
         if (in_array($sectionType, ['reading_writing', 'math'], true)) {
             $query->where('questions.section_type', $sectionType);
@@ -164,14 +157,7 @@ class QuestionController extends Controller
             $query->where('id', '!=', $pinned->id);
         }
 
-        if ($q !== '') {
-            if (ctype_digit($q)) {
-                $query->where('id', (int) $q);
-            } else {
-                $like = '%'.str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $q).'%';
-                $query->where('stem', 'like', $like);
-            }
-        }
+        $this->applySearchFilter($query, $q);
 
         $take = $limit - ($pinned ? 1 : 0);
         $rows = $query->limit($take)->get();
@@ -185,6 +171,26 @@ class QuestionController extends Controller
         return response()->json([
             'data' => $this->formatQuestionSearchResults($merged),
         ]);
+    }
+
+    /**
+     * @param  Builder<Question>  $query
+     */
+    private function applySearchFilter(Builder $query, string $q, string $columnPrefix = ''): void
+    {
+        if ($q === '') {
+            return;
+        }
+
+        $idQuery = ltrim($q, '#');
+        if ($idQuery !== '' && ctype_digit($idQuery)) {
+            $query->where($columnPrefix.'id', (int) $idQuery);
+
+            return;
+        }
+
+        $like = '%'.str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $q).'%';
+        $query->where($columnPrefix.'stem', 'like', $like);
     }
 
     public function show(int|string $id): JsonResponse

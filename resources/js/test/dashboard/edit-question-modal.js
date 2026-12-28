@@ -92,6 +92,7 @@ export function initEditQuestionModal() {
 
         // Delay heavy initialization to ensure 60fps modal entry transition
         setTimeout(() => {
+            const isOwner = question.created_by === window.__currentUserId || window.__currentUserRole === 'admin';
             let stemEditor, passageEditor, explanationEditor;
             try {
                 initEditModalEditors();
@@ -114,7 +115,6 @@ export function initEditQuestionModal() {
                 updateEditQuestionPreview();
 
                 // Disablement & Mode Toggling based on ownership
-                const isOwner = question.created_by === window.__currentUserId || window.__currentUserRole === 'admin';
                 const titleText = document.getElementById('editQuestionModalTitleText');
                 const titleIconEdit = document.getElementById('editQuestionModalIconEdit');
                 const titleIconView = document.getElementById('editQuestionModalIconView');
@@ -157,6 +157,8 @@ export function initEditQuestionModal() {
                 console.error("Failed to initialize edit question editors:", err);
             } finally {
                 // ALWAYS hide the loader overlay, even if initialization failed!
+                const focusTarget = window.__editQuestionFocusTarget || null;
+                window.__editQuestionFocusTarget = null;
                 setTimeout(() => {
                     if (loader) {
                         loader.style.opacity = '0';
@@ -165,6 +167,24 @@ export function initEditQuestionModal() {
                             loader.style.display = 'none';
                         }, 300);
                     }
+                    if (!focusTarget) return;
+                    const targets = {
+                        explanation: explanationEditor,
+                        stem: stemEditor,
+                        passage: passageEditor,
+                        choices: 'editMcqChoicesContainer',
+                        spr: 'editSprAnswers',
+                        irt: 'editIrtA',
+                        meta: 'editSkillDomain',
+                    };
+                    const entry = targets[focusTarget];
+                    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+                    const el = typeof entry === 'string' ? document.getElementById(entry) : entry?.codemirror?.getWrapperElement?.();
+                    if (!el) return;
+                    el.scrollIntoView({ behavior, block: 'center' });
+                    if (!isOwner) return;
+                    if (entry?.codemirror) entry.codemirror.focus();
+                    else if (el.tagName !== 'DIV') el.focus();
                 }, 150);
             }
         }, 250); // Exact time for Alpine modal enter transition to complete
